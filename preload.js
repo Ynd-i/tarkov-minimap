@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('mm', {
   open: (url) => ipcRenderer.invoke('mm:open', url),
   getRaid: () => ipcRenderer.invoke('mm:raid'),
   exitNotMine: (id) => ipcRenderer.invoke('mm:exit-not-mine', id),
+  exitCharacter: (side) => ipcRenderer.invoke('mm:exit-character', side),
   exitSide: () => ipcRenderer.invoke('mm:exit-side'),
   packClear: () => ipcRenderer.invoke('mm:pack-clear'),
   exitNumber: (id, n) => ipcRenderer.invoke('mm:exit-number', id, n),

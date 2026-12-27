@@ -31,19 +31,23 @@ class ScreenshotWatcher extends EventEmitter {
     }
   }
 
-  // Remember what is already there; report the newest position if it is only minutes old.
-  start() {
+  // On a restart the first shot can still tell the spawn, even after the player moved on.
+  // Report it separately so it never replaces the most recent position or starts a trail.
+  start(raidStart) {
     this.stop();
-    let newest = null;
+    let first = null, newest = null;
     for (const name of this.list()) {
       this.known.add(name);
       const pos = parseScreenshotName(name);
       if (!pos) continue;
       try {
         const mtime = fs.statSync(path.join(this.dir, name)).mtimeMs;
-        if (!newest || mtime > newest.t) newest = Object.assign(pos, { t: mtime, file: name });
+        const shot = Object.assign(pos, { t: mtime, file: name });
+        if (raidStart && mtime >= raidStart && (!first || mtime < first.t)) first = shot;
+        if (!newest || mtime > newest.t) newest = shot;
       } catch (e) { /* removed meanwhile */ }
     }
+    if (first) this.emit('first', first);
     if (newest && Date.now() - newest.t < RECENT_MS) this.emit('position', newest, { initial: true });
 
     try {

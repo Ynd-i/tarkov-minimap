@@ -2,6 +2,7 @@
 (function () {
   'use strict';
   const mm = window.mm;
+  const Exits = window.MMExits;
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -150,25 +151,30 @@
   function raidHere() {
     return S.raid && S.map.key && S.raid.key === S.map.key && S.map.key === S.map.detectedKey ? S.raid : null;
   }
-  // "Nakatani Basement Stairs" -> "Nakatani", "UN Roadblock South" -> "UN Roadblock": enough to tell exits apart on an arrow
-  function shortExit(name) {
-    const words = String(name || '').replace(/\([^)]*\)/g, ' ').trim().split(/\s+/);
-    let s = words[0] || '';
-    if (s.length < 4 && words[1]) s += ' ' + words[1];
-    return s.length > 13 ? s.slice(0, 12) + '\u2026' : s;
+  // The map picker has a default map even when the new scene cannot be identified.
+  // Keep it browsable by hand, but never offer its exits as this raid's destinations.
+  function waitingForMap() {
+    return S.map.auto && !S.map.detectedKey && S.raid && S.raid.startT && !S.raid.endT;
   }
+  function exitLabel(name, tag) {
+    return tag && !name.toLowerCase().includes('(' + tag + ')') ? name + ' \u00b7 ' + tag : name;
+  }
+  const characterName = (side) => side === 'pmc' ? 'PMC' : side === 'scav' ? 'Scav' : 'Unknown';
   function exitsText() {
     const r = raidHere();
-    if (!r || !S.bundle || S.settings.myExits === false) return '';
-    if (r.side === 'scav') return 'Scav raid: Scav exits';
-    if (r.zones < 2) return r.zones === 1 ? 'Exits: all usable' : '';
-    if (!r.zone) return r.by === 'user' ? 'Exits: all sides' : 'Exits: all sides (spawn side not known)';
-    return 'Exits: ' + r.zone + ' side' + (r.by === 'near' ? ' (likely)' : '');
+    if (!r || r.endT || !S.bundle || S.settings.myExits === false) return '';
+    if (r.listed) return (r.side ? characterName(r.side) + ' \u00b7 ' : '') + 'Exits read from game';
+    if (!r.side) return r.startT ? 'Character unknown \u00b7 All exits' : '';
+    if (r.side === 'scav') return 'Scav \u00b7 Possible exits';
+    if (r.transit) return 'PMC \u00b7 Transit arrival';
+    if (r.zones < 2) return 'PMC exits';
+    if (!r.zone) return r.by === 'user' ? 'PMC \u00b7 All sides' : 'PMC \u00b7 Spawn side unknown';
+    return 'PMC \u00b7 ' + r.zone + ' side' + (r.by === 'near' ? ' (likely)' : '');
   }
   // Can the player choose the spawn side for this raid? (a PMC raid on a map with more than one)
   function sideChoice() {
     const r = raidHere();
-    return !!(r && S.bundle && S.settings.myExits !== false && r.side !== 'scav' && r.zones > 1 && !r.transit);
+    return !!(inRaid() && S.bundle && S.settings.myExits !== false && r.side === 'pmc' && r.zones > 1 && !r.transit && !r.listed);
   }
   function inRaid() {
     const r = raidHere();
@@ -277,29 +283,21 @@
       });
     });
     const raid = raidHere();
-    const mine = raid && S.settings.myExits !== false;
-    for (const e of S.bundle.extracts) {
-      if (show[e.faction] === false) continue;
-      if (mine) {
-        if (raid.side === 'scav' && e.faction === 'pmc') continue;   // not for Scavs
-        if (raid.side === 'pmc' && e.faction === 'scav') continue;   // not for PMCs
-        if (e.faction !== 'scav' && raid.blocked.includes(e.id)) continue; // belongs to the other spawn side (a Scav exit can share the id)
-        if (e.faction !== 'scav' && (raid.hidden || []).includes(e.id)) continue; // "not mine this raid"
-      }
-      const forMe = raid && (raid.side === 'scav' ? e.faction !== 'pmc' : e.faction !== 'scav'); // an id can be shared by a PMC and a Scav exit
+    const mine = raid && !raid.endT && S.settings.myExits !== false;
+    for (const e of waitingForMap() ? [] : S.bundle.extracts) {
+      if (!Exits.visible(e, mine ? raid : null, show)) continue;
       const pct = raid && raid.chance && e.faction !== 'scav' ? raid.chance[e.id] : null;
       const needs = raid && raid.needs && e.faction !== 'scav' ? raid.needs[e.id] : null;
-      if (needs && show.exitsExtra === false) continue;
-      if (mine && forMe && raid.numbers && Object.keys(raid.numbers).length && !raid.numbers[e.id] && show.exitsUnlisted !== true) continue; // not in the game's list
-      const num = mine && raid.numbers && forMe ? raid.numbers[e.id] || 0 : 0; // EXFIL03 in the game's list -> 3
+      if (!mine && needs && show.exitsExtra === false) continue;
+      const num = mine ? raid.numbers[e.id] || 0 : 0;
       const notes = [FACTION_NAMES[e.faction] || 'Exit'];
-      if (num) notes.unshift('EXFIL' + String(num).padStart(2, '0') + ' in the game\'s list');
+      if (num) notes.unshift('EXFIL' + String(num).padStart(2, '0') + (raid.listed ? ' this raid' : ' (saved order)'));
       if (needs) notes.push(NEEDS[needs] || needs);
       if (pct != null) notes.push('not open every raid (' + Math.round(pct) + ' in 100)');
       items.push({
-        // in a PMC raid an exit for both PMCs and Scavs is simply one of mine; blue is kept for the real co-op ones
-        id: 'ex:' + e.id, kind: 'extract', cls: (mine && raid.side === 'pmc' && e.faction === 'shared' && needs !== 'coop' ? 'pmc' : e.faction || 'pmc') + (needs || pct != null ? ' cond' : '') + (num ? ' num' : ''),
-        x: e.x, y: e.y, z: e.z, top: e.top, bottom: e.bottom, short: shortExit(e.name), ex: num,
+        // A shared exit is usable by either character. Keep blue for actual co-op exits.
+        id: 'ex:' + e.id, kind: 'extract', cls: (mine && raid.side && e.faction === 'shared' && needs !== 'coop' ? raid.side : e.faction || 'pmc') + (needs || pct != null ? ' cond' : '') + (num ? ' num' : ''),
+        x: e.x, y: e.y, z: e.z, top: e.top, bottom: e.bottom, short: Exits.shortName(e.name), ex: num,
         label: num ? 'EX' + num : e.name, data: { title: e.name, sub: notes.join(' \u00b7 '), exit: e, needs, pct },
       });
     }
@@ -402,12 +400,11 @@
     rows.sort((a, b) => (a.cond ? 1 : 0) - (b.cond ? 1 : 0) || (a.d == null ? 0 : a.d - b.d) || a.it.label.localeCompare(b.it.label));
     const tagOf = (row) => (row.it.data.needs ? NEEDS_SHORT[row.it.data.needs] : row.it.data.pct != null ? Math.round(row.it.data.pct) + '%' : '');
     box.textContent = '';
-    const side = r.side === 'scav' ? 'Scav exits (the game picks yours)' : r.zones > 1 ? (r.zone ? r.zone + ' side' + (r.by === 'near' ? ', likely' : '') : 'side not known: all shown') : '';
-    box.appendChild(el('div', 'x-head', 'Exits' + (side ? ' \u00b7 ' + side : '')));
+    box.appendChild(el('div', 'x-head', exitsText()));
     for (const row of rows.slice(0, 8)) {
       const line = el('div', row.it.cls);
       const tag = tagOf(row);
-      line.append(el('span', 'x-name', row.it.label + (tag ? ' \u00b7 ' + tag : '')), el('span', 'x-dist', row.d == null ? '' : fmtDist(row.d)));
+      line.append(el('span', 'x-name', exitLabel(row.it.label, tag)), el('span', 'x-dist', row.d == null ? '' : fmtDist(row.d)));
       box.appendChild(line);
     }
     box.hidden = false;
@@ -559,6 +556,8 @@
       text = 'Reading game logs\u2026';
     } else if (st.paths && st.paths.logsOk === false) {
       text = 'Game folder not found: choose its Logs folder under Settings \u203a Game logs (<game folder>\\Logs)'; bad = true;
+    } else if (waitingForMap()) {
+      text = 'Raid map unknown. Choose a map to browse its exits.';
     } else if (st.paths && !st.paths.screensOk) {
       text = 'No Screenshots folder yet: take one screenshot in the game (the game makes the folder then), or set it in Settings'; bad = true;
     } else if (S.bundle && S.map.detectedKey && S.map.key !== S.map.detectedKey) {
@@ -570,8 +569,8 @@
       text = ''; // the first screenshot is taken as soon as the raid starts, the rest follow by themselves
     } else if (S.bundle && !playerHere()) {
       const r = raidHere();
-      text = r && r.zones > 1 && !r.zone && !r.transit && r.side !== 'scav' && S.settings.myExits !== false
-        ? 'Take a screenshot right after you spawn: shows where you are and keeps only your exits'
+      text = r && r.zones > 1 && !r.zone && !r.transit && r.side === 'pmc' && S.settings.myExits !== false
+        ? 'Take a screenshot at spawn to locate yourself and narrow down your exits'
         : 'Take a screenshot in raid to show where you are';
     } else if (S.bundle && st.facing && st.facing.on && st.facing.helper === 'listening' && !st.facing.calibrated) {
       text = 'Live facing: turn a quarter turn, then take a second screenshot';
@@ -597,7 +596,7 @@
     }
     tip.append(el('b', null, title), el('span', null, sub));
     if (item.kind === 'quest') tip.append(el('span', null, item.faded ? 'Probably done already \u00b7 Right-click: done' : 'Click: set as destination \u00b7 Right-click: done'));
-    else if (item.kind === 'extract' && inRaid() && item.cls.indexOf('scav') < 0) tip.append(el('span', null, 'Right-click: I do not have this exit'));
+    else if (canHideExit(item)) tip.append(el('span', null, 'Right-click to hide this exit for the raid'));
     else if (item.kind === 'pack') tip.append(el('span', null, 'Right-click: remove'));
     tip.hidden = false;
     const app = $('app').getBoundingClientRect();
@@ -678,37 +677,65 @@
     renderQuests();
   }
 
-  // The game's own numbers for this map's exits. The game writes its exit list to no file, so the
-  // numbers are typed in once, from the list the game shows (O twice in a raid).
+  function canHideExit(item) {
+    return item.kind === 'extract' && inRaid() && S.settings.myExits !== false && S.raid.side === 'pmc' && item.data.exit.faction !== 'scav';
+  }
+
   function renderExits() {
     const box = $('q-exits');
     box.textContent = '';
     const r = raidHere();
-    if (!S.bundle || !r) {
-      box.appendChild(el('p', 'note', 'Exit numbers can be set for the map you are on. Start or load a raid first.'));
+    if (waitingForMap()) {
+      box.appendChild(el('p', 'note', 'Waiting for the game to identify the map. You can choose a map to browse its exits.'));
       return;
     }
-    const exits = S.bundle.extracts.filter((e) => (r.side === 'scav' ? e.faction !== 'pmc' : e.faction !== 'scav'));
+    if (!S.bundle || !r || r.endT) {
+      box.appendChild(el('p', 'note', 'Start a raid to see the exits for your character and spawn.'));
+      return;
+    }
+    if (inRaid()) {
+      const row = el('label', 'row'), select = el('select');
+      select.id = 'exit-character';
+      for (const side of ['auto', 'pmc', 'scav']) {
+        const o = el('option', null, side === 'auto' ? 'Auto (' + characterName(r.autoSide) + ')' : characterName(side));
+        o.value = side;
+        select.appendChild(o);
+      }
+      select.value = r.sideOverride || 'auto';
+      select.addEventListener('change', () => mm.exitCharacter(select.value));
+      row.append(el('span', null, 'Character this raid'), select);
+      box.appendChild(row);
+    }
     const er = (S.status && S.status.exitRead) || {};
-    const keyText = er.key ? (er.double ? er.key + ' twice' : er.key) : 'the game\'s "time and exits" key (O twice by default)';
-    box.appendChild(el('p', 'note', 'The minimap shows your exits as EX1, EX2, \u2026 with the numbers of the game\'s own list (EXFIL01, EXFIL02, \u2026).'));
-    box.appendChild(el('p', 'note', !er.on ? 'Reading the list from a screenshot is switched off (Settings > Map).'
-      : 'In a raid press ' + keyText + '. ' + (er.shots && er.key ? 'The minimap then asks the game for one screenshot and reads the list from that picture file.'
-        : 'Then press your screenshot key while the list is up; the minimap reads the list from that picture file.') +
-        ' It reads the file the game saved, never the screen.'));
-    box.appendChild(el('p', 'note ' + (r.listed ? 'good' : ''), r.listed ? 'Read from the game in this raid.'
-      : Object.keys(r.numbers || {}).length ? 'These numbers are from an earlier raid on this map' + (r.zones > 1 && r.zone ? ' (' + r.zone + ' side)' : '') + ', or came with the minimap. Read the list again to be sure.'
-        : 'No numbers for this map yet.'));
-    if (er.last && er.last.text) box.appendChild(el('p', 'note', 'Last try: ' + er.last.text));
-    if (r.side === 'scav') { box.appendChild(el('p', 'note', 'A Scav gets a different set of exits every raid, so nothing is kept for the next raid and nothing can be typed in.')); return; }
-    box.appendChild(el('p', 'note', 'By hand, if needed: give each exit the number the game shows and leave the ones it does not list at "\u2013". Once a map has numbers, exits without one are not drawn (Settings has a switch for them).' +
-      (r.zones > 1 ? ' These are for ' + (r.zone ? 'the ' + r.zone + ' side.' : 'every side (the spawn side is not known in this raid).') : '')));
-    const nums = r.numbers || {};
-    const max = Math.max(exits.length, 8);
-    for (const e of exits.slice().sort((a, b) => (nums[a.id] || 99) - (nums[b.id] || 99) || a.name.localeCompare(b.name))) {
+    const nums = r.numbers;
+    const keyText = er.key ? er.key + (er.double ? ' twice' : '') : 'the exit key (O twice by default)';
+    if (r.listed) box.appendChild(el('p', 'note good', 'Read from the game this raid. EX1 means EXFIL01.'));
+    else {
+      const status = !r.side ? 'Waiting for the game to identify your character.'
+        : r.side === 'scav' ? 'Possible Scav exits. The game assigns a different set each raid.'
+        : r.transit ? 'Transit arrival. All spawn sides are shown.'
+        : r.zones > 1 ? (r.zone ? r.zone + ' spawn' + (r.by === 'near' ? ' (likely)' : '') + '.' : 'Showing all spawn sides.') : 'PMC exits for this map.';
+      box.appendChild(el('p', 'note', status + (Object.keys(nums).length ? ' EX numbers use the saved order.' : '')));
+      box.appendChild(el('p', 'note', !er.on ? 'Reading screenshots is off in Settings.'
+        : 'To check this raid’s list, press ' + keyText + (er.shots && er.key ? '. The minimap will request a screenshot.' : ' and take a screenshot while the list is visible.')));
+      if (er.last && er.last.text && er.last.state !== 'read' && r.startT && er.last.t >= r.startT) {
+        box.appendChild(el('p', 'note', er.last.text));
+      }
+    }
+    if (!r.side && !r.listed) return;
+    const exits = S.bundle.extracts.filter((e) => Exits.candidate(e, r) && (!r.listed || nums[e.id]));
+    const editable = r.side === 'pmc' && !r.listed && !r.transit;
+    if (editable) box.appendChild(el('p', 'note', 'Match the EXFIL numbers by hand for ' + (r.zone ? 'this spawn side' : 'all sides') + '. Once numbered, only those exits appear by default.'));
+    const max = Math.min(20, Math.max(exits.length, 8, ...Object.values(nums)));
+    for (const e of exits.sort((a, b) => (nums[a.id] || 99) - (nums[b.id] || 99) || a.name.localeCompare(b.name))) {
       const row = el('label', 'row');
-      const needs = (r.needs || {})[e.id];
-      row.appendChild(el('span', null, e.name + (needs ? ' \u00b7 ' + (NEEDS_SHORT[needs] || needs) : '')));
+      const needs = e.faction !== 'scav' && r.needs[e.id];
+      row.appendChild(el('span', null, exitLabel(e.name, NEEDS_SHORT[needs] || needs)));
+      if (!editable) {
+        if (nums[e.id]) row.appendChild(el('b', null, 'EX' + nums[e.id]));
+        box.appendChild(row);
+        continue;
+      }
       const sel = el('select');
       for (let n = 0; n <= max; n++) {
         const o = el('option', null, n ? 'EXFIL' + String(n).padStart(2, '0') : '\u2013');
@@ -1143,7 +1170,7 @@
         toast('Marked done. Untick it under Quests to bring it back.');
       } else if (item.kind === 'pack') {
         mm.packClear();
-      } else if (item.kind === 'extract' && inRaid() && item.cls.indexOf('scav') < 0) {
+      } else if (canHideExit(item)) {
         mm.exitNotMine(item.data.exit.id).then((res) => {
           if (!res || !res.ok) return;
           toast(res.zone ? 'Exits switched to the ' + res.zone + ' side' + (res.learned ? '. Remembered for this spawn place.' : '.') : 'Hidden for this raid.', 4000);
@@ -1245,13 +1272,16 @@
         applySettings();
         await loadMap();
         break;
-      case 'status':
+      case 'status': {
+        const lastExitRead = S.status?.exitRead?.last?.t;
         if (S.status && S.status.facing && msg.status.facing && !S.status.facing.calibrated && msg.status.facing.calibrated) toast('Facing measured: the arrow now turns with your mouse', 4000);
         S.status = msg.status;
         if (msg.status.mode !== S.quests.mode) S.index = null;
         applySettings();
         updateStatus();
+        if (S.tab === 'exits' && !$('panel-quests').hidden && S.status.exitRead?.last?.t !== lastExitRead) renderExits();
         break;
+      }
       case 'cmd':
         if (msg.name === 'zoomIn') view.zoomBy(1.35);
         else if (msg.name === 'zoomOut') view.zoomBy(1 / 1.35);

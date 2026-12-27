@@ -3,13 +3,14 @@
 // "infiltration" side) and which exits each side is allowed to use.
 //
 //   node scripts/build-exit-rules.js              downloads the per-map base files and rebuilds
-//   node scripts/build-exit-rules.js <folder>     rebuilds from already downloaded <map>.json files
+//   node scripts/build-exit-rules.js <folder>     rebuilds from <map>.json files and optional maps.json
 //
-// Source: the location "base" files of the open SPT server project (public game data dump).
+// Sources: SPT location base files (sides and exit rules) and tarkov.dev (updated spawn positions).
 const fs = require('fs');
 const path = require('path');
 
 const REPO = 'https://raw.githubusercontent.com/sp-tarkov/server-csharp/main/Libraries/SPTarkov.Server.Assets/SPT_Data/database/locations/';
+const MAPS = 'https://json.tarkov.dev/regular/maps';
 const LOCATIONS = ['bigmap', 'factory4_day', 'factory4_night', 'interchange', 'laboratory', 'labyrinth', 'lighthouse',
   'rezervbase', 'sandbox', 'sandbox_high', 'shoreline', 'tarkovstreets', 'woods'];
 
@@ -46,16 +47,40 @@ const r1 = (n) => Math.round(n * 10) / 10;
 // west side listed Emercom Checkpoint (east in the files) next to Nakatani Basement Stairs.
 const ONE_LIST = ['sandbox', 'sandbox_high'];
 
-function build(files) {
+// The API's zoneName is the spawn point Id, not the infiltration side. Join by that id
+// within one map only. Keep the original layout intact if ids have changed (Shoreline)
+// or only some match (Lighthouse). Never assign a new id to a side by proximity.
+function updatedPositions(points, map) {
+  const positions = new Map();
+  for (const p of (map && map.spawns) || []) {
+    if (!(p.categories || []).some((c) => /^player$/i.test(c)) || !(p.sides || []).some((s) => /^(pmc|usec|bear|all)$/i.test(s))) continue;
+    if (!p.zoneName || !p.position || !Number.isFinite(p.position.x) || !Number.isFinite(p.position.z)) continue;
+    if (positions.has(p.zoneName)) return null;
+    positions.set(p.zoneName, p.position);
+  }
+  if (!points.every((s) => positions.has(s.Id))) return null;
+  for (const s of points) {
+    const p = positions.get(s.Id);
+    if (points.some((other) => s.Infiltration !== other.Infiltration && Math.hypot(p.x - other.Position.x, p.z - other.Position.z) <= 12)) return null;
+  }
+  return positions;
+}
+
+function build(files, apiMaps) {
   const maps = {};
   for (const [loc, j] of Object.entries(files)) {
     const zones = {};
-    for (const s of j.SpawnPointParams || []) {
+    const points = (j.SpawnPointParams || []).filter((s) => {
       const player = (s.Categories || []).some((c) => /^player$/i.test(c));
-      const pmc = (s.Sides || []).some((x) => /pmc|usec|bear|all/i.test(x));
+      const pmc = (s.Sides || []).some((x) => /^(pmc|usec|bear|all)$/i.test(x));
+      return player && pmc && String(s.Infiltration || '').trim() && s.Position;
+    });
+    const current = Object.values(apiMaps || {}).find((m) => norm(m.nameId) === norm(j.Id || loc));
+    const updated = updatedPositions(points, current);
+    for (const s of points) {
       const name = String(s.Infiltration || '').trim();
-      if (!player || !pmc || !name || !s.Position) continue;
-      (zones[name] = zones[name] || []).push([r1(s.Position.x), r1(s.Position.z)]);
+      const p = updated ? updated.get(s.Id) : s.Position;
+      (zones[name] = zones[name] || []).push([r1(p.x), r1(p.z)]);
     }
     const zoneNames = Object.keys(zones);
     const exits = {};
@@ -77,7 +102,8 @@ function build(files) {
     if (ONE_LIST.includes(norm(j.Id || loc))) for (const rule of Object.values(exits)) delete rule.entry;
     if (zoneNames.length) maps[norm(j.Id || loc)] = { zones, exits };
   }
-  return { source: 'sp-tarkov/server-csharp location base files', built: new Date().toISOString().slice(0, 10), maps };
+  const source = 'sp-tarkov/server-csharp location base files' + (apiMaps ? ' and matching json.tarkov.dev PMC spawn positions' : '');
+  return { source, built: new Date().toISOString().slice(0, 10), maps };
 }
 
 async function main() {
@@ -91,7 +117,16 @@ async function main() {
       files[loc] = await res.json();
     }
   }
-  const out = build(files);
+  let apiMaps;
+  if (dir) {
+    const file = path.join(dir, 'maps.json');
+    if (fs.existsSync(file)) apiMaps = JSON.parse(fs.readFileSync(file, 'utf8')).data.maps;
+  } else {
+    const res = await fetch(MAPS);
+    if (!res.ok) throw new Error('maps: HTTP ' + res.status);
+    apiMaps = (await res.json()).data.maps;
+  }
+  const out = build(files, apiMaps);
   const file = path.join(__dirname, '..', 'data', 'exit-rules.json');
   fs.writeFileSync(file, JSON.stringify(out));
   for (const [id, m] of Object.entries(out.maps)) {

@@ -4,24 +4,22 @@
 // A PMC may only leave through the exits that belong to the side of the map it spawned on. The
 // bundled data/exit-rules.json lists, for every map, the PMC spawn points of each side and the
 // sides every exit accepts (see scripts/build-exit-rules.js). The spawn side is worked out from the
-// first screenshot of the raid: if the position is closer to one side's spawn points than the
-// player could possibly have run from any other side's, that is the side.
+// earliest opening position in a screenshot filename or game log, accounting for movement
+// since the raid started.
 //
-// The live game has spawn points the bundled file does not know (it is built from an older dump of
-// the game's data). A raid that starts at one of those is settled by the side of the nearest known
-// spawn point, but only when that side is clearly nearer than any other, and it is then called
-// "likely", not certain. The player can put it right with one click, and what they say is
-// remembered for that spawn place (see spawnGuess).
+// When a spawn point is missing from the bundled data, use the nearest known side only if
+// it is clearly closer than all the others. Mark these estimates "likely" and remember the
+// player's corrections for that spawn place (see spawnGuess).
 //
-// Scav raids: the game hands every Scav its own random set of Scav exits, which no file records,
-// so all Scav exits stay on the map and the PMC ones go.
+// Scav raids: all Scav exits stay until the game's own list is read for this raid.
 
+const SPAWN_S = 20;     // use only the opening position, before the player can cross the map
+const LEARN_M = 30;     // a correction belongs to this spawn place, even on a late first fix
 const RUN_SPEED = 6;   // metres per second, the most ground a player covers
 const SLACK = 12;      // metres: spawn points move a little between game versions
 const AT_SPAWN_S = 5;  // a position this soon after the start is still "at the spawn point"
 // "Clearly nearer": the next side's nearest spawn point is at least twice as far away and at least
-// 60 m further. Tried on the bundled points by hiding every point's neighbours within 40-120 m and
-// asking which side it belongs to: right 98 times in 100 where it answers at all.
+// 60 m further, even allowing for how far the player may have moved.
 const NEAR = { ratio: 2, gap: 60 };
 
 class ExitRules {
@@ -68,13 +66,13 @@ function spawnGuess(rules, pos, seconds, learned) {
   const names = Object.keys(rules.zones || {});
   if (!names.length) return null;
   if (names.length === 1) return { zone: names[0], how: 'spawn' };
-  if (!(seconds >= 0)) return null;
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > SPAWN_S) return null;
   const travel = RUN_SPEED * seconds;
   const reach = SLACK + travel;
 
   const mine = (learned || []).filter((p) => names.includes(p.zone))
     .map((p) => ({ zone: p.zone, d: Math.hypot(p.x - pos.x, p.z - pos.z) }))
-    .filter((p) => p.d <= reach).sort((a, b) => a.d - b.d);
+    .filter((p) => p.d <= Math.min(reach, LEARN_M)).sort((a, b) => a.d - b.d);
   if (mine.length && mine.every((p) => p.zone === mine[0].zone)) return { zone: mine[0].zone, how: 'learned' };
 
   const dist = names.map((n) => ({ n, d: nearest(rules.zones[n], pos.x, pos.z) })).sort((a, b) => a.d - b.d);
@@ -87,7 +85,7 @@ function spawnGuess(rules, pos, seconds, learned) {
 
 // The sides that may NOT use an exit ([] when it is open to all, or not in the rules).
 function sidesWithout(rules, exitKey) {
-  const rule = rules && rules.exits[String(exitKey || '').trim().toLowerCase()];
+  const rule = rules && rules.exits && rules.exits[String(exitKey || '').trim().toLowerCase()];
   if (!rule || !rule.entry) return [];
   return Object.keys(rules.zones || {}).filter((z) => !rule.entry.includes(z));
 }
@@ -111,13 +109,12 @@ function exitNeeds(rules, exit) {
 
 // true / false when the rules say so, null when the exit is not in the rules (then it is shown).
 function exitUsable(rules, exitKey, side) {
-  if (!rules || !side) return null;
+  if (!rules || !rules.exits || !side) return null;
   const rule = rules.exits[String(exitKey || '').trim().toLowerCase()];
   if (!rule) return null;
   return !rule.entry || rule.entry.includes(side);
 }
 
-// Chance (percent) that an exit is open in a given raid, when it is not always open.
 // Where PMCs can start a raid, for drawing: the game lists a handful of points per spot (one for
 // each member of a group), so points of one side within `dist` metres become one place.
 // Returns [{ x, z, zone }].
@@ -135,8 +132,9 @@ function spawnPlaces(rules, dist) {
   return out;
 }
 
+// Chance (percent) that an exit is open in a given raid, when it is not always open.
 function exitChance(rules, exitKey) {
-  const rule = rules && rules.exits[String(exitKey || '').trim().toLowerCase()];
+  const rule = rules && rules.exits && rules.exits[String(exitKey || '').trim().toLowerCase()];
   return rule && rule.chance != null ? rule.chance : null;
 }
 
@@ -161,4 +159,4 @@ function insideOutline(outline, x, z) {
   return inside;
 }
 
-module.exports = { ExitRules, spawnSide, spawnGuess, spawnPlaces, sidesWithout, exitNeeds, exitUsable, exitChance, isScavProfile, insideOutline, NEAR };
+module.exports = { ExitRules, spawnSide, spawnGuess, spawnPlaces, sidesWithout, exitNeeds, exitUsable, exitChance, isScavProfile, insideOutline, NEAR, SPAWN_S, LEARN_M };

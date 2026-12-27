@@ -140,7 +140,8 @@
       <label class="row"><span>Read my exits from the game's own list: press its exit key (O twice), the list is read from the screenshot file taken then</span><input type="checkbox" class="sw" data-set="exitRead"></label>
       <label class="row"><span>Exits the game's own list leaves out (co-op, secret), on maps with EX numbers</span><input type="checkbox" class="sw" data-set="show.exitsUnlisted"></label>
       <label class="row"><span>Exits without a number from the game's list: one line at the bottom with arrow, short name and metres</span><input type="checkbox" class="sw" data-set="exitList"></label>
-      <p class="note">The game writes no list of your exits anywhere the minimap may read, so they are worked out: as a PMC they depend on the side of the map you spawn on, and your first position of the raid is compared with the known spawn points. Next to a known spawn point the side is certain; otherwise the clearly nearer side is taken and marked "likely"; if neither is clearly nearer, all sides stay. If an exit is shown that the game does not list, right-click it and choose "I do not have this exit" (or click "Exits: …" in the bottom line, or press the hotkey): the side is switched and the spawn place is remembered for next time. Exits that need something (a flare, money, a Scav partner, power, no backpack) are drawn hollow. In a Scav raid the PMC exits go and every Scav exit stays, because the game picks yours at random.</p>
+      <p class="note">The minimap checks your character in the game logs. You can correct it for this raid under Quests &gt; Exits. As a PMC, take a screenshot in the first 20 seconds to identify your spawn. If the side is unclear, all sides stay visible. Click the side in the bottom line to change it.</p>
+      <p class="note">Scav exits are possibilities until you read this raid’s list. Press O twice and take a screenshot while the list is visible to check your exits. A complete list overrides estimates and saved numbers. Hollow markers indicate extra requirements or uncertain availability.</p>
       <label class="row"><span><i class="dot transit"></i>Transits to other maps</span><input type="checkbox" class="sw" data-set="show.transits"></label>
       <label class="row"><span><i class="dot spawn"></i>Places where PMCs can spawn</span><input type="checkbox" class="sw" data-set="show.spawns"></label>
       <label class="row"><span>… hidden again after</span>
@@ -211,6 +212,7 @@
   <div id="toast" class="toast" hidden></div>
 </div>
 <script src="geo.js"></script>
+<script src="exits.js"></script>
 <script src="glide.js"></script>
 <script src="mapview.js"></script>
 <script src="route.js"></script>

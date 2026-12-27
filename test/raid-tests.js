@@ -23,11 +23,16 @@ test('spawn side: at a known spawn point it is certain', () => {
   assert.deepStrictEqual(spawnGuess(rules, { x: 3, z: 2 }, 1), { zone: 'West', how: 'spawn' });
   assert.deepStrictEqual(spawnGuess(rules, { x: 598, z: 398 }, 0), { zone: 'East', how: 'spawn' });
 });
+test('spawn side: moved Woods and Interchange spawns now have exact matches', () => {
+  const maps = new ExitRules(require(path.join(__dirname, '..', 'data', 'exit-rules.json')));
+  assert.deepStrictEqual(spawnGuess(maps.forMap('Woods'), { x: 81, z: -546 }, 1), { zone: 'Old Station', how: 'spawn' });
+  assert.deepStrictEqual(spawnGuess(maps.forMap('Interchange'), { x: -239.6, z: 12 }, 1), { zone: 'MallSE', how: 'spawn' });
+});
 test('spawn side: a spawn point the data does not know takes the side of the clearly nearest ones, as "likely"', () => {
-  // the Woods raid of 26 Dec, 22:05: 111 m from the nearest known point of one side, 271 m from the other
-  const woods = new ExitRules(require(path.join(__dirname, '..', 'data', 'exit-rules.json'))).forMap('Woods');
-  assert.strictEqual(spawnSide(woods, { x: 81, z: -546 }, 1), null, 'the old rule gave up here');
-  assert.deepStrictEqual(spawnGuess(woods, { x: 81, z: -546 }, 1), { zone: 'Old Station', how: 'near' });
+  // The earlier Woods data had a gap here. Keep this fallback covered even as the file changes.
+  const old = { zones: { 'Old Station': [[63, -656]], House: [[352, -546]] } };
+  assert.strictEqual(spawnSide(old, { x: 81, z: -546 }, 1), null);
+  assert.deepStrictEqual(spawnGuess(old, { x: 81, z: -546 }, 1), { zone: 'Old Station', how: 'near' });
   // 110 m from West, 500 m from East
   assert.deepStrictEqual(spawnGuess(rules, { x: 110, z: 0 }, 2), { zone: 'West', how: 'near' });
 });

@@ -3,7 +3,7 @@
 //   application log        -> session mode (Regular / Pve / PvpSeason) and which map a raid loads
 //   push-notifications log -> "quest started / failed / finished" trader messages
 //   backend log            -> the server's notice that your own match is over (you died or got out)
-//   output log             -> when the raid's time runs out (see raidclock.js; newest sessions only)
+//   output log             -> PMC exit setup and the raid clock (newest sessions only)
 // replay() reads the whole history once; poll() then follows the newest session folder.
 
 const fs = require('fs');
@@ -17,9 +17,13 @@ const FOLDER_RE = /^log_(\d{4})\.(\d{1,2})\.(\d{1,2})_(\d{1,2})-(\d{1,2})-(\d{1,
 const MODE_RE = /\|application\|Session mode:\s*(\w+)/;
 const SCENE_RE = /\|application\|scene preset path:\s*(\S+?\.bundle)/i;
 const LOCATION_RE = /TRACE-NetworkGameCreate.*?Location:\s*([\w-]+)/;
-const PROFILE_RE = /Profileid:\s*([0-9a-f]{24})/i;          // which character entered the raid (PMC or Scav)
+const PROFILE_RE = /Profileid:\s*([0-9a-f]{24})\b/i;        // which character entered the raid (PMC or Scav)
+const SELECTED_RE = /\|application\|CompleteSelectedProfile\s+ProfileId:\s*([0-9a-f]{24})\b/i;
+// Local games lack the network profile line. This line identifies the PMC, even though it
+// mentions Scavs. The mask is about Scav exits and says nothing about the PMC's spawn side.
+const PMC_EXITS_RE = /\|output\|\[exfiltration\] PMC scav exits applied \(([0-9a-f]{24})\):/i;
 const STARTED_RE = /\|application\|GameStarted:/;            // the raid's countdown ended
-const TRANSIT_RE = /\|application\|\[Transit\] \S+ Count:(\d+)/; // how many transits led into this raid
+const TRANSIT_RE = /\|application\|\[Transit\] (?:\x60([0-9a-f]{24})\x60|Flag:\w+,\s*RaidId:\S+,|\S+)\s+Count:\s*(\d+)/i;
 const END_RE = /\|application\|GC mode switched to Enabled/; // the game does this when a raid is over
 // The server tells the game the moment your own match is over: you died or extracted. The raid
 // itself stays open while you watch your group (26 Dec 2026: notice at 23:17:30, raid closed at
@@ -66,7 +70,7 @@ function questEventFrom(json, t) {
 // Incrementally reads the log files of one session folder.
 class FolderReader {
   // output: false leaves the output log alone. It is fifty times the size of the others and only
-  // tells the raid's clock, which is of no use once the session is over.
+  // needed for the current raid's character and clock.
   constructor(folder, output) {
     this.folder = folder;
     this.output = output !== false;
@@ -143,6 +147,7 @@ class FolderReader {
       const t = tsOf(line) || this.folder.time;
       this.lastT = t;
       if ((m = MODE_RE.exec(line))) events.push({ t, kind: 'mode', mode: m[1] });
+      else if ((m = SELECTED_RE.exec(line))) events.push({ t, kind: 'selected', profile: m[1].toLowerCase() });
       else if ((m = SCENE_RE.exec(line))) events.push({ t, kind: 'scene', scene: m[1] });
       else if ((m = LOCATION_RE.exec(line))) {
         const ev = { t, kind: 'location', nameId: m[1] };
@@ -150,17 +155,24 @@ class FolderReader {
         if (p) ev.profile = p[1].toLowerCase();
         events.push(ev);
       } else if (STARTED_RE.test(line)) events.push({ t, kind: 'start' });
-      else if ((m = TRANSIT_RE.exec(line))) events.push({ t, kind: 'transit', count: +m[1] });
-      else if ((m = POS_RE.exec(line))) events.push({ t, kind: 'pos', x: +m[1], y: +m[2], z: +m[3], limit: +m[4], state: m[5] });
+      else if ((m = TRANSIT_RE.exec(line))) {
+        const ev = { t, kind: 'transit', count: +m[2] };
+        if (m[1]) ev.profile = m[1].toLowerCase();
+        events.push(ev);
+      } else if ((m = POS_RE.exec(line))) events.push({ t, kind: 'pos', x: +m[1], y: +m[2], z: +m[3], limit: +m[4], state: m[5] });
       else if (END_RE.test(line)) events.push({ t, kind: 'end' });
     }
   }
 
   // The output log repeats the other logs between its own lines and stack traces. Only the raid's
-  // clock is read from it: the line the game writes when the countdown ends, and a later change
-  // of the end time. endT is on the PC's clock, like every t.
+  // clock and its PMC exit setup are read from it. endT is on the PC's clock, like every t.
   parseOutput(lines, events) {
     for (const line of lines) {
+      if (line.includes('|output|[exfiltration]')) {
+        const m = PMC_EXITS_RE.exec(line), t = tsOf(line);
+        if (m && t != null) events.push({ t, kind: 'character', side: 'pmc', profile: m[1].toLowerCase() });
+        continue;
+      }
       const first = line.indexOf('|output|GameTimer ') >= 0;
       if (!first && line.indexOf('|output|Escape dateTime update') < 0) continue;
       const t = tsOf(line);

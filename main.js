@@ -14,7 +14,8 @@ const { LogWatcher } = require('./src/logs.js');
 const { QuestTracker } = require('./src/quests.js');
 const { ScreenshotWatcher } = require('./src/screens.js');
 const { planRoute, bringList, setExit } = require('./src/route.js');
-const { ExitRules, spawnGuess, spawnPlaces, sidesWithout, exitNeeds, exitUsable, exitChance, isScavProfile, insideOutline } = require('./src/exits.js');
+const { ExitRules, spawnPlaces, sidesWithout, insideOutline, LEARN_M, SPAWN_S } = require('./src/exits.js');
+const { character, noteCharacter, noteSpawn, settleSpawn, exitKey, exitTable, orderScope, raidExits, routeExits } = require('./src/raidexits.js');
 const { MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, BIG } = require('./src/facing.js');
 const { moveKeys, aimKeysOf, controlsOf, packKeyOf, exitsKeyOf, KEY } = require('./src/motion.js');
 const { createTracker, turnView, correctPose } = require('./src/tracking.js');
@@ -34,7 +35,7 @@ for (const a of process.argv.slice(1)) {
 const TEST = !!args['test-shot'];
 if (args['user-data']) app.setPath('userData', path.resolve(String(args['user-data'])));
 
-const LOG_CACHE_VERSION = 4;
+const LOG_CACHE_VERSION = 5;
 const TRAIL_MAX = 6000;           // points of the trail kept, more than a whole raid takes
 const TRAIL_TOL = 0.4;            // metres the drawn trail may differ from the worked out path
 const GAME_LANG = { ch: 'zh', cz: 'cs', ge: 'de', jp: 'ja', kr: 'ko', po: 'pt', tu: 'tr', 'es-mx': 'es' };
@@ -54,7 +55,7 @@ let exitRules = new ExitRules(null);
 let facing = null;                 // FacingModel
 let mouse = null;                  // MouseWatch (helper program)
 let motion = null;                 // MotionModel
-const raidProfiles = new Set();    // every character id seen entering a raid (tells PMC from Scav)
+const raidProfiles = new Set();    // selected base profiles and characters seen entering raids
 const track = new Track();         // the path since the last true position
 let progress = new Progress(null); // quest requirements completed on the way
 let partyLib = null;               // src/party.js: positions shared inside a group of friends
@@ -66,7 +67,6 @@ let bossPlaces = () => [];
 try { bossPlaces = require('./src/bosses.js').bossPlaces; } catch (e) { /* no boss places */ }
 const PACK_BIT = 512;              // the helper's tenth key: "drop backpack"
 const EXITS_BIT = 1024;            // its eleventh: "show the time and the exit list"
-const SPAWN_S = 20;                // a position this soon after the start still marks the spawn place
 const EXIT_END_S = 15;             // a true position this close to the end of the raid tells where it ended
 
 // Map tiles are served to the window from disk (and saved there the first time they are needed).
@@ -98,6 +98,7 @@ const state = {
 function freshRaid(t) {
   return {
     sceneT: t || 0, startT: null, endT: null, firstPos: null, profile: null, side: null, transit: false,
+    explicitSide: false, sideOverride: null, listedSide: null, // direct log evidence, player correction and character from the game's list
     clockEnd: null, // when the raid closes, from the game's own raid clock in its log
     zone: null,     // the side of the map the raid started on
     zoneBy: null,   // how that is known: spawn | near (likely) | learned | user | exit
@@ -488,30 +489,18 @@ function openQuests(key) {
   };
 }
 
-// The exits the route may end at: this raid's own, those that ask for nothing first.
-function routeExits() {
-  const rr = raidRules();
-  if (!rr) return [];
-  const info = raidInfo();
-  const mine = rr.extracts.filter((e) => e.faction !== 'scav' && !info.blocked.includes(e.id) && !info.hidden.includes(e.id));
-  const listed = mine.filter((e) => info.numbers[e.id]);
-  const all = listed.length ? listed : mine;
-  const plain = all.filter((e) => !info.needs[e.id] && info.chance[e.id] == null);
-  const free = plain.length ? plain : all.filter((e) => !info.needs[e.id]);
-  return free.length ? free : all;
-}
-
 // The route for one map. In a raid it starts where the raid started and keeps its order and its
 // numbers while stops are ticked off; before a raid the start is not known and it is provisional.
 function routeFor(key) {
   const r = state.raid;
   const { tasks: all, done } = openQuests(key);
   const picks = userBucket('routePick', currentMode());
-  const live = !!(state.detected && state.detected.key === key && r.from && !r.endT && r.side !== 'scav');
+  const live = !!(state.detected && state.detected.key === key && r.from && !r.endT && character(r) === 'pmc');
   const labels = ((data.def(key) || {}).labels || []).filter((l) => l.position && l.text).map((l) => ({ text: l.text, x: l.position[0], z: l.position[1] }));
   let route;
   if (live) {
-    const exits = routeExits();
+    const rr = raidRules();
+    const exits = rr ? routeExits(rr.extracts, raidInfo(rr), store.data.show) : [];
     const known = r.route && r.route.key === key ? r.route : null;
     const same = known && all.every((t) => known.quests.some((q) => q.id === t.id) || !t.objectives.some((o) => !o.optional && !done.has(o.id)))
       && all.every((t) => (known.picks[t.id] || null) === (picks[t.id] || null));
@@ -596,84 +585,37 @@ function learnedSpawns(nameId) {
 function learnSpawn(nameId, spawn, zone, by) {
   if (!spawn) return false;
   const list = learnedSpawns(nameId);
-  for (let i = list.length - 1; i >= 0; i--) if (Math.hypot(list[i].x - spawn.x, list[i].z - spawn.z) <= 30) list.splice(i, 1);
+  for (let i = list.length - 1; i >= 0; i--) if (Math.hypot(list[i].x - spawn.x, list[i].z - spawn.z) <= LEARN_M) list.splice(i, 1);
   if (zone) list.push({ x: Math.round(spawn.x), z: Math.round(spawn.z), zone, t: Date.now(), by });
   userFile.save();
   return true;
 }
 
 // What the window needs to know to draw only the exits that can be used right now.
-function raidInfo() {
+function raidInfo(rr = raidRules()) {
   const r = state.raid;
-  const out = {
-    key: state.detected ? state.detected.key : null, side: r.side, zone: null, zones: 0, transit: !!r.transit, blocked: [], chance: {},
+  return {
+    key: state.detected ? state.detected.key : null,
     startT: r.startT, endT: r.endT, clockEnd: r.clockEnd || null,
-    by: null,                 // how the spawn side is known: spawn | near (likely) | learned | user | exit
-    hidden: r.hidden.slice(), // exits the player said they do not have
-    needs: {},                // exit id -> what it asks for (paid, coop, flare, switch, nopack, train, gear, secret)
-    numbers: {},              // exit id -> its number in the game's own list (EXFIL01 = 1), where that is known
+    ...raidExits(rr, r, userFile.data, exitOrder),
   };
-  const rr = raidRules();
-  if (!rr) return out;
-  for (const e of rr.extracts) {
-    if (e.faction === 'scav') continue;
-    const needs = exitNeeds(rr.rules, e);
-    if (needs) out.needs[e.id] = needs;
-  }
-  if (r.listed) { out.numbers = Object.assign({}, r.listed); out.listed = true; } // read from the game this raid: the truth, for Scavs too
-  else if (r.side !== 'scav') out.numbers = exitNumbers(rr, rr.rules && !r.transit ? r.zone || (rr.sides.length === 1 ? rr.sides[0] : null) : null);
-  if (!rr.rules) return out;
-  const names = rr.sides;
-  out.zones = names.length;
-  out.zone = r.transit ? null : r.zone || (names.length === 1 ? names[0] : null);
-  out.by = names.length > 1 && out.zone ? r.zoneBy : null;
-  for (const e of rr.extracts) {
-    if (e.faction === 'scav') continue;
-    const pct = exitChance(rr.rules, e.key);
-    if (pct != null) out.chance[e.id] = pct;
-    if (r.side !== 'scav' && out.zone && exitUsable(rr.rules, e.key, out.zone) === false) out.blocked.push(e.id);
-  }
-  return out;
 }
 
-// One line per raid in raids.jsonl (next to the settings): where it started, which side that was
-// taken for and how, where it ended. The record to go back to when the exits shown were wrong.
 // ---- the game's own numbers for a raid's exits (EXFIL01, EXFIL02, ...) ---------------------------
-// The game writes its exit list nowhere, so the numbers are a table: what the player typed in for
-// this map and spawn side, else what comes with the minimap (data/exit-order.json).
-function exitTable(rr, zone) {
-  const user = (userFile.data.exitOrder || {})[rr.nameId] || {};
-  const own = user[zone || '*'] || user['*'];
-  if (own) return own; // also when emptied: the player took the numbers off
-  const maps = (exitOrder && exitOrder.maps) || {};
-  const list = (maps[rr.nameId] || {})[zone || '*'] || (maps[rr.nameId] || {})['*'];
-  const table = {};
-  (list || []).forEach((key, i) => { table[key] = i + 1; });
-  return table;
-}
-function exitNumbers(rr, zone) {
-  const out = {};
-  if (!rr) return out;
-  const table = exitTable(rr, zone);
-  for (const e of rr.extracts) {
-    if (e.faction === 'scav') continue;
-    const n = table[String(e.key || '').trim().toLowerCase()];
-    if (n) out[e.id] = n;
-  }
-  return out;
-}
 // The player says which number the game gives an exit (0 = none).
 function setExitNumber(id, n) {
   const rr = raidRules();
   const e = rr && rr.extracts.find((x) => x.id === id && x.faction !== 'scav');
-  if (!e || state.raid.side === 'scav') return { ok: false }; // a Scav's exits differ every raid: no table
-  const info = raidInfo();
+  const info = raidInfo(rr);
+  if (!e || info.side !== 'pmc' || info.transit || info.listed) return { ok: false };
   const zone = info.zone || '*';
   const all = userFile.data.exitOrder || (userFile.data.exitOrder = {});
   const map = all[rr.nameId] || (all[rr.nameId] = {});
   // the first change starts from what is shown now, so the other numbers stay
-  const table = map[zone] || (map[zone] = Object.assign({}, exitTable(rr, info.zone)));
-  const key = String(e.key || '').trim().toLowerCase();
+  const table = map[zone] = { ...exitTable(rr, info.zone, userFile.data, exitOrder) };
+  const at = (userFile.data.exitOrderAt || {})[rr.nameId];
+  if (at) delete at[zone]; // this table was edited by hand
+  const key = exitKey(e);
   n = Math.min(20, Math.max(0, Math.round(+n) || 0));
   for (const k of Object.keys(table)) if (table[k] === n || k === key) delete table[k]; // a number belongs to one exit
   if (n) table[key] = n;
@@ -711,11 +653,11 @@ function wantsExitRead(t, own) {
   if (TEST && !args['test-exit-read']) return false;
   if (panel.at && t - panel.at > -300 && t - panel.at < PANEL_WINDOW_MS) return true; // asked for just before
   // the key is not watched (listening is off, or it is not one plain key): any picture taken by hand may hold the list
-  return !own && !state.raid.listed && !state.exitsKey;
+  return !own && !state.exitsKey && !raidInfo().listed;
 }
-const exitsForSide = (rr, side) => rr.extracts.filter((e) => (side === 'scav' ? e.faction !== 'pmc' : e.faction !== 'scav'));
 function readExitList(file) {
-  const r = state.raid, asked = !!panel.at;
+  const r = state.raid, side = character(r), asked = !!panel.at;
+  const mapId = state.detected.apiMapId;
   const say = (state, text) => {
     panel.info = { t: Date.now(), state, text: text || '' };
     if (text && (asked || state === 'read')) send('note', { text, ms: 7000 });
@@ -724,35 +666,34 @@ function readExitList(file) {
   panel.busy = true;
   return Promise.resolve().then(() => exitPanel.readPanel(file)).then((res) => {
     panel.busy = false;
+    if (state.raid !== r || r.endT || !state.detected || state.detected.apiMapId !== mapId || character(r) !== side) return null;
     if (!res || !res.ok) return say('failed', 'The exit list could not be read from the picture' + (res && res.error ? ' (' + String(res.error).slice(0, 80) + ')' : ''));
     if (!exitPanel.looksLikePanel(res.lines)) return say('none', asked ? 'No exit list in that picture: press the exit key twice and take the picture while the list is up' : '');
     const rr = raidRules();
-    if (!rr || state.raid !== r || r.endT) return null;
+    if (!rr) return null;
     const rows = exitPanel.parsePanel(res.lines).rows || [];
-    const m = exitPanel.matchPanel(rows, exitsForSide(rr, r.side).map((e) => ({ id: e.id, key: e.key, name: e.name, faction: e.faction })), rr.transits.map((x) => ({ id: x.id, name: x.name || x.targetName || '' })), r.side ? { faction: r.side === 'scav' ? 'scav' : 'pmc' } : undefined);
-    const want = rows.filter((row) => row.kind === 'exfil').length;
-    if (!m || !m.sure || !m.exits.length) return say('unsure', 'Exit list seen, but only ' + (m ? m.exits.length : 0) + ' of ' + want + ' rows were read for certain: nothing changed. Try once more.');
-    r.listed = {};
-    for (const x of m.exits) r.listed[x.id] = x.n;
+    // Let the reader identify a missing character from unambiguous rows. Pre-filtering
+    // unknown characters to PMC would rule out a Scav list before matching even started.
+    const m = exitPanel.matchPanel(rows, rr.extracts, rr.transits, { faction: side });
+    if (!m || !m.sure || !m.exits.length) return say('unsure', 'Could not match the full list. Your exits are unchanged. Check your character and try another screenshot.');
+    r.listedSide = m.faction;
+    r.listed = Object.fromEntries(m.exits.map((x) => [x.id, x.n]));
+    r.hidden = r.hidden.filter((id) => !r.listed[id]);
     panel.at = 0;
-    if (r.side !== 'scav') learnExitOrder(rr, m.exits);
+    settleSpawnSide();
+    learnExitOrder(rr, m.exits);
     send('raid', { raid: raidInfo() });
-    const names = m.exits.slice().sort((a, b) => a.n - b.n).map((x) => 'EX' + x.n + ' ' + (rr.extracts.find((e) => e.id === x.id) || {}).name);
-    return say('read', 'Exits read from the game: ' + names.join(', '));
+    const names = m.exits.map((x) => 'EX' + x.n + ' ' + x.name);
+    return say('read', names.join(' · '));
   }).catch((e) => { panel.busy = false; say('failed', ''); });
 }
 // What the game listed becomes this map's table (for this spawn side), so the next raid there has
 // its numbers before the list is read again.
 function learnExitOrder(rr, exits) {
-  const info = raidInfo();
-  const zone = info.zone || '*';
-  const table = {};
-  for (const x of exits) {
-    const e = rr.extracts.find((y) => y.id === x.id);
-    const key = e && String(e.key || '').trim().toLowerCase();
-    if (key) table[key] = x.n;
-  }
-  if (!Object.keys(table).length) return;
+  const zone = orderScope(rr, state.raid, exits);
+  if (!zone || exits.some((x) => !exitKey(x))) return;
+  const table = Object.fromEntries(exits.map((x) => [exitKey(x), x.n]));
+  if (Object.keys(table).length !== exits.length) return;
   const all = userFile.data.exitOrder || (userFile.data.exitOrder = {});
   (all[rr.nameId] || (all[rr.nameId] = {}))[zone] = table;
   const at = userFile.data.exitOrderAt || (userFile.data.exitOrderAt = {});
@@ -767,22 +708,33 @@ function raidNowFile() { return path.join(app.getPath('userData'), 'raid-now.jso
 function saveRaidNow() {
   const r = state.raid;
   if (!r.startT || r.endT) return;
-  const snap = JSON.stringify({ startT: r.startT, zone: r.zone, zoneBy: r.zoneBy, spawn: r.spawn, from: r.from, hidden: r.hidden, listed: r.listed, pack: state.pack });
+  const snap = JSON.stringify({
+    startT: r.startT, sideOverride: r.sideOverride, zone: r.zone, zoneBy: r.zoneBy, spawn: r.spawn, from: r.from, firstPos: r.firstPos,
+    hidden: r.hidden, listed: r.listed, listedSide: r.listedSide, pack: state.pack,
+  });
   if (snap === raidNowSaved) return;
   raidNowSaved = snap;
   fs.writeFile(raidNowFile(), snap, () => null);
 }
-function restoreRaidNow() {
+function restoreRaidNow(previous) {
   const r = state.raid;
   if (!r.startT || r.endT) return;
   try {
-    const s = JSON.parse(fs.readFileSync(raidNowFile(), 'utf8'));
+    // A rescan can run before the next periodic save. Prefer this raid's live corrections.
+    const s = previous && !previous.endT && previous.startT === r.startT ? previous : JSON.parse(fs.readFileSync(raidNowFile(), 'utf8'));
     if (!s || s.startT !== r.startT) return;
-    if (s.zone || s.zoneBy) { r.zone = s.zone || null; r.zoneBy = s.zoneBy || null; } // as it stood, also when the player had chosen
-    if (!r.spawn && s.spawn) r.spawn = s.spawn;
+    if (s.sideOverride === 'pmc' || s.sideOverride === 'scav') r.sideOverride = s.sideOverride;
+    if (!r.transit) {
+      if (s.zone || s.zoneBy) { r.zone = s.zone || null; r.zoneBy = s.zoneBy || null; }
+      if (s.spawn && s.spawn.secs <= SPAWN_S) r.spawn = s.spawn;
+      if (s.firstPos) noteSpawn(r, s.firstPos);
+    }
     if (s.from) { r.from = s.from; r.route = null; }
     if (Array.isArray(s.hidden) && s.hidden.length) r.hidden = s.hidden;
-    if (!r.listed && s.listed && typeof s.listed === 'object') r.listed = s.listed;
+    if (!r.listed && s.listed && typeof s.listed === 'object') {
+      r.listed = s.listed;
+      r.listedSide = s.listedSide || r.side;
+    }
     if (!state.pack && s.pack) state.pack = s.pack;
   } catch (e) { /* nothing kept */ }
 }
@@ -791,8 +743,23 @@ function recordRaid(extra) {
   const r = state.raid;
   if (TEST || !r.startT) return;
   const rr = raidRules();
-  const rec = Object.assign({ t: r.startT, end: r.endT, map: rr ? rr.nameId : null, side: r.side, spawn: r.spawn, zone: r.zone, by: r.zoneBy, hidden: r.hidden.length }, extra || {});
+  const rec = Object.assign({ t: r.startT, end: r.endT, map: rr ? rr.nameId : null, side: character(r), spawn: r.spawn, zone: r.zone, by: r.zoneBy, hidden: r.hidden.length }, extra || {});
   fs.appendFile(path.join(app.getPath('userData'), 'raids.jsonl'), JSON.stringify(rec) + '\n', () => null);
+}
+
+// A correction for missing or incomplete game logs lasts only until the next scene.
+function setCharacter(side) {
+  const r = state.raid;
+  if (!inRaid() || !['auto', 'pmc', 'scav'].includes(side)) return false;
+  const before = character(r);
+  r.sideOverride = side === 'auto' ? null : side;
+  if (character(r) !== before) {
+    r.hidden = [];
+    r.route = null;
+    settleSpawnSide();
+  }
+  send('raid', { raid: raidInfo() });
+  return true;
 }
 
 // The player says which side they are on (or that an exit is not theirs).
@@ -808,11 +775,12 @@ function setSide(zone, by) {
 // "I do not have this exit": hides it, and when that tells the spawn side, switches to it.
 function exitNotMine(id) {
   const r = state.raid;
+  if (!inRaid() || character(r) !== 'pmc') return { ok: false };
   const rr = raidRules();
   const e = rr && rr.extracts.find((x) => x.id === id && x.faction !== 'scav');
   if (!e) return { ok: false };
   if (!r.hidden.includes(id)) r.hidden.push(id);
-  const sides = rr.rules && r.side !== 'scav' && !r.transit ? sidesWithout(rr.rules, e.key) : [];
+  const sides = rr.rules && !r.transit && !raidInfo(rr).listed ? sidesWithout(rr.rules, e.key) : [];
   if (sides.length === 1 && r.zone !== sides[0]) {
     r.hidden = r.hidden.filter((h) => h !== id); // the side rule hides it from here on
     setSide(sides[0], 'user');
@@ -827,7 +795,7 @@ function cycleSide() {
   const r = state.raid;
   const rr = raidRules();
   const names = rr && rr.rules ? rr.sides : [];
-  if (names.length < 2 || r.side === 'scav') return { ok: false };
+  if (!inRaid() || names.length < 2 || character(r) !== 'pmc' || r.transit || raidInfo(rr).listed) return { ok: false };
   const i = names.indexOf(r.zone);
   r.hidden = [];
   if (i >= 0 && i < names.length - 1) setSide(names[i + 1], 'user');
@@ -836,11 +804,8 @@ function cycleSide() {
     // back to automatic: forget what was said for this spawn place and work it out again
     learnSpawn(rr.nameId, r.spawn, null, 'user');
     r.zoneBy = null;
-    if (r.spawn && r.startT) {
-      const g = spawnGuess(rr.rules, r.spawn, r.spawn.secs, learnedSpawns(rr.nameId));
-      if (g) { r.zone = g.zone; r.zoneBy = g.how; }
-    }
-    if (!r.zone) setSide(names[0], 'user'); else send('raid', { raid: raidInfo() });
+    settleSpawnSide();
+    send('raid', { raid: raidInfo() });
   } else setSide(names[0], 'user');
   return { ok: true, zone: r.zone, by: r.zoneBy };
 }
@@ -852,7 +817,7 @@ function raidEnded() {
   const rr = raidRules();
   let left = null;
   const fix = state.lastFix;
-  if (rr && r.side === 'pmc' && fix && r.endT - fix.t >= 0 && r.endT - fix.t <= EXIT_END_S * 1000) {
+  if (rr && character(r) === 'pmc' && fix && r.endT - fix.t >= 0 && r.endT - fix.t <= EXIT_END_S * 1000) {
     const e = rr.extracts.find((x) => x.faction !== 'scav' && insideOutline(x.outline, fix.x, fix.z) &&
       (x.top == null || x.bottom == null || (fix.y >= Math.min(x.top, x.bottom) - 2 && fix.y <= Math.max(x.top, x.bottom) + 2)));
     if (e) {
@@ -882,23 +847,13 @@ function noteStart(pos) {
   return true;
 }
 
-// The first screenshot of a raid tells which side of the map the character spawned on.
+// The first position, the character and the start time may arrive in any order.
 function settleSpawnSide(pos) {
   const r = state.raid;
-  if (r.side === 'scav' || r.transit) return false; // arriving through a transit is not a spawn
+  if (pos && !noteSpawn(r, pos)) return false;
+  if (!r.firstPos && !r.spawn) return false;
   const rr = raidRules();
-  if (!rr || !rr.rules || rr.sides.length < 2) return false;
-  let seconds;
-  if (r.startT) seconds = Math.max(0, (pos.t - r.startT) / 1000);
-  else if (r.sceneT && pos.t >= r.sceneT && pos.t - r.sceneT < 150000) seconds = 0; // still in the countdown
-  else return false;
-  if (!r.spawn && seconds <= SPAWN_S) r.spawn = { x: Math.round(pos.x * 10) / 10, z: Math.round(pos.z * 10) / 10, secs: Math.round(seconds) };
-  if (r.zone || r.zoneBy === 'user') return false; // settled, or the player chose
-  const g = spawnGuess(rr.rules, pos, seconds, learnedSpawns(rr.nameId));
-  if (!g) return false;
-  r.zone = g.zone;
-  r.zoneBy = g.how;
-  return true;
+  return rr && settleSpawn(r, rr, (userFile.data.spawns || {})[rr.nameId]);
 }
 
 function rebuildRaidState() {
@@ -908,14 +863,12 @@ function rebuildRaidState() {
   for (const ev of replayEvents) {
     if (ev.kind === 'sens') sens = ev.value;
     else if (ev.kind === 'scene') raid = freshRaid(ev.t);
-    else if (ev.kind === 'location' && ev.profile) { raidProfiles.add(ev.profile); raid.profile = ev.profile; }
+    else if (['selected', 'location', 'character', 'transit'].includes(ev.kind)) noteCharacter(raid, ev, raidProfiles);
     else if (ev.kind === 'start') raid.startT = ev.t;
-    else if (ev.kind === 'transit') raid.transit = ev.count > 0;
     else if (ev.kind === 'end') { if (raid.startT && !raid.endT && ev.t >= raid.startT) raid.endT = ev.t; }
-    else if (ev.kind === 'pos') { if (raid.startT && !raid.endT && !raid.firstPos) raid.firstPos = { x: ev.x, y: ev.y, z: ev.z, t: ev.t }; }
+    else if (ev.kind === 'pos' && raid.startT) noteSpawn(raid, ev);
     else if (ev.kind === 'clock') { if (!raid.endT && ev.endT > 0) raid.clockEnd = ev.endT; }
   }
-  if (raid.profile) raid.side = isScavProfile(raid.profile, raidProfiles) ? 'scav' : 'pmc';
   state.raid = raid;
   setGameSensitivity(sens);
 }
@@ -998,6 +951,7 @@ function handleLogEvent(ev, live) {
     setGameSensitivity(ev.value);
   } else if (ev.kind === 'start') {
     state.raid.startT = ev.t;
+    settleSpawnSide();
     if (live) {
       auto.lastAt = 0;
       auto.unsureAt = 0;
@@ -1020,32 +974,49 @@ function handleLogEvent(ev, live) {
   } else if (ev.kind === 'clock') {
     // the game's own raid clock (output log): when this raid closes
     if (!state.raid.endT && ev.endT > 0 && state.raid.clockEnd !== ev.endT) { state.raid.clockEnd = ev.endT; if (live) send('raid', { raid: raidInfo() }); }
-  } else if (ev.kind === 'transit') {
-    state.raid.transit = ev.count > 0;
-    if (state.raid.transit) { state.raid.zone = null; if (live) send('raid', { raid: raidInfo() }); }
+  } else if (ev.kind === 'selected' || ev.kind === 'character' || ev.kind === 'transit') {
+    const r = state.raid, before = r.side, transit = r.transit;
+    noteCharacter(r, ev, raidProfiles);
+    if (r.side !== before || r.transit !== transit) {
+      settleSpawnSide();
+      if (live) send('raid', { raid: raidInfo() });
+    }
   } else if (ev.kind === 'scene' || ev.kind === 'location') {
+    if (ev.kind === 'location' && ev.t < state.raid.sceneT) return;
+    const previous = state.detected;
     if (ev.kind === 'scene') {
       state.raid = freshRaid(ev.t);          // a new raid: side and exits are not known yet
+      clearTimeout(panel.timer);
+      panel.at = 0;
+      panel.info = null;
       if (facing) facing.reset();
       if (motion) motion.reset();
       track.reset();
       progress.reset();
       state.lastFix = null;
       if (live) clearPack(); else state.pack = null;
-    } else if (ev.profile) {
-      raidProfiles.add(ev.profile);
-      state.raid.profile = ev.profile;
-      state.raid.side = isScavProfile(ev.profile, raidProfiles) ? 'scav' : 'pmc';
-    }
+    } else noteCharacter(state.raid, ev, raidProfiles);
     const found = ev.kind === 'scene' ? data.resolveScene(ev.scene) : data.resolveNameId(ev.nameId);
-    if (!found) { if (live) send('raid', { raid: raidInfo() }); return; }
+    if (!found) {
+      if (ev.kind === 'scene') {
+        state.detected = state.player = null;
+        state.trail = [];
+        if (live) { send('map', { map: mapInfo() }); send('player', { player: null, trail: [] }); }
+      }
+      if (live) send('raid', { raid: raidInfo() });
+      return;
+    }
     const newRaid = ev.kind === 'scene';
     const before = currentMapKey();
     setDetected(found, ev.t, newRaid);
+    settleSpawnSide();
     if (live) {
       if (newRaid && !store.data.autoMap) { store.data.autoMap = true; store.save(); send('settings', { settings: store.data }); }
       if (newRaid && store.data.raidShow !== false && win && !win.isDestroyed() && !win.isVisible()) { raidAuto.shown = true; showWindow(false); } // the map is loading: here is the minimap
-      if (newRaid || currentMapKey() !== before) { send('map', { map: mapInfo() }); send('player', { player: null, trail: [] }); }
+      if (newRaid || currentMapKey() !== before || !previous || previous.apiMapId !== found.apiMapId) {
+        send('map', { map: mapInfo() });
+        send('player', { player: state.player, trail: state.trail });
+      }
       send('raid', { raid: raidInfo() });
     }
   } else if (ev.kind === 'quest') {
@@ -1069,10 +1040,19 @@ function startScreens() {
   state.paths.screens = dir;
   state.paths.screensOk = dirOk(dir);
   shots = new ScreenshotWatcher(dir);
+  shots.on('first', (pos) => {
+    if (pos.t > state.raid.startT + SPAWN_S * 1000) return;
+    const began = noteStart(pos);
+    if (settleSpawnSide(pos) || began) send('raid', { raid: raidInfo() });
+  });
   shots.on('position', (pos, info) => {
     // a screenshot from before the current raid loaded says nothing about where we are now
     if (state.detected && pos.t < state.detected.t) return;
-    if (state.player && pos.t < state.player.t) return;
+    if (state.player && pos.t < state.player.t) {
+      // A newer position from the log can arrive before the first screenshot is written.
+      if (settleSpawnSide(pos)) send('raid', { raid: raidInfo() });
+      return;
+    }
     const pending = auto.press && !auto.press.used && pos.t >= auto.press.t;
     state.player = { x: pos.x, y: pos.y, z: pos.z, q: pos.q, t: pos.t, file: pos.file };
     const fresh = (!info.initial || pending) && !state.raid.endT;
@@ -1103,7 +1083,7 @@ function startScreens() {
       if (reading) reading.then(bin, bin); else bin(); // not into the Recycle Bin before it is read
     }
   });
-  if (state.paths.screensOk) shots.start();
+  if (state.paths.screensOk) shots.start(inRaid() ? state.raid.startT : null);
 }
 
 async function startLogs(forceRescan) {
@@ -1133,29 +1113,22 @@ async function startLogs(forceRescan) {
       fs.writeFileSync(cacheFile, JSON.stringify({ version: LOG_CACHE_VERSION, dir, folders: cache }));
     } catch (e) { /* cache is optional */ }
   }
+  const previous = state.raid;
   rebuildQuestState();
   rebuildRaidState();
 
-  // Which map did the game load last? (Only the most recent session matters.)
-  // Walk back to the last raid that names a map we know; a "Location:" line after its scene
-  // line only refines which version of the map it is (day / night, level range).
-  let det = null;
-  for (let i = replayEvents.length - 1; i >= 0 && !det; i--) {
+  // Only this scene's location can supply the map variant (day / night, level range).
+  // Never apply the previous map's rules to a scene we could not recognise.
+  for (let i = replayEvents.length - 1; i >= 0; i--) {
     const ev = replayEvents[i];
-    if (ev.kind !== 'scene') continue;
-    const found = data.resolveScene(ev.scene);
-    if (!found) continue;
-    det = { key: found.key, apiMapId: found.apiMapId, t: ev.t };
-    for (let j = i + 1; j < replayEvents.length; j++) {
-      const later = replayEvents[j];
-      if (later.kind === 'scene') break;
-      if (later.kind !== 'location') continue;
-      const exact = data.resolveNameId(later.nameId);
-      if (exact && exact.key === det.key) det.apiMapId = exact.apiMapId;
-    }
+    if (ev.kind !== 'scene' && ev.kind !== 'location') continue;
+    const found = ev.kind === 'scene' ? data.resolveScene(ev.scene) : data.resolveNameId(ev.nameId);
+    if (found) state.detected = { ...found, t: state.raid.sceneT || ev.t };
+    if (found || ev.kind === 'scene') break;
   }
-  state.detected = det;
-  if (state.raid.firstPos) { noteStart(state.raid.firstPos); settleSpawnSide(state.raid.firstPos); } // the game's log may already tell the spawn side
+  restoreRaidNow(previous);
+  if (state.raid.firstPos) noteStart(state.raid.firstPos);
+  settleSpawnSide();
 
   logs.on('event', (ev) => {
     replayEvents.push(ev);
@@ -1395,7 +1368,8 @@ function applySetting(key, value) {
   else if (key === 'locked') applyLock();
   else if (key.startsWith('hotkeys.')) { registerHotkeys(); send('status', { status: statusInfo() }); }
   else if (key === 'language') { data.lang = resolveLang(); refreshData(); }
-  else if (key === 'modeOverride') { send('status', { status: statusInfo() }); send('map', { map: mapInfo() }); send('quests'); }
+  else if (key === 'modeOverride') { send('status', { status: statusInfo() }); send('map', { map: mapInfo() }); send('raid', { raid: raidInfo() }); send('quests'); }
+  else if (['show.pmc', 'show.shared', 'show.exitsExtra'].includes(key)) send('raid', { raid: raidInfo() });
   else if (key === 'autoMap') send('map', { map: mapInfo() });
   else if (key === 'liveFacing' || key === 'liveMove' || key === 'packMark' || key === 'exitRead') { if (key === 'packMark' && !value) clearPack(); startFacing(); }
   else if (key === 'autoShot') startAutoShot();
@@ -1800,6 +1774,7 @@ function registerIpc() {
   });
   ipcMain.handle('mm:party', (e, action, arg) => partyAction(String(action), arg));
   ipcMain.handle('mm:exit-number', (e, id, n) => setExitNumber(String(id), n));
+  ipcMain.handle('mm:exit-character', (e, side) => setCharacter(side));
   ipcMain.handle('mm:exit-not-mine', (e, id) => exitNotMine(String(id)));
   ipcMain.handle('mm:exit-side', () => cycleSide());
   ipcMain.handle('mm:pack-clear', () => clearPack());
@@ -1906,7 +1881,7 @@ function registerIpc() {
     });
     if (res.canceled || !res.filePaths[0]) return null;
     if (kind === 'screens') { store.data.screenshotsDir = res.filePaths[0]; store.save(); startScreens(); }
-    else { store.data.logsDir = res.filePaths[0]; store.save(); await startLogs(true); send('map', { map: mapInfo() }); send('quests'); }
+    else { store.data.logsDir = res.filePaths[0]; store.save(); await startLogs(true); send('map', { map: mapInfo() }); send('raid', { raid: raidInfo() }); send('quests'); }
     send('status', { status: statusInfo() });
     return res.filePaths[0];
   });
@@ -1921,6 +1896,7 @@ function registerIpc() {
     await startLogs(true);
     send('status', { status: statusInfo() });
     send('map', { map: mapInfo() });
+    send('raid', { raid: raidInfo() });
     send('quests');
     return tracker.summary();
   });
@@ -1992,7 +1968,11 @@ async function boot() {
   data.on('updated', () => {
     rebuildQuestState();
     // before the logs are read the current map is not known yet; boot() sends 'data' once it is
-    if (state.ready) send('data', { maps: data.mapList(), map: mapInfo(), status: statusInfo() });
+    if (state.ready) {
+      settleSpawnSide();
+      send('data', { maps: data.mapList(), map: mapInfo(), status: statusInfo() });
+      send('raid', { raid: raidInfo() });
+    }
   });
   data.on('items', () => { if (state.ready) send('quests'); }); // names and prices of what to bring
   data.loadCached();
@@ -2023,7 +2003,6 @@ async function boot() {
   state.ready = true;
   send('data', { maps: data.mapList(), map: mapInfo(), status: statusInfo() });
   send('player', { player: state.player, trail: state.trail });
-  restoreRaidNow();
   setInterval(saveRaidNow, 2000);
   setInterval(recheckFolders, 5000);
   if (exitPanel && !TEST) exitPanel.ensureHelper(__dirname).catch(() => null); // the reader of the exit list, built once if it is not there

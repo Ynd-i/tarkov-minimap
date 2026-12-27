@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { forCharacter, sharedDuplicate } = require('../renderer/exits.js');
 
 // ---- reading the picture file ---------------------------------------------------------------
 
@@ -454,9 +455,9 @@ function matchPanel(rows, exits, transits, opts) {
   const out = { exits: [], transits: [], unmatched: [], sure: false, transitsSure: false, faction: null };
   const ex = rows.filter((r) => r && r.kind === 'exfil'), tr = rows.filter((r) => r && r.kind === 'transit');
 
-  let side = opts && (opts.faction === 'pmc' || opts.faction === 'scav') ? opts.faction : sideOf(ex, exits);
+  const side = opts && (opts.faction === 'pmc' || opts.faction === 'scav') ? opts.faction : sideOf(ex, exits);
   out.faction = side;
-  const pool = side ? exits.filter((e) => !e.faction || e.faction === side || e.faction === 'shared') : exits;
+  const pool = exits.filter((e) => forCharacter(e, side) && !sharedDuplicate(e, exits, side));
 
   const run = (list, cands, make) => {
     const good = [];
@@ -476,8 +477,14 @@ function matchPanel(rows, exits, transits, opts) {
     const whole = list.length > 0 && good.length === list.length && good.every((g, i) => g.n === i + 1);
     return { good, whole };
   };
-  const e = run(ex, pool, (p) => ({ id: p.cand.id, key: p.cand.key, n: p.row.n, name: p.cand.name, score: p.score }));
-  out.exits = e.good; out.sure = e.whole;
+  const factions = new Set();
+  const e = run(ex, pool, (p) => {
+    if (p.cand.faction === 'pmc' || p.cand.faction === 'scav') factions.add(p.cand.faction);
+    return { id: p.cand.id, key: p.cand.key, n: p.row.n, name: p.cand.name, score: p.score };
+  });
+  // Without a known character, individually clear rows may still form an impossible list.
+  out.exits = e.good;
+  out.sure = e.whole && factions.size <= 1 && new Set(e.good.map((x) => x.id)).size === e.good.length;
   const t = run(tr, transits, (p) => ({ id: p.cand.id, n: p.row.n, score: p.score }));
   out.transits = t.good; out.transitsSure = t.whole;
   return out;

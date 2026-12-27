@@ -86,19 +86,19 @@ changed the view. A fresh screenshot anchors both position and heading.
 - **Current map, PvP / PvE / season, PMC or Scav raid, raid start and end, your quests**: read from the
   game's own text logs (`<game folder>\Logs`). Quests you accept or finish in game appear and
   disappear by themselves; no account or tracker website is needed.
-- **Exits you can use**: the game writes no list of a raid's exits to any file, so they are worked
-  out. As a PMC your exits depend on the side of the map you spawned on. Your first position of the
-  raid is compared with the spawn points of each side (`data\exit-rules.json`):
-  next to a known spawn point the side is certain; otherwise, if one side's nearest spawn point is
-  at least twice as near and 60 m nearer than the other's, that side is taken and labelled
-  "likely" (right 98 times in 100 when tested by hiding known spawn points); otherwise all sides
-  stay. The spawn-point data is incomplete for the current game version, which is why "likely"
-  exists. A side you correct, or that the exit you leave through proves, is remembered for that
-  spawn place (`quests.json`). Exits that need something (flare, money, a Scav partner, power, no
-  backpack, the train) are drawn hollow and say what they need. In a Scav raid the PMC exits are
-  hidden and all Scav exits stay, because the game gives every Scav a random set that no file
-  records. Each raid's decision is appended to `raids.jsonl`. Ground Zero is an exception found in
-  the game itself: it lists the same exits on every spawn side, so nothing is hidden by side there.
+- **Exits for your character and spawn.** The minimap uses game logs to identify your PMC or
+  Scav. If it cannot tell, both sets stay visible. You can correct the character for this raid
+  under **Quests > Exits > Character this raid**. The next raid starts on Auto.
+  - **PMC** — Your first position from a screenshot filename or game log in the opening 20
+    seconds is compared with known spawn points (`data\exit-rules.json`). A clear match filters
+    out exits for other spawns. A nearby estimate is marked "likely". A late or ambiguous
+    position, a transit arrival or a map like Ground Zero keeps all spawn sides in view.
+    Moving across the map does not change your spawn. Corrections for a spawn place are saved
+    in `quests.json`.
+  - **Scav** — You see possible Scav and shared exits until the minimap reads your assigned
+    exits from the game's list. Scav assignments apply to one raid only.
+  - Hollow markers indicate extra requirements or uncertain availability. The tooltip explains
+    what you need. Each raid's decision is recorded in `raids.jsonl`.
 - **The game's numbers for your exits (EX1, EX2, ...)**: in a raid the game lists your exits as
   EXFIL01, EXFIL02, ... (press O twice). The minimap shows the same numbers, so "EX3" on the
   minimap is EXFIL03 in the game. The game writes that list to no log and no public data holds
@@ -106,13 +106,12 @@ changed the view. A fresh screenshot anchors both position and heading.
   exits" key (O twice) in a raid; if the minimap takes the screenshots for you it asks the game for
   one picture right then, otherwise press your screenshot key while the list is up. The picture
   **file** the game saved is read with Windows' built-in text recognition (`bin\ocrpanel.exe`,
-  `src\exitpanel.js`); the screen is never captured and the game is not touched. What was read
-  counts for this raid (also as a Scav, whose exits differ every raid) and is kept as that map's
-  table for the next PMC raid on the same spawn side (`quests.json`). A list that could not be
-  read for certain changes nothing. Ground Zero's table comes filled in (`data\exit-order.json`);
-  numbers can also be typed in under Quests > Exits. On a map with numbers, only the numbered
-  exits are drawn: the game's list leaves out co-op and secret exits, and so does the minimap
-  unless Settings > Map says otherwise. Reading the list can be switched off there too.
+  `src\exitpanel.js`). A complete read takes precedence over spawn estimates and saved numbers.
+  A partial or conflicting read leaves the current selection alone. PMC numbers can be saved
+  for the same map and spawn side when the side is known. Ground Zero includes a default order
+  (`data\exit-order.json`). You can also set PMC numbers by hand under Quests > Exits.
+  By default, only numbered exits appear once a list is available. You can include unlisted
+  exits such as co-op and secret exits or turn off reading the list in Settings > Map.
 - **Quest requirements done during the raid**: the game logs when a whole quest is finished, not
   when one requirement is. The minimap ticks a requirement itself when a screenshot shows you
   inside a "go there" zone, when the corrected path between two screenshots clearly crossed it, or
@@ -191,9 +190,10 @@ The game must run in **Borderless** mode for a window to sit on top of it.
    `...\Escape from Tarkov\build\Logs`).
 3. The game creates its Screenshots folder with the first screenshot. Until then the window says
    so; take one screenshot in the game and the minimap picks the folder up within a few seconds.
-4. In a raid, press the game's screenshot key (PrtScn unless changed) right after you spawn: your
-   dot appears and only your exits stay. Press it again whenever you want your true position; a
-   second one after a quarter turn lets the marker follow your mouse between screenshots.
+4. Take a screenshot (PrtScn by default) as soon as you spawn to place your marker and identify
+   your PMC spawn. To check your assigned exits, press O twice and take a screenshot while the
+   list is visible. A second screenshot after a quarter turn also lets the marker follow your
+   mouse between screenshots.
 5. Automatic screenshots are **off** unless you switch them on (see above for what that means).
 
 ### Friends
@@ -222,7 +222,8 @@ positions. Nothing is sent before you create or join an invitation; "Leave" stop
 | Action | How |
 | --- | --- |
 | Update my position | take a screenshot in raid |
-| Keep only my exits | done by itself from your first position; if an exit is shown that the game does not list, right-click it > "I do not have this exit", or click "Exits: ..." in the bottom line, or `Ctrl+Alt+E` |
+| Correct the character | Quests > Exits > Character this raid (Auto, PMC or Scav) |
+| Correct your PMC exits | Right-click an exit to hide it. Before the list is read, click the spawn side in the bottom line or press `Ctrl+Alt+E` to change it. |
 | See where other PMCs can have started | the red diamonds, for the first minutes of a raid; Settings > Shown on the map |
 | See where bosses can be | the light-violet markers with the boss's name; the tooltip says in about how many raids of 100 |
 | Find my backpack again | double-press the drop key as usual; the orange mark and an edge arrow lead back; right-click it to remove |
@@ -265,8 +266,8 @@ has the mouse (otherwise wheel turns meant for the game zoom the map out).
 Yellow diamonds are quest places, green dots your exits as a PMC, orange Scav exits, blue co-op
 exits, violet squares transits; a hollow dot is an exit that needs something. Arrows on the window edge point to quest places outside the view, with the
 distance in metres. A small triangle next to a marker means it is on a floor above or below you.
-The bottom line says which exits are shown ("Exits: Boiler Tanks spawn", "Exits: all sides" while
-the spawn side is unknown, "Scav raid: Scav exits").
+The bottom line shows your character and spawn side, "Scav · Possible exits" for an unconfirmed
+Scav list, or "Exits read from game" once the list has been read this raid.
 
 If a default hotkey is taken by another program, the next free alternative is picked and shown in
 Settings. Hotkeys, opacity, what is drawn, live facing, the exit filter, folders and the screenshot
@@ -275,7 +276,8 @@ Quests > All quests.
 
 ## Limits worth knowing
 
-- An exit that the rules do not know (new or renamed by a game update) is always shown, never hidden.
+- The spawn filter keeps new or renamed exits it does not recognise. The exit list and display
+  settings can still hide them.
 - Arrows on the window edge never cover each other: one that would is moved along the edge to the
   nearest free place (it still points the true way). In a very small window the less important
   quest arrows are left out first; exits, friends, the backpack and the destination always stay.
@@ -293,8 +295,8 @@ Quests > All quests.
 - When you die or extract, the server's "match over" notice in the game's backend log ends the raid
   for the minimap, although the game keeps it open while you watch your group. No pictures are
   taken after that.
-- The spawn side, exits taken off by hand and the backpack mark of the running raid are kept in
-  `raid-now.json`, so restarting the minimap in the middle of a raid does not lose them.
+- `raid-now.json` keeps the current raid's character correction, spawn, exit list, hidden exits
+  and backpack mark across a restart. Only the matching raid start time can restore them.
 - Pictures cannot be dropped altogether: a minute without one typically leaves the position 20 m
   off (and 40 to 70 m in one case of five). What the keys cannot show is listed below.
 - With sprint set to "press" (toggle) in the game, two quick taps can be read the wrong way round;
@@ -348,4 +350,7 @@ comes with Windows: `mousewatch` (listens to sideways mouse movement and the wat
 from one picture file). The packaged copy ships them built, with their sources in
 `helper-sources\` for reading.
 `scripts/build-exit-rules.js`, `build-boss-spawns.js` and `build-plant-times.js` rebuild the files
-in `data\` from the public location and quest data of the SPT server project.
+in `data\` from the public location and quest data of the SPT server project. The exit builder
+also checks [tarkov.dev spawn positions](https://json.tarkov.dev/regular/maps) against the spawn
+IDs for each map. To rebuild offline, supply a folder containing the location files and optionally
+the API response saved as `maps.json`.
