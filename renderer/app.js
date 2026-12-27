@@ -47,8 +47,7 @@
     raid: null,   // { key, side, zone, by, zones, blocked: [exit ids], hidden: [exit ids], needs: { id: what }, chance: { id: percent }, startT, endT }
     pack: null,   // where the backpack was dropped: { key, x, y, z, t, r }
     friends: [],  // the others in the group: [{ id, name, map, x, y, z, yaw, r, inRaid, seen }]
-    plan: null,   // maps ranked by what the open quests on them pay
-    planOpen: null,
+    route: null,  // the quest route of the map on screen (see src/route.js and renderer/route.js)
     index: null,
     player: null,
     trail: [],
@@ -73,6 +72,11 @@
     canWheel: () => !S.look && Date.now() - pointerAt.t < WHEEL_IDLE_MS,
     onZoom: (ppm) => saveZoomSoon(ppm),
     onFloor: () => updateFloorPill(),
+  });
+
+  const route = window.MMRouteUI({
+    mm, S, view, $, el, dist2, toast, playerHere, inRaid, closePanels,
+    rebuildItems: () => rebuildItems(),
   });
 
   // ---- small helpers ----
@@ -222,6 +226,7 @@
     rebuildItems();
     raidViewCheck();
     updateFriends();
+    route.refresh();
     updateFloorPill();
     updateStatus();
     if (!$('panel-quests').hidden) renderQuests();
@@ -330,16 +335,18 @@
     const checked = S.quests.checked || {};
     for (const task of S.quests.mapTasks) {
       if (!active.has(task.id) || !questShown(task)) continue;
+      const out = route.isOut(task); // left out of the route: still there, but fainter
       for (const obj of task.objectives) {
         if (done.has(obj.id)) continue;
         const seen = checked[obj.id] || [];
         obj.points.forEach((p, i) => {
           // a place that was probably dealt with stays on the map, faded and out of the way
           const faded = seen.includes(Math.round(p.x) + ':' + Math.round(p.z));
+          const stop = faded ? 0 : route.markFor(obj.id, p); // its number on the quest route
           items.push({
-            id: 'q:' + task.id + ':' + obj.id + ':' + i, kind: 'quest', cls: (obj.optional ? 'optional' : '') + (faded ? ' checked' : ''),
+            id: 'q:' + task.id + ':' + obj.id + ':' + i, kind: 'quest', cls: (obj.optional ? 'optional' : '') + (faded ? ' checked' : '') + (stop ? ' stop' : out ? ' out' : ''),
             x: p.x, y: p.y, z: p.z, top: p.top, bottom: p.bottom, outline: p.outline, faded,
-            label: task.name, glyph: faded ? '\u2713' : obj.anyOf && obj.points.length > 1 ? '?' : '',
+            label: task.name, glyph: faded ? '\u2713' : stop ? String(stop) : obj.anyOf && obj.points.length > 1 ? '?' : '',
             data: { task, obj },
           });
         });
@@ -438,6 +445,7 @@
       const pinned = all.filter((it) => it.data.obj.id === S.pin);
       if (pinned.length) cand = pinned; else S.pin = null;
     }
+    if (!S.pin) cand = route.targets(all) || cand; // the route's next stop
     const p = playerHere();
     let target = null;
     if (p) {
@@ -445,14 +453,20 @@
     } else if (S.pin) {
       target = cand[0] || null;
     }
+    if (p && !S.pin) target = route.exitTarget() || target; // every stop done: to the exit
     S.target = target;
     view.setTarget(target);
     const chip = $('target');
     const clockW = $('raid-clock').hidden ? 0 : $('raid-clock').offsetWidth + 4;
+    route.nearCheck();
     if (!target) { chip.hidden = true; view.setTopCovers(0, clockW); view.setInsetTop(clockW ? 17 : 0); return; }
     chip.hidden = false;
-    $('t-name').textContent = target.data.task.name;
-    $('t-text').textContent = target.data.obj.text;
+    if (!route.card(target)) {
+      const exit = target.kind === 'extract';
+      $('t-name').textContent = exit ? 'Salida: ' + target.data.title : target.data.task.name;
+      $('t-text').textContent = exit ? '' : target.data.obj.text;
+    }
+    chip.classList.toggle('exit', target.kind === 'extract');
     let d = '';
     if (p) {
       d = fmtDist(dist2(target, p));
@@ -480,7 +494,7 @@
     }
     const ids = Array.from(best.keys()).sort((a, b) => best.get(a) - best.get(b));
     if (!ids.length) return;
-    const cur = S.target ? ids.indexOf(S.target.data.obj.id) : -1;
+    const cur = S.target && S.target.data.obj ? ids.indexOf(S.target.data.obj.id) : -1;
     setPin(ids[(cur + 1) % ids.length]);
   }
 
@@ -715,46 +729,10 @@
   }
   function renderQuests() {
     updateBadge();
-    if (S.tab === 'map') renderMapQuests(); else if (S.tab === 'plan') renderPlan(); else if (S.tab === 'exits') renderExits(); else renderAllQuests();
+    if (S.tab === 'map') renderMapQuests(); else if (S.tab === 'plan') route.show(); else if (S.tab === 'exits') renderExits(); else renderAllQuests();
   }
 
   const fmtRep = (v) => '+' + (Math.round(v * 100) / 100).toFixed(2);
-
-  // Before a raid: which map pays best for the quests that are open, best first.
-  async function renderPlan() {
-    const box = $('q-plan');
-    S.plan = await mm.getPlan();
-    if (S.tab !== 'plan') return;
-    box.textContent = '';
-    const plan = S.plan || [];
-    if (!plan.length) {
-      box.appendChild(el('div', 'empty', 'No open quest has something to do on a map right now. Quests you accept in game appear here on their own.'));
-      return;
-    }
-    const note = el('p', 'note', 'Maps ranked by what your open quests on them pay in trader standing (loyalty), then experience. Click a map for its quests.');
-    box.appendChild(note);
-    for (const m of plan) {
-      const row = el('div', 'plan-row');
-      row.append(el('span', 'tier ' + m.tier, m.tier), el('span', 'p-map', m.name || mapName(m.key)));
-      const num = el('span', 'p-num');
-      num.append(m.tasks.length + (m.tasks.length === 1 ? ' quest' : ' quests'));
-      if (m.rep > 0) num.append(' \u00b7 ', el('b', null, fmtRep(m.rep)));
-      if (m.xp) num.append(' \u00b7 ' + Math.round(m.xp / 1000) + 'k xp');
-      row.appendChild(num);
-      row.title = 'Click: show the quests. Double-click: open this map.';
-      row.addEventListener('click', () => { S.planOpen = S.planOpen === m.key ? null : m.key; renderPlan(); });
-      row.addEventListener('dblclick', () => { mm.selectMap(m.key); setTab('map'); });
-      box.appendChild(row);
-      if (S.planOpen !== m.key) continue;
-      const list = el('div', 'plan-tasks');
-      for (const t of m.tasks) {
-        const line = el('div');
-        line.append(el('span', 't-name', t.name), el('span', 't-meta', [t.trader, (t.repOwn || t.rep) > 0 ? fmtRep(t.repOwn || t.rep) : '', t.xp ? Math.round(t.xp / 1000) + 'k xp' : '', t.open + ' to do here'].filter(Boolean).join(' \u00b7 ')));
-        list.appendChild(line);
-      }
-      box.appendChild(list);
-    }
-  }
 
   function renderMapQuests() {
     const box = $('q-map');
@@ -1191,6 +1169,7 @@
       case 'settings':
         S.settings = msg.settings;
         applySettings();
+        route.drawLine();
         rebuildItems();
         updateStatus();
         break;
@@ -1229,6 +1208,7 @@
         raidViewCheck();
         rebuildItems();
         updateStatus();
+        route.refresh();
         indoorCheck();
         if (!$('panel-quests').hidden && S.tab === 'exits') renderExits();
         updateClock();
@@ -1252,6 +1232,7 @@
         const q = await mm.getQuests();
         S.quests = q;
         rebuildItems();
+        route.refresh();
         if (!$('panel-quests').hidden) renderQuests();
         break;
       }
@@ -1294,6 +1275,7 @@
     S.look = !!init.look;
     setInterval(indoorCheck, 500);
     setInterval(updateClock, 1000);
+    setInterval(() => route.nearCheck(), 1000);
     document.addEventListener('pointermove', (e) => {
       if (e.screenX !== pointerAt.x || e.screenY !== pointerAt.y) { pointerAt.x = e.screenX; pointerAt.y = e.screenY; pointerAt.t = Date.now(); }
     }, true);
@@ -1304,7 +1286,7 @@
     if (init.ready) await loadMap(); // otherwise a 'data' event follows once the logs are read
   }
 
-  window.__mm = { S, view, setPin, cycleTarget, openPanel, setTab, onEvent };
+  window.__mm = { S, view, setPin, cycleTarget, openPanel, setTab, onEvent, route };
   window.__mmDebug = () => ({
     map: S.map, bundle: S.bundle ? { name: S.bundle.name, svg: !!S.bundle.svg, extracts: S.bundle.extracts.length, transits: S.bundle.transits.length } : null,
     items: view.items.length, questItems: questItems().length,
@@ -1318,7 +1300,7 @@
     edges: Array.from(document.querySelectorAll('.mm-edge')).map((e) => e.textContent), exitStrip: $('exit-strip').hidden ? null : Array.from($('exit-strip').children).map((c) => c.textContent),
     compact: $('app').classList.contains('compact') && $('app').classList.contains('locked'), placeNames: view.items.filter((it) => it.kind === 'place' && it.lbl && !it.lbl.classList.contains('mm-hide')).length,
     raid: S.raid, exits: view.items.filter((it) => it.kind === 'extract').map((it) => it.label), heading: view.heading == null ? null : +view.heading.toFixed(3),
-    player: S.player, floor: view.floor, ppm: +view.ppm.toFixed(3), target: S.target ? S.target.data.task.name : null,
+    player: S.player, floor: view.floor, ppm: +view.ppm.toFixed(3), target: S.target ? (S.target.data.task ? S.target.data.task.name : S.target.data.title) : null, route: S.route, near: !$('near').hidden,
     size: [window.innerWidth, window.innerHeight], errors: S.errors,
   });
 

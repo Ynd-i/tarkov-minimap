@@ -25,7 +25,10 @@ const DEFAULTS = {
     clock: true,        // time left in the raid, from the game's own raid clock in its log
     exitsUnlisted: false, // on maps whose exit numbers are known: also the exits the game's own list leaves out (co-op, secret)
     labels: true, questLabels: true, extractLabels: true, trail: true, edges: true,
+    route: true,        // the order to do the quests in: numbered stops and the line through them
   },
+  nearAlert: true,      // the window's border blinks when a quest place is near
+  nearMeters: 40,       // ... this near
   placeZoom: true,      // place names only when zoomed in
   spawnSeconds: 180,    // PMC spawn points are shown for this long after a raid starts (0 = always)
   marker: 'dot',        // how "you" are drawn: 'dot' (dot with a view cone) | 'arrow'

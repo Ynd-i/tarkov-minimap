@@ -71,6 +71,14 @@ friends are.
   (`data\plant-times.json`). Stopping at the place of a quest item only fades the marker
   ("probably"), because picking it up cannot be seen. Kills, hand-overs and found-in-raid items
   are never guessed. A wrong tick is undone by clicking it under Quests.
+- **The quest route** (`src/route.js`): every open requirement with a place becomes a stop; places within
+  75 m of each other share one. The order is the shortest way from the first position of the raid (take a
+  screenshot right after you spawn) through all stops to one of your exits: exact up to ten stops, a close
+  approximation beyond. It is measured in straight lines, without walls or locked doors. Quests of tier S
+  (0.75 standing or more) and A (0.25, or 65 000 experience) always make the route; B joins when it adds at
+  most 200 m, C at most 100 m. Your own choice in the list overrides that. Before a raid the order is
+  provisional. What to bring (markers, items, keys, weapons, hours) comes from tarkov.dev; the minimap
+  cannot see your inventory, so you tick off what you have. PMC raids only.
 - **Backpack**: a double press of the game's "drop backpack" key (read from the game's control
   settings) while in a raid marks the place; the ring around the mark is how uncertain the place
   was and closes at the next screenshot. The key is seen, not the backpack: right-click the mark to
@@ -154,7 +162,9 @@ positions. Nothing is sent before you create or join an invitation; "Leave" stop
 | See where other PMCs can have started | the red diamonds, for the first minutes of a raid; Settings > Shown on the map |
 | See where bosses can be | the light-violet markers with the boss's name; the tooltip says in about how many raids of 100 |
 | Find my backpack again | double-press the drop key as usual; the orange mark and an edge arrow lead back; right-click it to remove |
-| Decide which map to play | Quests > Plan: maps ranked S to C by the trader standing (then experience) your open quests on them pay |
+| Decide which map to play | Quests > Ruta: maps ranked S to C by the trader standing (then experience) your open quests on them pay, each with what to bring |
+| Follow a quest route | Quests > Ruta > a map: which quests to do (switch one off to leave it out, click it to see its places and what it needs), what to bring, and the stops in order |
+| Be told when a quest is near | the window's border blinks; distance and on/off under Settings > Ruta de misiones |
 | Show only one trader's quests, or only those that pay standing | Quests > This map: the trader list and "Pays loyalty" |
 | See my friends | Settings > Friends: create an invitation or join one |
 | Have it there when a raid starts | Settings > "Show and lock when a raid starts, unlock when it is over" (on); "Start with Windows, hidden in the tray" (off until you tick it: it adds a Windows sign-in entry) |

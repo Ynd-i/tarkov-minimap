@@ -12,11 +12,12 @@ const { planMaps, planTraders } = require('./plan.js');
 const API = 'https://json.tarkov.dev/';
 const MAPDEFS_URL = 'https://raw.githubusercontent.com/the-hideout/tarkov-dev/main/src/data/maps.json';
 // The shape of the cached data set. Version 5 added what a task pays (experience and trader
-// standing). A version 4 cache still loads - the app starts with it, offline too - but counts as
+// standing), version 6 what each requirement asks you to bring. A version 4 cache still loads - the app starts with it, offline too - but counts as
 // out of date, so the next start with a connection downloads the data once and is then current.
-const DATASET_VERSION = 5;
+const DATASET_VERSION = 6;
 const DATASET_OLDEST = 4;
 const MAX_AGE_MS = 6 * 60 * 60 * 1000; // refresh data older than 6 hours
+const ITEMS_MAX_AGE_MS = 24 * 60 * 60 * 1000; // names and prices of the things to bring (a large download)
 const SVG_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const MODES = ['regular', 'pve'];
 
@@ -38,6 +39,25 @@ function writeFileAtomic(file, text) {
 function outlineXZ(outline) {
   if (!Array.isArray(outline) || outline.length < 3) return undefined;
   return outline.map((p) => [r1(p.x), r1(p.z)]);
+}
+
+// What a requirement asks you to have with you, or undefined:
+//   items / n   any one of these item ids, n of them (to place, to mark with, to use)
+//   keys        [[id, ...], ...] every group is needed, any one key of a group will do
+//   gear        weapons and clothes the requirement names (the game's text says how they combine)
+//   from / to   only between these hours of the game's day
+function bringOf(o) {
+  const out = {};
+  const ids = o.type === 'mark' ? [o.markerItem] : o.type === 'plantItem' ? o.items : o.type === 'useItem' ? o.useAny : null;
+  const items = (ids || []).filter((id) => typeof id === 'string');
+  if (items.length) { out.items = items; out.n = o.type === 'useItem' ? 1 : o.count || 1; }
+  const keys = (o.requiredKeys || []).map((g) => [].concat(g).filter((id) => typeof id === 'string')).filter((g) => g.length);
+  if (keys.length) out.keys = keys;
+  const gear = (o.usingWeapon || []).concat((o.usingWeaponMods || []).flat(), (o.wearing || []).flat())
+    .map((g) => (g && g.id) || g).filter((id) => typeof id === 'string');
+  if (gear.length) out.gear = Array.from(new Set(gear));
+  if (o.timeFromHour != null && o.timeUntilHour != null && o.timeFromHour !== o.timeUntilHour) { out.from = o.timeFromHour; out.to = o.timeUntilHour; }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function buildDataset(raw) {
@@ -130,6 +150,9 @@ function buildDataset(raw) {
           }));
         }
         if (o.exitName) { obj.exitKey = o.exitName; obj.exit = tT(o.exitName); }
+        const bring = bringOf(o);
+        if (bring) obj.bring = bring;
+        if (o.questItem) obj.qid = o.questItem;
         if (o.questItem && questItems[o.questItem]) obj.item = tT(questItems[o.questItem].name);
         return obj;
       }),
@@ -208,7 +231,9 @@ class DataStore extends EventEmitter {
     this.mapDefs = [];       // interactive map definitions, one per map key
     this.datasets = {};      // mode -> dataset
     this.meta = { fetchedAt: 0, lang: null, error: null };
+    this.items = { lang: null, fetchedAt: 0, items: {} }; // id -> { name, short, price } of everything a quest asks to bring
     this.refreshing = null;
+    this.itemsJob = null;
     this.svgJobs = new Map();
   }
 
@@ -223,6 +248,8 @@ class DataStore extends EventEmitter {
       const ds = readJson(path.join(this.cacheDir, 'dataset_' + mode + '.json'));
       if (ds && ds.version >= DATASET_OLDEST && ds.version <= DATASET_VERSION && this.meta.lang === this.lang) this.datasets[mode] = ds;
     }
+    const items = readJson(path.join(this.cacheDir, 'items.json'));
+    if (items && items.items && items.lang === this.lang) this.items = items;
     return this.hasData();
   }
 
@@ -316,12 +343,48 @@ class DataStore extends EventEmitter {
       writeFileAtomic(path.join(this.cacheDir, 'meta.json'), JSON.stringify(this.meta));
       this.emit('status', { loading: false });
       this.emit('updated');
+      this.refreshItems();
       return true;
     } catch (e) {
       this.meta.error = String((e && e.message) || e);
       this.emit('status', { loading: false, error: this.meta.error });
       return false;
     }
+  }
+
+  // Names and prices of the things quests ask to bring. A large download, so it comes after the
+  // maps and quests, at most once a day; without it the quest's own text still says what to bring.
+  refreshItems() {
+    if (!this.itemsJob) this.itemsJob = this.doRefreshItems().catch(() => false).finally(() => { this.itemsJob = null; });
+    return this.itemsJob;
+  }
+
+  async doRefreshItems() {
+    const wanted = new Set();
+    for (const ds of Object.values(this.datasets)) for (const t of ds.tasks) for (const o of t.objectives) {
+      const b = o.bring;
+      if (b) for (const id of (b.items || []).concat((b.keys || []).flat(), b.gear || [])) wanted.add(id);
+    }
+    if (!wanted.size) return false;
+    const have = this.items, lang = this.lang;
+    if (have.lang === lang && Date.now() - have.fetchedAt < ITEMS_MAX_AGE_MS && Array.from(wanted).every((id) => id in have.items)) return true;
+    const [raw, names, en] = await Promise.all([
+      this.fetchJson(API + 'regular/items'),
+      lang === 'en' ? null : this.fetchLang('regular/items', lang),
+      this.fetchLang('regular/items', 'en'),
+    ]);
+    if (!names && !en) return false;
+    const say = (key) => (names && names[key]) ?? (en && en[key]) ?? null;
+    const all = (raw.data && raw.data.items) || {};
+    const items = {};
+    for (const id of wanted) {
+      const it = all[id];
+      items[id] = it ? { name: say(it.name), short: say(it.shortName), price: it.avg24hPrice > 0 ? it.avg24hPrice : null } : {};
+    }
+    this.items = { lang, fetchedAt: Date.now(), items };
+    writeFileAtomic(path.join(this.cacheDir, 'items.json'), JSON.stringify(this.items));
+    this.emit('items');
+    return true;
   }
 
   // ---- lookups ----
@@ -527,7 +590,7 @@ class DataStore extends EventEmitter {
         }
         objectives.push({
           id: o.id, type: o.type, text: o.text, optional: o.optional, count: o.count,
-          item: o.item, exit: o.exit, exitKey: o.exitKey,
+          bring: o.bring, qid: o.qid, item: o.item, exit: o.exit, exitKey: o.exitKey,
           // "any of these places" (item spawns) vs "all of these places"
           anyOf: !zones.length && locPts.length > 0,
           points,

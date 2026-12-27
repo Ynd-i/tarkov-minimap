@@ -13,6 +13,7 @@ const { DataStore } = require('./src/data.js');
 const { LogWatcher } = require('./src/logs.js');
 const { QuestTracker } = require('./src/quests.js');
 const { ScreenshotWatcher } = require('./src/screens.js');
+const { planRoute, bringList, setExit } = require('./src/route.js');
 const { ExitRules, spawnGuess, spawnPlaces, sidesWithout, exitNeeds, exitUsable, exitChance, isScavProfile, insideOutline } = require('./src/exits.js');
 const { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, SPRINT_TURN, BIG } = require('./src/facing.js');
 const { MotionModel, moveKeys, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf } = require('./src/motion.js');
@@ -98,6 +99,8 @@ function freshRaid(t) {
     zone: null,     // the side of the map the raid started on
     zoneBy: null,   // how that is known: spawn | near (likely) | learned | user | exit
     spawn: null,    // where the raid started, as near as it is known: { x, z, secs }
+    from: null,     // the first place seen in this raid, on every map: { x, z, secs }; the quest route starts here
+    route: null,    // the quest route worked out for this raid (see routeFor)
     hidden: [],     // exits the player said they do not have this raid
     listed: null,   // exit id -> its number in the game's own list, read this raid from a screenshot of that list
   };
@@ -454,6 +457,91 @@ function clearPack() {
   send('pack', { pack: null });
 }
 
+// ---- the quest route: in which order, and what to bring ------------------------------------------
+
+function openQuests(key) {
+  const mode = currentMode(), dm = dataMode(mode);
+  const active = tracker.activeIds(mode, userBucket('manual', mode), data.knownTaskIds(dm));
+  return {
+    tasks: data.mapQuests(dm, key).filter((t) => active.has(t.id)),
+    done: new Set(Object.keys(userBucket('done', mode)).concat(Object.keys(userBucket('auto', mode)))),
+  };
+}
+
+// The exits the route may end at: this raid's own, those that ask for nothing first.
+function routeExits() {
+  const rr = raidRules();
+  if (!rr) return [];
+  const info = raidInfo();
+  const mine = rr.extracts.filter((e) => e.faction !== 'scav' && !info.blocked.includes(e.id) && !info.hidden.includes(e.id));
+  const listed = mine.filter((e) => info.numbers[e.id]);
+  const all = listed.length ? listed : mine;
+  const plain = all.filter((e) => !info.needs[e.id] && info.chance[e.id] == null);
+  const free = plain.length ? plain : all.filter((e) => !info.needs[e.id]);
+  return free.length ? free : all;
+}
+
+// The route for one map. In a raid it starts where the raid started and keeps its order and its
+// numbers while stops are ticked off; before a raid the start is not known and it is provisional.
+function routeFor(key) {
+  const r = state.raid;
+  const { tasks: all, done } = openQuests(key);
+  const picks = userBucket('routePick', currentMode());
+  const live = !!(state.detected && state.detected.key === key && r.from && !r.endT && r.side !== 'scav');
+  const labels = ((data.def(key) || {}).labels || []).filter((l) => l.position && l.text).map((l) => ({ text: l.text, x: l.position[0], z: l.position[1] }));
+  let route;
+  if (live) {
+    const exits = routeExits();
+    const known = r.route && r.route.key === key ? r.route : null;
+    const same = known && all.every((t) => known.quests.some((q) => q.id === t.id) || !t.objectives.some((o) => !o.optional && !done.has(o.id)))
+      && all.every((t) => (known.picks[t.id] || null) === (picks[t.id] || null));
+    if (same) route = setExit(known, exits);
+    else {
+      // changed in the middle of the raid: go on from where I am, unless nothing has been done yet
+      const begun = known && known.stops.some((s) => s.objs.some((o) => done.has(o.id)));
+      if (begun && state.player) r.from = { x: state.player.x, z: state.player.z, secs: r.from.secs, here: true };
+      route = r.route = Object.assign(planRoute({ tasks: all, done, start: r.from, exits, labels, picks }), { key, picks: Object.assign({}, picks) });
+    }
+  } else route = planRoute({ tasks: all, done, start: null, exits: [], labels, picks });
+  const going = new Set(route.quests.filter((q) => q.in).map((q) => q.id));
+  const tasks = all.filter((t) => going.has(t.id));
+  const active = new Set(tasks.map((t) => t.id));
+  const stops = route.stops.map((s) => {
+    const objs = s.objs.map((o) => Object.assign({ done: done.has(o.id) || !active.has(o.task) }, o));
+    return Object.assign({}, s, { objs, done: objs.every((o) => o.done) });
+  });
+  const bring = bringList(tasks, done, stops);
+  // every open quest, also those left out: what it pays, what it asks for and where
+  const quests = route.quests.filter((q) => all.some((t) => t.id === q.id)).map((q) => {
+    const t = all.find((x) => x.id === q.id);
+    return Object.assign({}, q, {
+      name: t.name, trader: t.trader, done: !t.objectives.some((o) => !o.optional && !done.has(o.id)),
+      bring: bringList([t], done, stops),
+      objs: t.objectives.map((o) => ({ id: o.id, text: o.text, done: done.has(o.id), optional: o.optional, bring: o.bring, points: o.points.map((p) => ({ x: p.x, y: p.y, z: p.z, outline: p.outline })) })),
+    });
+  });
+  const items = {};
+  for (const b of quests.flatMap((q) => q.objs.map((o) => o.bring)).filter(Boolean)) for (const id of (b.items || []).concat((b.keys || []).flat(), b.gear || [])) items[id] = data.items.items[id] || {};
+  for (const id of bring.items.concat(bring.keys, bring.gear).flatMap((b) => b.ids)) items[id] = data.items.items[id] || {};
+  const placed = new Set(stops.flatMap((s) => s.objs.map((o) => o.id)));
+  const next = stops.find((s) => !s.done);
+  return {
+    key, name: data.mapName(key), live, from: live ? r.from : null, stops, exit: route.exit, total: route.total, next: next ? next.n : 0,
+    quests,
+    // what the rows say, for the requirements of the route and those without a place of their own
+    objs: Object.fromEntries(tasks.flatMap((t) => t.objectives.filter((o) => placed.has(o.id)).map((o) => [o.id, { text: o.text, task: t.name, bring: o.bring, many: o.anyOf && o.points.length > 1 ? o.points.length : 0 }]))),
+    loose: tasks.flatMap((t) => t.objectives.filter((o) => !o.optional && !done.has(o.id) && !o.points.length).map((o) => ({ id: o.id, text: o.text, task: t.name, bring: o.bring }))),
+    bring, items, packed: Object.keys(userFile.data.packed || {}), prices: dataMode(currentMode()) !== 'pve',
+  };
+}
+
+// After a raid the things to place are gone; the keys stay ticked.
+function unpackUsed() {
+  const all = userFile.data.packed || {};
+  for (const k of Object.keys(all)) if (!k.startsWith('k:')) delete all[k];
+  userFile.save();
+}
+
 // Apply the whole log history again (first start, "rescan", or when the quest data changed).
 function rebuildQuestState() {
   tracker.reset();
@@ -659,7 +747,7 @@ function raidNowFile() { return path.join(app.getPath('userData'), 'raid-now.jso
 function saveRaidNow() {
   const r = state.raid;
   if (!r.startT || r.endT) return;
-  const snap = JSON.stringify({ startT: r.startT, zone: r.zone, zoneBy: r.zoneBy, spawn: r.spawn, hidden: r.hidden, listed: r.listed, pack: state.pack });
+  const snap = JSON.stringify({ startT: r.startT, zone: r.zone, zoneBy: r.zoneBy, spawn: r.spawn, from: r.from, hidden: r.hidden, listed: r.listed, pack: state.pack });
   if (snap === raidNowSaved) return;
   raidNowSaved = snap;
   fs.writeFile(raidNowFile(), snap, () => null);
@@ -672,6 +760,7 @@ function restoreRaidNow() {
     if (!s || s.startT !== r.startT) return;
     if (s.zone || s.zoneBy) { r.zone = s.zone || null; r.zoneBy = s.zoneBy || null; } // as it stood, also when the player had chosen
     if (!r.spawn && s.spawn) r.spawn = s.spawn;
+    if (s.from) { r.from = s.from; r.route = null; }
     if (Array.isArray(s.hidden) && s.hidden.length) r.hidden = s.hidden;
     if (!r.listed && s.listed && typeof s.listed === 'object') r.listed = s.listed;
     if (!state.pack && s.pack) state.pack = s.pack;
@@ -758,6 +847,19 @@ function raidEnded() {
     }
   }
   recordRaid({ left });
+}
+
+// The first position of a raid is where the quest route starts. True when it was not known before.
+function noteStart(pos) {
+  const r = state.raid;
+  if (r.from || r.endT) return false;
+  let secs;
+  if (r.startT) secs = (pos.t - r.startT) / 1000;
+  else if (r.sceneT && pos.t >= r.sceneT && pos.t - r.sceneT < 150000) secs = 0; // still in the countdown
+  else return false;
+  if (secs < -150) return false;
+  r.from = { x: Math.round(pos.x * 10) / 10, z: Math.round(pos.z * 10) / 10, secs: Math.max(0, Math.round(secs)) };
+  return true;
 }
 
 // The first screenshot of a raid tells which side of the map the character spawned on.
@@ -848,7 +950,8 @@ function recordCheck(source, moved, turn) {
 function gamePosition(ev) {
   const r = state.raid;
   if (!state.detected || !r.startT || r.endT || ev.t < r.startT) return;
-  if (settleSpawnSide(ev)) send('raid', { raid: raidInfo() });
+  const began = noteStart(ev);
+  if (settleSpawnSide(ev) || began) send('raid', { raid: raidInfo() });
   if (state.player && state.player.t >= ev.t) return; // a newer screenshot is already on the map
   const moving = motion && store.data.liveMove;
   let check = null;
@@ -887,7 +990,7 @@ function handleLogEvent(ev, live) {
       if (motion) motion.reset();
       track.reset();
       progress.reset();
-      if (live) { raidEnded(); clearPack(); send('raid', { raid: raidInfo() }); send('status', { status: statusInfo() }); raidWindow(false); }
+      if (live) { raidEnded(); clearPack(); unpackUsed(); send('raid', { raid: raidInfo() }); send('status', { status: statusInfo() }); raidWindow(false); }
     }
   } else if (ev.kind === 'pos') {
     if (live) gamePosition(ev);
@@ -951,7 +1054,8 @@ function startScreens() {
     if (!last || last[0] !== pos.x || last[1] !== pos.z) state.trail.push([pos.x, pos.z]);
     if (state.trail.length > TRAIL_MAX) state.trail.splice(0, state.trail.length - TRAIL_MAX);
     send('player', { player: state.player, trail: state.trail });
-    if (settleSpawnSide(pos)) send('raid', { raid: raidInfo() });
+    const began = noteStart(pos);
+    if (settleSpawnSide(pos) || began) send('raid', { raid: raidInfo() });
     if (!info.initial && !state.raid.endT) {
       // a fresh screenshot: the true heading and position, from a moment before the file appeared
       const lag = shotLag(pos.t);
@@ -1017,7 +1121,7 @@ async function startLogs(forceRescan) {
     }
   }
   state.detected = det;
-  if (state.raid.firstPos) settleSpawnSide(state.raid.firstPos); // the game's log may already tell the spawn side
+  if (state.raid.firstPos) { noteStart(state.raid.firstPos); settleSpawnSide(state.raid.firstPos); } // the game's log may already tell the spawn side
 
   logs.on('event', (ev) => {
     replayEvents.push(ev);
@@ -1233,7 +1337,7 @@ const SETTABLE = new Set([
   'opacity', 'alwaysOnTop', 'locked', 'autoMap', 'modeOverride', 'follow', 'rotate', 'style', 'language', 'trashScreenshots',
   'myExits', 'liveFacing', 'liveMove', 'autoShot', 'autoShotSeconds', 'autoShotTrash', 'autoShotSmart', 'marker', 'packMark', 'exitRead', 'autoQuests',
   'placeZoom', 'spawnSeconds', 'raidShow', 'startWithWindows', 'compact', 'raidView', 'indoorZoom', 'exitList', 'questFilter.trader', 'questFilter.loyalty',
-  'show.pmc', 'show.scav', 'show.shared', 'show.exitsExtra', 'show.exitsUnlisted', 'show.clock', 'show.transits', 'show.spawns', 'show.bosses', 'show.labels', 'show.questLabels', 'show.extractLabels', 'show.trail', 'show.edges',
+  'show.pmc', 'show.scav', 'show.shared', 'show.exitsExtra', 'show.exitsUnlisted', 'show.clock', 'show.transits', 'show.spawns', 'show.bosses', 'show.labels', 'show.questLabels', 'show.extractLabels', 'show.trail', 'show.edges', 'show.route', 'nearAlert', 'nearMeters',
   'hotkeys.toggle', 'hotkeys.lock', 'hotkeys.zoomIn', 'hotkeys.zoomOut', 'hotkeys.nextTarget', 'hotkeys.side',
 ]);
 
@@ -1243,6 +1347,7 @@ function applySetting(key, value) {
   if (key === 'autoShotSeconds') value = Math.min(120, Math.max(5, Math.round(+value) || 10));
   if (key === 'style') value = value === 'tile' ? 'tile' : 'svg';
   if (key === 'marker') value = value === 'arrow' ? 'arrow' : 'dot';
+  if (key === 'nearMeters') value = Math.min(150, Math.max(10, Math.round(+value) || 40));
   if (key === 'spawnSeconds') value = Math.min(3600, Math.max(0, Math.round(+value) || 0));
   if (key === 'raidView') value = value === 'auto' ? 'auto' : Math.min(2000, Math.max(0, Math.round(+value) || 0));
   if (key === 'questFilter.trader') value = String(value || '').slice(0, 60);
@@ -1586,7 +1691,32 @@ function registerIpc() {
     const dm = dataMode(mode);
     const active = tracker.activeIds(mode, userBucket('manual', mode), data.knownTaskIds(dm));
     const done = new Set(Object.keys(userBucket('done', mode)).concat(Object.keys(userBucket('auto', mode))));
-    return data.planFor(dm, active, done);
+    return data.planFor(dm, active, done).map((m) => {
+      const r = routeFor(m.key);
+      return Object.assign(m, { going: r.quests.filter((q) => q.in && !q.done).length, stops: r.stops.length, bring: r.bring, items: r.items });
+    });
+  });
+  ipcMain.handle('mm:route', (e, key) => (data.def(String(key)) ? routeFor(String(key)) : null));
+  // The way from here on, worked out again from where I stand.
+  ipcMain.handle('mm:route-here', () => {
+    const r = state.raid, p = state.player;
+    if (!p || !r.from || r.endT) return false;
+    r.from = { x: p.x, z: p.z, secs: r.from.secs, here: true };
+    r.route = null;
+    send('raid', { raid: raidInfo() });
+    return true;
+  });
+  // The player takes a quest into the route or out of it ('in' | 'out' | null = by its tier).
+  ipcMain.handle('mm:route-pick', (e, id, pick) => {
+    const all = userBucket('routePick', currentMode());
+    if (pick === 'in' || pick === 'out') all[String(id)] = pick; else delete all[String(id)];
+    userFile.save();
+    send('quests');
+  });
+  ipcMain.handle('mm:packed', (e, id, on) => {
+    const all = userFile.data.packed || (userFile.data.packed = {});
+    if (on) all[String(id)] = Date.now(); else delete all[String(id)];
+    userFile.save();
   });
   ipcMain.handle('mm:party', (e, action, arg) => partyAction(String(action), arg));
   ipcMain.handle('mm:exit-number', (e, id, n) => setExitNumber(String(id), n));
@@ -1765,6 +1895,7 @@ async function boot() {
     // before the logs are read the current map is not known yet; boot() sends 'data' once it is
     if (state.ready) send('data', { maps: data.mapList(), map: mapInfo(), status: statusInfo() });
   });
+  data.on('items', () => { if (state.ready) send('quests'); }); // names and prices of what to bring
   data.loadCached();
   try { exitRules = new ExitRules(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'exit-rules.json'), 'utf8'))); } catch (e) { /* every exit stays visible */ }
   try { progress = new Progress(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'plant-times.json'), 'utf8')).times); } catch (e) { /* planting takes the usual time then */ }
@@ -1805,7 +1936,7 @@ async function boot() {
   if (!TEST || args['test-offline-save']) offlineJob = saveTileMapsForOffline().catch(() => null);
 
   if (data.hasData() && data.isStale() && !args['no-refresh']) refreshData();
-  else data.prefetchSvgs().catch(() => null);
+  else { data.prefetchSvgs().catch(() => null); if (!args['no-refresh']) data.refreshItems(); }
 
   // A small record of what this start found, for troubleshooting.
   if (!TEST) {

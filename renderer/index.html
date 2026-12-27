@@ -42,9 +42,11 @@
   <div id="stage" class="stage">
     <div id="map" class="map"></div>
     <button id="target" class="target" hidden>
-      <i class="t-ico"></i>
+      <i class="t-ico"></i><i id="t-num" class="r-num" hidden></i>
       <span class="t-main"><b id="t-name"></b><span id="t-dist"></span></span>
       <span id="t-text" class="t-text"></span>
+      <span id="t-bring" class="t-bring" hidden></span>
+      <span id="t-then" class="t-then" hidden></span>
     </button>
     <button id="btn-floor" class="pill floor-chip" hidden title="Floor">
       <svg viewBox="0 0 16 16" class="ic"><path d="M8 2 14 5.2 8 8.4 2 5.2Z"/><path d="M2.6 8.2 8 11.1l5.4-2.9"/><path d="M2.6 11 8 13.9l5.4-2.9"/></svg>
@@ -72,7 +74,7 @@
       <div class="tabs">
         <button class="tab on" data-tab="map">This map <b id="tab-map-n"></b></button>
         <button class="tab" data-tab="all">All quests</button>
-        <button class="tab" data-tab="plan">Plan</button>
+        <button class="tab" data-tab="plan">Ruta</button>
         <button class="tab" data-tab="exits">Exits</button>
       </div>
       <button class="ib p-close" title="Close"><svg viewBox="0 0 16 16" class="ic"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
@@ -160,6 +162,12 @@
       <label class="row"><span>My trail</span><input type="checkbox" class="sw" data-set="show.trail"></label>
       <label class="row"><span>Edge arrows to quest places</span><input type="checkbox" class="sw" data-set="show.edges"></label>
 
+      <h3>Ruta de misiones</h3>
+      <label class="row"><span>Mostrar la ruta en el mapa y la siguiente parada</span><input type="checkbox" class="sw" data-set="show.route"></label>
+      <label class="row"><span>Borde parpadeante al llegar cerca de una misión</span><input type="checkbox" class="sw" data-set="nearAlert"></label>
+      <label class="row"><span>Avisar a menos de</span>
+        <select data-set="nearMeters"><option value="20">20 m</option><option value="30">30 m</option><option value="40">40 m</option><option value="60">60 m</option><option value="80">80 m</option></select></label>
+
       <h3>Friends</h3>
       <label class="row"><span>My name for the others</span><input type="text" class="txt" id="s-party-name" maxlength="16" spellcheck="false" autocomplete="off"></label>
       <div class="row" id="s-party-off"><span class="btns"><button class="btn" id="s-party-new">Create invitation</button></span><span class="btns"><input type="text" class="txt" id="s-party-code" placeholder="code from a friend" spellcheck="false" autocomplete="off"><button class="btn" id="s-party-join">Join</button></span></div>
@@ -202,12 +210,14 @@
     </div>
   </section>
 
+  <div id="near" class="near" hidden></div>
   <div id="menu" class="menu" hidden></div>
   <div id="tip" class="tip" hidden></div>
   <div id="toast" class="toast" hidden></div>
 </div>
 <script src="geo.js"></script>
 <script src="mapview.js"></script>
+<script src="route.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

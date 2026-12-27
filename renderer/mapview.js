@@ -135,10 +135,12 @@
       this.zonesG = svgEl('g');
       this.trailLine = svgEl('polyline', 'mm-trail');
       this.targetLine = svgEl('line', 'mm-tline');
+      this.routeEdge = svgEl('polyline', 'mm-route-edge'); // the quest route, dark underneath
+      this.routeLine = svgEl('polyline', 'mm-route');
       this.estLine = svgEl('line', 'mm-est-line');   // from the last screenshot to the estimated position
       this.estRing = svgEl('circle', 'mm-est-ring'); // how far off the estimate may be
       this.friendRings = svgEl('g');
-      this.vec.append(this.zonesG, this.friendRings, this.trailLine, this.estLine, this.estRing, this.targetLine);
+      this.vec.append(this.zonesG, this.friendRings, this.routeEdge, this.routeLine, this.trailLine, this.estLine, this.estRing, this.targetLine);
       this.markersEl = el('div', 'mm-markers');
       this.playerEl = el('div', 'mm-player');
       // two looks: a dot with the field of view fading out in front of it, or an arrow
@@ -252,6 +254,8 @@
       this.theta = 0;
       this.markersEl.textContent = '';
       this.zonesG.textContent = '';
+      this.fitPts = null;
+      this.setRoute(null);
       if (!bundle) { this.proj = null; this.shadow.textContent = ''; this.layout(); return; }
       this.proj = Geo.createProjection(this.def);
       this.mapRect = this.proj.rectOf(this.def.bounds);
@@ -422,6 +426,17 @@
       }
     }
 
+    // The quest route: a line through these places ([[x, z], ...]), or none.
+    setRoute(pts, cls) {
+      const on = !!(this.proj && pts && pts.length > 1);
+      const text = on ? pts.map((p) => this.proj.project(p[0], p[1]).join(',')).join(' ') : '';
+      for (const l of [this.routeEdge, this.routeLine]) {
+        l.setAttribute('points', text);
+        l.style.display = on ? '' : 'none';
+        l.classList.toggle('dim', cls === 'dim');
+      }
+    }
+
     setTarget(item) {
       this.target = item || null;
       for (const it of this.items) {
@@ -535,12 +550,26 @@
       if (first || this.fitted) { this.setPpm(this.followPpm || this.defaultFollowPpm()); this.fitted = false; }
     }
 
+    // Show these places ([{ x, z }]) instead of the whole map, at least `span` metres of it.
+    fitTo(pts, span) {
+      this.fitPts = pts && pts.length ? { pts, span } : null;
+      this.fit();
+    }
+
     fit() {
       if (!this.proj) return;
       const r = this.mapRect;
       this.cu = r.u0 + r.w / 2; this.cv = r.v0 + r.h / 2;
       this.theta = 0;
       this.s = this.fitPpm() / this.proj.unitsPerMeter;
+      if (this.fitPts && this.w && this.h) {
+        const q = this.fitPts.pts.map((p) => this.proj.project(p.x, p.z));
+        const us = q.map((p) => p[0]), vs = q.map((p) => p[1]);
+        const u0 = Math.min(...us), u1 = Math.max(...us), v0 = Math.min(...vs), v1 = Math.max(...vs);
+        this.cu = (u0 + u1) / 2; this.cv = (v0 + v1) / 2;
+        const least = this.fitPts.span * this.proj.unitsPerMeter;
+        this.s = Math.min((this.w - 44) / Math.max(u1 - u0, least), (this.h - 44) / Math.max(v1 - v0, least * this.h / this.w));
+      }
       this.fitted = true;
       this.layout();
     }
