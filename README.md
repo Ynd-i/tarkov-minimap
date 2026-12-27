@@ -27,6 +27,47 @@ For closer tracking, aim for a fix about every 10 seconds during movement, espec
 fast turns. A manual screenshot works at any time. Automatic capture stays optional and
 respects the selected minimum interval. See the warning under Automatic screenshots.
 
+### Test tracking without the game
+
+From the source folder, run `npm run lab` with Node 20 or newer. Open the local URL it
+prints. Press Ctrl+C in the terminal to stop it. The lab runs without Electron, raid data,
+game input helpers, or a party connection. It keeps calibration changes in memory.
+
+1. Start with **Blocked sprint**. The teal player stops at the wall while the amber
+   tracker keeps moving. Scrub past 4.30 s to see the fix captured at 4.00 s take effect.
+   Set **Fix period ms** to 0 to see how far the estimate drifts without another fix.
+2. Select **Turn comparison** and press **Play**. At the defaults, 900 mouse counts turn
+   the player 90° standing, 90° walking, and 45° at sprint pace. Change **World °/count**
+   to 0.11 and leave **Tracker °/count** at 0.10. The first turn now misses by 9°.
+   These values are degrees per mouse count, separate from the game's sensitivity slider.
+3. Use **Manual** and **Record** to try your own route for up to 30 seconds. Move with
+   WASD. Hold Shift to sprint, C to crouch, or E to aim. Drag horizontally on the map or
+   use the left and right arrow keys to turn. Each pixel of drag supplies one synthetic
+   mouse count. Press **Stop** and change a parameter to rerun the same inputs.
+4. Choose **Save run** to download the settings and, for manual runs, the inputs.
+   Use **Open run** or `npm run simulate -- path/to/manual.json` to repeat the test
+   after a code change. Restart the lab to pick up changes to the tracker.
+
+`npm run simulate` reports peak errors and final position drift for all five scenarios.
+Use one of `wall`, `turns`, `flick`, `friend`, or `throw` after `--` to run a single case.
+For a frame-by-frame comparison, use `npm run --silent simulate -- wall --json`.
+Add scripted inputs in [simulate.js](scripts/lab/simulate.js) as a sequence of
+`[duration in ms, held key mask, mouse counts per 50 ms]` entries.
+
+The [synthetic world](scripts/lab/world.js) moves independently. Each tracker gets an
+initial position, then key changes, mouse counts, and delayed fixes through the same
+functions used in a raid. World settings change the simulation. **Tracker °/count** sets
+the tracker's initial calibration. The world applies the sprint cap every 50 ms, while
+the tracker allows a short burst for batched mouse reports. A wall cancels simulated
+sprint until Shift is released. The tracker cannot see the wall.
+
+**Friend signal gap** drops two seconds of updates. A second tracker sends its estimate
+and velocity every 500 ms through a simulated delay to the minimap's marker smoothing
+code. **Throw range** uses the same illustrative throw curve from both positions. Impact
+error measures how position and heading drift affect first contact with a wall or the
+ground. The skill scale, trajectory, and test obstacles are synthetic. Throws have no
+bounce. Use recordings to check game accuracy before changing live tracking defaults.
+
 ### Measuring changes offline
 
 Run `npm run replay` from the source folder to compare predictions immediately before each

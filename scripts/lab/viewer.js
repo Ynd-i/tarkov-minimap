@@ -1,0 +1,320 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const scenario = $('scenario'), fields = $('fields'), time = $('time'), map = $('map');
+const colors = getComputedStyle(document.documentElement);
+const color = name => colors.getPropertyValue('--' + name).trim();
+const meters = distance => distance == null ? '—' : distance.toFixed(2) + ' m';
+const seconds = frame => (frame.t / 1000).toFixed(2);
+let frames = [], walls = [], tape = [];
+let timer, recording = false, pending = false, queued;
+let stepMs, scenarios;
+const bits = {};
+const manual = () => scenario.value === 'manual';
+
+function drawMap(f) {
+  const w = map.clientWidth, h = map.clientHeight;
+  if (w <= 84 || h <= 104) return;
+  const scale = devicePixelRatio;
+  map.width = Math.round(w * scale);
+  map.height = Math.round(h * scale);
+  const c = map.getContext('2d');
+  c.scale(scale, scale);
+
+  // Fit the whole take so the same grid stays in place during replay.
+  const points = frames.flatMap(f => [f.actual, f.estimate, f.friend, f.marker, f.landing, f.prediction]).filter(Boolean);
+  for (const wall of walls) points.push({ x: wall.x1, z: wall.z1 }, { x: wall.x2, z: wall.z2 });
+  const xs = points.map(p => p.x), zs = points.map(p => p.z);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.max(...zs), bottom = Math.min(...zs);
+  const m = Math.min((w - 84) / Math.max(12, right - left), (h - 104) / Math.max(12, top - bottom));
+  const X = x => w / 2 + (x - (left + right) / 2) * m;
+  const Y = z => h / 2 - (z - (top + bottom) / 2) * m;
+
+  const grid = [1, 2, 5, 10, 20, 50, 100].find(n => n * m >= 28) || 100;
+  const size = grid * m;
+  for (let x = X(0) % size; x < w; x += size) {
+    c.fillStyle = Math.abs(x - X(0)) < 1 ? '#2e4547' : '#182629';
+    c.fillRect(Math.round(x), 0, 1, h);
+  }
+  for (let y = Y(0) % size; y < h; y += size) {
+    c.fillStyle = Math.abs(y - Y(0)) < 1 ? '#2e4547' : '#182629';
+    c.fillRect(0, Math.round(y), w, 1);
+  }
+  c.fillStyle = '#9cafa9';
+  c.font = '12px ui-monospace, monospace';
+  c.textAlign = 'right';
+  c.fillText('↑ +Z', w - 16, 25);
+  c.fillText(grid + ' m', w - 16, h - 24);
+  c.fillRect(w - 16 - size, h - 17, size, 2);
+  for (const wall of walls) {
+    const rect = [X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m];
+    c.fillStyle = '#334448';
+    c.strokeStyle = '#778c8e';
+    c.fillRect(...rect);
+    c.strokeRect(...rect);
+  }
+
+  function line(points, tint, width, dash = []) {
+    c.beginPath();
+    for (const p of points) if (p) c.lineTo(X(p.x), Y(p.z));
+    c.strokeStyle = tint;
+    c.lineWidth = width;
+    c.setLineDash(dash);
+    c.stroke();
+    c.setLineDash([]);
+  }
+  function circle(p, radius, tint, solid) {
+    c.beginPath();
+    c.arc(X(p.x), Y(p.z), radius, 0, Math.PI * 2);
+    c.fillStyle = c.strokeStyle = tint;
+    c.lineWidth = 2;
+    if (solid) c.fill();
+    else c.stroke();
+  }
+  function arrow(p, radius, tint, solid) {
+    c.save();
+    c.translate(X(p.x), Y(p.z));
+    c.rotate(p.yaw * Math.PI / 180);
+    c.beginPath();
+    c.moveTo(0, -radius);
+    c.lineTo(radius * .72, radius * .78);
+    c.lineTo(0, radius * .5);
+    c.lineTo(-radius * .72, radius * .78);
+    c.closePath();
+    c.fillStyle = tint;
+    c.strokeStyle = solid ? '#0a1113' : tint;
+    c.lineWidth = 2;
+    if (solid) c.fill();
+    c.stroke();
+    c.restore();
+  }
+
+  const past = frames.slice(0, time.valueAsNumber + 1);
+  const actual = color('actual'), estimate = color('estimate');
+  line(past.map(p => p.friend), color('peer') + '80', 2);
+  line(past.map(p => p.marker), color('glide'), 1, [4, 5]);
+  line(past.map(p => p.actual), actual, 4);
+  line(past.map(p => p.estimate), estimate, 2, [6, 4]);
+  circle(f.estimate, f.estimate.r * m, estimate + '42');
+  line([f.actual, f.landing], actual, 1.5, [2, 5]);
+  line([f.estimate, f.prediction], estimate, 1.5, [2, 5]);
+  circle(f.landing, 4, actual, true);
+  circle(f.prediction, 8, estimate);
+  if (f.friend) circle(f.friend, 5, color('peer'), true);
+  if (f.marker) circle(f.marker, 9, color('glide'));
+  arrow(f.estimate, 18, estimate);
+  arrow(f.actual, 12, actual, true);
+}
+
+function show(index) {
+  time.value = index;
+  const f = frames[index];
+  $('clock').textContent = seconds(f) + ' / ' + seconds(frames.at(-1)) + ' s';
+  $('errorM').textContent = meters(f.error);
+  $('radius').textContent = 'Ring ' + meters(f.estimate.r);
+  $('yaw').textContent = f.yawError.toFixed(2) + '°';
+  $('heading').textContent = f.actual.yaw.toFixed(1) + '°';
+  $('bearing').textContent = f.estimate.yaw.toFixed(1) + '°';
+  $('friend').textContent = meters(f.friendError);
+  $('age').textContent = f.friendAge == null ? 'Awaiting update' : 'Last update ' + f.friendAge + ' ms ago';
+  const { landing, prediction } = f;
+  $('impact').textContent = meters(f.throwError);
+  $('throwSettings').textContent = 'Skill ' + fields.elements.skill.value + ' · ' + fields.elements.angle.value + '°';
+  $('landing').textContent = '● ' + meters(landing.distance) + ' ' + landing.hit;
+  $('prediction').textContent = '○ ' + meters(prediction.distance) + ' ' + prediction.hit;
+  $('input').textContent = (f.keys || 'Idle') + ' · ' + f.counts + ' counts';
+  $('state').textContent = (f.actual.blocked ? 'Blocked' : f.actual.sprinting ? 'Sprinting' : 'On foot') + (f.fix ? ' · Fix' : '');
+  $('state').classList.toggle('blocked', f.actual.blocked);
+  drawMap(f);
+}
+
+function drawEvents() {
+  const strip = $('events');
+  const c = strip.getContext('2d');
+  strip.width = strip.clientWidth;
+  strip.height = 6;
+  const step = (strip.width - 16) / Math.max(1, frames.length - 1);
+  frames.forEach((f, i) => {
+    if (!f.actual.blocked && !f.fix) return;
+    c.fillStyle = color(f.fix ? 'actual' : 'blocked');
+    c.fillRect(Math.round(8 + i * step), 0, f.fix ? 3 : Math.ceil(step), 6);
+  });
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  recording = false;
+  $('play').textContent = 'Play';
+  $('record').textContent = 'Record';
+  $('open').disabled = pending;
+  $('play').disabled = time.disabled = pending || frames.length < 2;
+  map.classList.remove('recording');
+  held.clear();
+  counts = 0;
+}
+
+async function json(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+function currentRun() {
+  const options = {};
+  for (const [name, value] of new FormData(fields)) options[name] = Number(value);
+  const run = { scenario: scenario.value, options };
+  if (manual()) run.inputs = tape;
+  return run;
+}
+
+function describeScenario() {
+  $('description').textContent = scenarios.find(s => s.id === scenario.value).description;
+  $('record').hidden = $('help').hidden = !manual();
+}
+
+// Keep at most one request in flight while recording.
+async function update(seek, file) {
+  if (!file && !fields.reportValidity()) return;
+  if (pending) {
+    queued = seek;
+    return;
+  }
+  pending = true;
+  $('play').disabled = $('open').disabled = time.disabled = true;
+  $('error').hidden = true;
+  try {
+    if (file && file.size > 32768) throw new Error('Run is too large');
+    const run = file ? JSON.parse(await file.text()) : currentRun();
+    const data = await json('/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(run),
+    });
+    if (queued != null && (!recording || file)) return;
+    if (file) {
+      fields.reset();
+      for (const [key, value] of Object.entries(run.options || {})) fields.elements[key].value = value;
+      scenario.value = run.scenario;
+      if (manual()) tape = run.inputs;
+      describeScenario();
+    }
+    ({ frames, walls } = data);
+    time.max = frames.length - 1;
+    drawEvents();
+    show(Math.min(seek, frames.length - 1));
+  } catch (e) {
+    stop();
+    $('error').textContent = e.message;
+    $('error').hidden = false;
+  } finally {
+    pending = false;
+    $('open').disabled = recording;
+    $('play').disabled = time.disabled = recording || frames.length < 2;
+    if (queued != null) {
+      const next = queued;
+      queued = null;
+      update(next);
+    }
+  }
+}
+
+time.oninput = () => { stop(); show(time.valueAsNumber); };
+$('reset').onclick = () => { stop(); if (frames.length) show(0); };
+$('play').onclick = () => {
+  if (timer) return stop();
+  if (time.valueAsNumber === frames.length - 1) show(0);
+  $('play').textContent = 'Pause';
+  timer = setInterval(() => {
+    show(time.valueAsNumber + 1);
+    if (time.valueAsNumber === frames.length - 1) stop();
+  }, stepMs);
+};
+
+const held = new Set();
+let counts = 0;
+window.onkeydown = e => {
+  if (!recording || !(bits[e.code] || ['ArrowLeft', 'ArrowRight'].includes(e.code))) return;
+  e.preventDefault();
+  held.add(e.code);
+};
+window.onkeyup = e => held.delete(e.code);
+window.onblur = stop;
+map.onpointerdown = e => { if (recording) map.setPointerCapture(e.pointerId); };
+map.onpointermove = e => { if (recording && e.buttons) counts += e.movementX; };
+$('record').onclick = () => {
+  if (recording) return stop();
+  if (!fields.reportValidity()) return;
+  stop();
+  tape = [];
+  recording = true;
+  $('record').textContent = 'Stop';
+  $('play').disabled = time.disabled = true;
+  map.classList.add('recording');
+  update(0);
+  timer = setInterval(() => {
+    let keys = 0;
+    for (const key of held) keys |= bits[key] || 0;
+    counts += 50 * (held.has('ArrowRight') - held.has('ArrowLeft'));
+    tape.push([keys, Math.max(-1000, Math.min(1000, counts))]);
+    counts = 0;
+    update(tape.length);
+    if (tape.length * stepMs >= 30000) stop();
+  }, stepMs);
+};
+
+$('open').onclick = () => { stop(); $('file').click(); };
+$('file').onchange = e => {
+  const [file] = e.target.files;
+  if (file) update(0, file);
+  e.target.value = '';
+};
+$('save').onclick = () => {
+  if (!fields.reportValidity()) return;
+  stop();
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(currentRun())], { type: 'application/json' }));
+  link.download = scenario.value + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+async function init() {
+  const config = await json('/config');
+  stepMs = config.stepMs;
+  for (const [key, bit] of Object.entries(config.controls)) {
+    if (key === 'Shift') bits.ShiftLeft = bits.ShiftRight = bit;
+    else bits['Key' + key] = bit;
+  }
+  scenarios = config.scenarios;
+  for (const item of scenarios) scenario.add(new Option(item.name, item.id));
+  const groups = { k: 'Movement', fixMs: 'Timing', skill: 'Throw' };
+  for (const [name, { label, min, max, step, value }] of Object.entries(config.fields)) {
+    if (groups[name]) {
+      const heading = document.createElement('h3');
+      heading.textContent = groups[name];
+      fields.append(heading);
+    }
+    const row = document.createElement('label');
+    row.textContent = label;
+    const input = document.createElement('input');
+    Object.assign(input, { name, type: 'number', min, max, step, defaultValue: value, required: true });
+    row.append(input);
+    fields.append(row);
+  }
+  scenario.onchange = () => {
+    stop();
+    describeScenario();
+    update(scenario.value === 'wall' ? 3500 / stepMs : manual() ? tape.length : 0);
+  };
+  fields.onchange = () => { stop(); update(time.valueAsNumber); };
+  $('defaults').onclick = () => { fields.reset(); fields.onchange(); };
+  scenario.value = 'wall';
+  scenario.onchange();
+  new ResizeObserver(() => {
+    if (frames.length) { drawEvents(); drawMap(frames[time.valueAsNumber]); }
+  }).observe(map);
+}
+
+init().catch(e => {
+  $('error').textContent = e.message;
+  $('error').hidden = false;
+});
