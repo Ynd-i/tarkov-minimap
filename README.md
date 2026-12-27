@@ -228,7 +228,7 @@ positions. Nothing is sent before you create or join an invitation; "Leave" stop
 | Find my backpack again | double-press the drop key as usual; the orange mark and an edge arrow lead back; right-click it to remove |
 | Decide which map to play | Quests > Ruta: maps ranked S to C by the trader standing (then experience) your open quests on them pay, each with what to bring |
 | Prepare for a raid | Quests > Ruta > a map > Qué llevar. Tick off the items and keys you have packed and check the required gear. |
-| Follow a quest route | Quests > Ruta > a map. Choose quests under Misiones and review the stops under Recorrido. The in-raid map shows the objective, distance and next stop. |
+| Follow a quest route | Quests > Ruta > a map. Choose quests under Misiones and review the stops under Recorrido. The in-raid map shows a route line and numbered stops. |
 | Be told when a quest is near | the window's border blinks; distance and on/off under Settings > Ruta de misiones |
 | Show only one trader's quests, or only those that pay standing | Quests > This map: the trader list and "Pays loyalty" |
 | See my friends | Settings > Friends: create an invitation or join one |
@@ -255,8 +255,8 @@ While locked in a raid the window shows only the map. Your exits are green arrow
 edge with the game's number and the metres ("EX2 242"), and "EX2" next to the dot once the exit is
 in view; a hollow arrow is an exit that asks for something (money, a flare). On a map whose
 numbers are not typed in yet, the exits are one thin line at the bottom instead (arrow, short
-name, metres; usable exits first). The quest you are heading for is one slim line in the top left
-corner (name, metres, up or down) instead of a banner. Place names appear one zoom step closer
+name, metres; usable exits first). A dashed line points to your current destination.
+Open Quests to read the objective details. Place names appear one zoom step closer
 than the raid view. The time left in the raid is in the top right corner (yellow under ten
 minutes, red under five); it comes from the raid clock the game writes to its log when the raid
 starts.

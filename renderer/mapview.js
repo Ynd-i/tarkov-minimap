@@ -705,14 +705,6 @@
       this.zoomAnim = requestAnimationFrame(step);
     }
 
-    // How much of the band at the top is really covered: the quest line from the left, the clock from the right.
-    setTopCovers(left, right) {
-      left = Math.max(0, Math.round(left || 0)); right = Math.max(0, Math.round(right || 0));
-      if (left === this.coverL && right === this.coverR) return;
-      this.coverL = left; this.coverR = right;
-      if (this.proj) this.drawEdges();
-    }
-
     // The width the window shows while following has changed (indoors / outdoors): go there
     // smoothly. A zoom set by hand is kept in proportion. While the player looks elsewhere the view
     // is left alone and the change is made up for when it centres again.
@@ -747,10 +739,10 @@
       if (this.proj) this.drawEdges();
     }
 
-    // Space at the top of the view covered by the destination banner.
-    setInsetTop(px) {
-      if (px === this.insetTop) return;
-      this.insetTop = px;
+    // The raid clock is the only overlay along the top edge.
+    setClockSize(width, height) {
+      if (width === this.clockWidth && height === this.clockHeight) return;
+      this.clockWidth = width; this.clockHeight = height;
       if (this.proj) this.drawEdges();
     }
 
@@ -904,16 +896,14 @@
       const show = this.opts.show || {};
       if (!this.player || show.edges === false) return;
       const W = this.w, H = this.h, pad = 15;
-      const top = pad + (this.insetTop || 0); // keep clear of the destination banner
-      const bot = H - pad - (this.insetBottom || 0); // and of the line of exits at the bottom
+      const clockHeight = this.clockHeight || 0, clockWidth = this.clockWidth || 0;
+      const bottom = H - (this.insetBottom || 0);
+      const top = pad + clockHeight, bot = bottom - pad;
       const pp = this.proj.project(this.player.x, this.player.z);
       const from = this.toScreen(pp[0], pp[1]);
       const cx = clamp(from.x, pad, W - pad), cy = clamp(from.y, top, bot);
-      // In view: inside the window and not under the line at the top (quest, clock) or the one at the bottom.
-      const insetTop = this.insetTop || 0, insetBottom = this.insetBottom || 0;
-      const coverL = this.coverL || 0, coverR = this.coverR || 0;
-      const seen = (sp) => sp.x >= 0 && sp.x <= W && sp.y >= 0 && sp.y <= H - insetBottom &&
-        !(sp.y < insetTop && (sp.x < coverL || sp.x > W - coverR || (!coverL && !coverR)));
+      const seen = (sp) => sp.x >= 0 && sp.x <= W && sp.y >= 0 && sp.y <= bottom &&
+        !(sp.y < clockHeight && sp.x > W - clockWidth);
       const cands = [];
       for (const it of this.items) {
         if ((it.kind !== 'quest' && it.kind !== 'pack') || it.faded) continue;

@@ -41,12 +41,6 @@
 
   <div id="stage" class="stage">
     <div id="map" class="map"></div>
-    <button id="target" class="target" hidden>
-      <i class="t-ico"></i><i id="t-num" class="r-num" hidden></i>
-      <span class="t-main"><b id="t-name"></b><span id="t-dist"></span></span>
-      <span id="t-text" class="t-text"></span>
-      <span id="t-then" class="t-then" hidden></span>
-    </button>
     <button id="btn-floor" class="pill floor-chip" hidden title="Floor">
       <svg viewBox="0 0 16 16" class="ic"><path d="M8 2 14 5.2 8 8.4 2 5.2Z"/><path d="M2.6 8.2 8 11.1l5.4-2.9"/><path d="M2.6 11 8 13.9l5.4-2.9"/></svg>
       <span id="floor-name">Ground</span>
@@ -163,7 +157,7 @@
       <label class="row"><span>Edge arrows to quest places</span><input type="checkbox" class="sw" data-set="show.edges"></label>
 
       <h3>Ruta de misiones</h3>
-      <label class="row"><span>Mostrar la ruta en el mapa y la siguiente parada</span><input type="checkbox" class="sw" data-set="show.route"></label>
+      <label class="row"><span>Mostrar la ruta y las paradas numeradas en el mapa</span><input type="checkbox" class="sw" data-set="show.route"></label>
       <label class="row"><span>Borde parpadeante al llegar cerca de una misión</span><input type="checkbox" class="sw" data-set="nearAlert"></label>
       <label class="row"><span>Avisar a menos de</span>
         <select data-set="nearMeters"><option value="20">20 m</option><option value="30">30 m</option><option value="40">40 m</option><option value="60">60 m</option><option value="80">80 m</option></select></label>

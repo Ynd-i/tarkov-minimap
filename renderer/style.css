@@ -196,29 +196,6 @@ button { cursor: pointer; }
 
 .mm-edge span { position: absolute; left: 0; top: 0; font: 700 9px/11px var(--font); color: #fff; white-space: nowrap; }
 
-/* current destination */
-.target {
-  position: absolute; left: 6px; top: 6px; max-width: calc(100% - 12px);
-  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; align-items: center; text-align: left;
-  padding: 4px 8px 4px 6px; border: 1px solid rgba(255, 210, 63, 0.35); border-radius: 6px;
-  background: rgba(10, 17, 19, 0.82); backdrop-filter: blur(3px);
-}
-.t-ico { grid-row: 1 / span 2; width: 12px; height: 12px; background: var(--quest); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
-.t-main { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
-.t-main b { color: var(--quest); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#t-dist { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
-.t-text { grid-column: 2; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t-text:empty { display: none; }
-/* locked in a raid: one slim line instead of the banner (quest, metres, up or down) */
-.app.locked.compact .target {
-  left: 0; top: 0; max-width: 100%; display: flex; gap: 5px; padding: 0 6px; height: 16px; border: 0; border-radius: 0 0 6px 0;
-  background: rgba(10, 17, 19, 0.6); backdrop-filter: none; font-size: 10.5px; line-height: 16px;
-}
-.app.locked.compact .target .t-ico { width: 8px; height: 8px; flex: none; }
-.app.locked.compact .target .t-main { gap: 6px; }
-.app.locked.compact .target .t-main b { font-weight: 600; }
-.app.locked.compact .target .t-text { display: none; }
-
 .hint {
   position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); max-width: calc(100% - 16px);
   padding: 4px 10px; border-radius: 12px; background: rgba(10, 17, 19, 0.85); border: 1px solid var(--line);
@@ -413,7 +390,6 @@ output { flex: none; width: 34px; text-align: right; color: var(--muted); font-v
   position: absolute; right: 0; top: 0; height: 16px; padding: 0 6px; border-radius: 0 0 0 6px; pointer-events: none;
   background: rgba(10, 17, 19, 0.6); color: #dfe7e4; font-size: 10.5px; line-height: 16px; font-weight: 600; font-variant-numeric: tabular-nums;
 }
-.stage.has-clock .target { max-width: calc(100% - 60px); }
 .raid-clock.soon { color: #ffd23f; }
 .raid-clock.late { color: #ff6b5e; background: rgba(40, 8, 6, 0.75); }
 
@@ -427,7 +403,6 @@ output { flex: none; width: 34px; text-align: right; color: var(--muted); font-v
   font: 800 11px/17px var(--font); font-style: normal; text-align: center;
 }
 .r-num.done { background: var(--pmc); color: #06200a; }
-.r-num[hidden] { display: none; }
 .mk-quest.stop { z-index: 4; }
 .mk-quest.stop .mk-ico, .mk-quest.stop.tracked .mk-ico {
   left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%; clip-path: none; transform: none; background: var(--quest); color: #221b00;
@@ -439,19 +414,6 @@ output { flex: none; width: 34px; text-align: right; color: var(--muted); font-v
 .mk-quest.pick { z-index: 6; }
 .mk-start .mk-ico { left: -5px; top: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--me); border: 1.5px solid #fff; }
 .mk-start .mk-lbl { top: 7px; color: var(--me); font-weight: 700; }
-
-/* the next stop, on the map */
-.target.route .t-ico { display: none; }
-.target.route .r-num { grid-row: 1; }
-.target.exit { border-color: rgba(95, 224, 138, .45); } .target.exit .t-main b { color: var(--pmc); } .target.exit .t-ico { background: var(--pmc); border-radius: 50%; clip-path: none; }
-.t-then { grid-column: 1 / -1; display: flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--muted); font-size: 11px; min-width: 0; }
-.t-then .r-num { width: 14px; height: 14px; font-size: 9px; line-height: 14px; }
-.t-place { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; } .t-place.exit { color: var(--pmc); }
-.app.locked.compact .target.route {
-  left: 4px; top: 4px; max-width: calc(100% - 70px); height: auto; display: grid; padding: 5px 8px 5px 6px; border: 1px solid var(--line); border-radius: 6px;
-  background: rgba(10, 17, 19, 0.82); font-size: 12px; line-height: 1.35;
-}
-.app.locked.compact .target.route .t-text { display: block; }
 
 /* near a quest place */
 .near { position: absolute; inset: 0; z-index: 60; pointer-events: none; border: 3px solid var(--quest); }

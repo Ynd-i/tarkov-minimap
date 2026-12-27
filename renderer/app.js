@@ -134,13 +134,18 @@
   function updateClock() {
     const box = $('raid-clock'), r = S.raid;
     const left = r && r.clockEnd && inRaid() && S.settings.show.clock !== false ? r.clockEnd - Date.now() : NaN;
-    if (!(left > -60000 && left < 3 * 3600000)) { if (!box.hidden) { box.hidden = true; $('stage').classList.remove('has-clock'); updateTarget(); } return; }
+    if (!(left > -60000 && left < 3 * 3600000)) {
+      box.hidden = true;
+      view.setClockSize(0, 0);
+      return;
+    }
     const s = Math.max(0, Math.floor(left / 1000));
     const text = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
     if (box.textContent !== text) box.textContent = text;
     box.classList.toggle('soon', s < 600 && s >= 300);
     box.classList.toggle('late', s < 300);
-    if (box.hidden) { box.hidden = false; $('stage').classList.add('has-clock'); updateTarget(); } // the quest line and the arrows keep clear of it
+    box.hidden = false;
+    view.setClockSize(box.offsetWidth + 4, box.offsetHeight + 1);
   }
   function raidHere() {
     return S.raid && S.map.key && S.raid.key === S.map.key && S.map.key === S.map.detectedKey ? S.raid : null;
@@ -457,26 +462,7 @@
     if (p && !S.pin) target = route.exitTarget() || target; // every stop done: to the exit
     S.target = target;
     view.setTarget(target);
-    const chip = $('target');
-    const clockW = $('raid-clock').hidden ? 0 : $('raid-clock').offsetWidth + 4;
     route.nearCheck();
-    if (!target) { chip.hidden = true; view.setTopCovers(0, clockW); view.setInsetTop(clockW ? 17 : 0); return; }
-    chip.hidden = false;
-    if (!route.card(target)) {
-      const exit = target.kind === 'extract';
-      $('t-name').textContent = exit ? 'Salida: ' + target.data.title : target.data.task.name;
-      $('t-text').textContent = exit ? '' : target.data.obj.text;
-    }
-    chip.classList.toggle('exit', target.kind === 'extract');
-    let d = '';
-    if (p) {
-      d = fmtDist(dist2(target, p));
-      const dy = (target.y || 0) - p.y;
-      if (target.y != null && Math.abs(dy) >= 2.5) d += (dy > 0 ? ' \u25B2' : ' \u25BC') + Math.round(Math.abs(dy)) + ' m';
-    }
-    $('t-dist').textContent = d;
-    view.setTopCovers(chip.offsetLeft + chip.offsetWidth + 4, clockW); // only what the line and the clock really cover hides a marker
-    view.setInsetTop(chip.offsetTop + chip.offsetHeight + 2);
   }
 
   function setPin(objId) {
@@ -1126,9 +1112,6 @@
     });
     $('btn-hide').addEventListener('click', () => mm.windowAction('hide'));
     $('btn-close').addEventListener('click', () => mm.windowAction('quit'));
-    $('target').addEventListener('click', () => {
-      if (S.target) { if (playerHere()) lookAway(); view.centerOnGame(S.target.x, S.target.z); }
-    });
     document.querySelectorAll('.p-close').forEach((b) => b.addEventListener('click', closePanels));
     document.querySelectorAll('#panel-quests .tab').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
     $('q-search').addEventListener('input', renderAllQuests);

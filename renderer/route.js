@@ -1,5 +1,5 @@
 // The quest route in the window: the "Ruta" tab (which map, which quests, what to bring, the way),
-// the numbered stops on the map, the card with the next stop and the border that blinks near one.
+// the numbered stops on the map and the border that blinks near one.
 // The order itself is worked out in src/route.js.
 (function () {
   'use strict';
@@ -75,7 +75,7 @@
     const markFor = (id, p) => (S.settings.show.route ? marks.get(markKey(id, p)) || 0 : 0);
     const isOut = (task) => !!(S.route && S.settings.show.route && S.route.quests.some((q) => q.id === task.id && !q.in));
 
-    // ---- the next stop: card and border ----
+    // ---- the next stop and nearby objectives ----
     const next = () => (S.route && S.route.live && S.settings.show.route ? S.route.stops.find((s) => !s.done) || null : null);
     // which of the map's quest markers lead there
     function targets(all) {
@@ -89,28 +89,6 @@
       const r = S.route;
       if (!r || !r.live || !S.settings.show.route || !r.stops.length || next() || !r.exit) return null;
       return view.items.find((it) => it.id === 'ex:' + r.exit.id && it.cls.indexOf('scav') < 0) || null;
-    }
-    // Fills the card when it leads to a stop; false when it is an ordinary destination.
-    function card(target) {
-      const chip = $('target'), then = $('t-then'), s = next();
-      const on = !!(s && target && target.kind === 'quest' && s.objs.some((o) => markKey(o.id, o) === markKey(target.data.obj.id, target)));
-      chip.classList.toggle('route', on);
-      $('t-num').hidden = !on;
-      if (!on) { then.hidden = true; return false; }
-      const r = S.route;
-      $('t-num').textContent = String(s.n);
-      $('t-name').textContent = s.name;
-      const at = ui.near && s.objs.some((o) => !o.done && o.id === ui.near.data.obj.id) ? ui.near.data.obj : target.data.obj;
-      $('t-text').textContent = at.text;
-      const after = r.stops.find((q) => !q.done && q.n > s.n);
-      const following = after || r.exit;
-      then.hidden = !following;
-      if (ui.following === following) return true;
-      ui.following = following;
-      then.textContent = '';
-      if (after) then.append(el('span', null, 'Después'), num(after.n), el('span', 't-place', after.name));
-      else if (r.exit) then.append(el('span', null, 'Después, salida:'), el('span', 't-place exit', r.exit.name));
-      return true;
     }
     // The border blinks when a place of a quest that is on the route is near.
     function nearCheck() {
@@ -393,6 +371,6 @@
       v.fitTo(fit, show ? 260 : 180);
     }
 
-    return { refresh, drawLine, show, render, card, targets, exitTarget, nearCheck, markFor, isOut, ui, open };
+    return { refresh, drawLine, show, render, targets, exitTarget, nearCheck, markFor, isOut, ui, open };
   };
 })();
