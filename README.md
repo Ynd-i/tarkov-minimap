@@ -71,6 +71,43 @@ even with a wall offset. Impact error isolates the effect of position and headin
 on first contact. The skill scale, trajectory, and test obstacles are synthetic. Throws have no
 bounce. Use recordings to check game accuracy before changing live tracking defaults.
 
+### Test geometry from community map drawings
+
+The lab can build candidate obstacles without game files or recorded raids. It reads
+straight paths tagged `wall` or `fence` on known floors of the
+[community SVG maps by Shebuka](https://github.com/the-hideout/tarkov-dev-svg-maps).
+See the project's [license](https://github.com/the-hideout/tarkov-dev-svg-maps/blob/main/LICENSE.md)
+and [use restrictions](https://github.com/the-hideout/tarkov-dev-svg-maps#%EF%B8%8F-license--use-restrictions).
+The lab keeps the drawings and extracted lines locally under `dist/lab`. The live
+minimap never loads these candidates.
+
+1. Run `npm install` in the source checkout to install the development dependencies.
+2. Run `npm run geometry` to use the Windows app's cached `mapdata` folder or the
+   lab's local cache. To select a cache, run `npm run geometry -- "path/to/mapdata"`.
+   It should contain `svg/` and optionally `mapdefs.json`. With no cache, use
+   `npm run geometry -- --fetch` to populate the lab cache from the bundled map URLs.
+3. Run `npm run test:geometry` to check every clear approach against the source lines.
+   The Factory ground-floor check also crosses a gap and tests the walls on both sides.
+   Use `npm run simulate -- maps` for one baseline comparison per extracted layer.
+4. Restart `npm run lab`. Choose a floor under **Map candidates** and select an
+   **Approach**. The light lines mark estimated obstacles. Toggle **Source drawing**
+   to check their alignment. Use **Record** to explore the area or **Use preset**
+   to repeat the scripted approach. The dashed square bounds the 32 m test area.
+   Saved map runs check the geometry revision before replay.
+
+`dist/lab/geometry.json` stores each line as `[x1, z1, x2, z2]` in game metres,
+grouped by map and SVG floor. The extractor preserves breaks and skips curves,
+duplicates and off-drawing segments. It ignores building fills, stairs and floor
+outlines. The bundled definitions provide wall paths on three Factory floors and
+ground-level fence paths on nine other maps. Icebreaker, The Lab and The Labyrinth
+have no SVG in these definitions.
+
+The lab assumes a 0.20 m obstacle width and 2 m height. Short boxes approximate
+diagonals. Both simulations use the same candidate geometry by default. Their
+agreement checks the movement code. The separate line check measures how far
+the approximation moves first contact. Neither check establishes whether a
+fence can be crossed in a raid. Try a wall offset to see how alignment affects drift.
+
 ### Use known walls in a raid or replay
 
 The app ships without verified collision maps. It keeps the original movement estimate

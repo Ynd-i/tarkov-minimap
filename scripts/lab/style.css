@@ -66,7 +66,18 @@ canvas { display: block; width: 100%; }
 #events { height: 6px; position: absolute; bottom: 100%; pointer-events: none; }
 #time { width: 100%; margin: 0; cursor: pointer; accent-color: var(--actual); display: block; }
 #clock { font: 13px ui-monospace, monospace; }
-#help { padding: 0 16px 16px; }
+#help, #credits { padding: 0 16px 12px; }
+#credits, #mapTools { color: var(--muted); font-size: 12px; }
+#credits a { color: inherit; }
+#mapTools:not([hidden]) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px;
+  padding: 6px 16px; border-top: 1px solid var(--line);
+}
+#mapTools label { justify-content: start; font-size: inherit; }
+#mapTools label:last-child { margin-left: auto; }
+#mapTools select, #mapTools button { width: auto; margin: 0; padding: 4px 7px; }
+#coords { font: 12px ui-monospace, monospace; }
+#drawing { accent-color: var(--actual); }
 aside { padding: 14px; }
 aside p + p { margin-top: 8px; }
 .row { justify-content: space-between; }

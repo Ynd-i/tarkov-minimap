@@ -5,14 +5,19 @@ const http = require('node:http');
 const path = require('node:path');
 const { fields, scenarios, controls } = require('./simulate');
 const { STEP_MS } = require('./world');
-const { run } = require('./run');
+const { run, layers, mapDir } = require('./run');
 
 const files = new Map([
   ['/', ['index.html', 'text/html']],
   ['/viewer.js', ['viewer.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
 ]);
-const config = { fields, controls, stepMs: STEP_MS, scenarios: scenarios.map(({ id, name, description }) => ({ id, name, description })) };
+const config = {
+  fields, controls, stepMs: STEP_MS,
+  scenarios: scenarios.map(({ id, name, description }) => ({ id, name, description })),
+  maps: layers.map(({ id, map, layer, kind, revision, corners, segments }) =>
+    ({ id, map, layer, kind, revision, corners, lines: segments.length })),
+};
 
 function createServer() {
   return http.createServer(async (req, res) => {
@@ -21,9 +26,13 @@ function createServer() {
       return res.writeHead(403).end();
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'");
     try {
       const { pathname } = new URL(req.url, 'http://' + host);
+      if (req.method === 'GET' && config.maps.some(m => /^[a-z0-9-]+$/.test(m.map) && pathname === '/drawing/' + m.map)) {
+        const svg = fs.readFileSync(path.join(mapDir, path.basename(pathname) + '.svg'));
+        return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }).end(svg);
+      }
       if (req.method === 'GET' && files.has(pathname)) {
         const [file, type] = files.get(pathname);
         const content = fs.readFileSync(path.join(__dirname, file));

@@ -83,9 +83,9 @@ function tracker(profile, knownWalls) {
   };
 }
 
-function actor(x, walls, profile, knownWalls) {
+function actor(start, walls, profile, knownWalls) {
   const mapped = tracker(profile, knownWalls), baseline = tracker(profile);
-  let pose = { x, z: 0, yaw: 0, sprintMs: 0, sprinting: false, blocked: false };
+  let pose = { ...start, sprintMs: 0, sprinting: false, blocked: false };
   const captures = [];
 
   return function sample(t, [keys, counts], nextKeys) {
@@ -121,7 +121,8 @@ function simulate(scenario, options = {}, inputs = scenario.inputs) {
   const knownWalls = walls.map(({ x1, x2, z1, z2 }) => ({
     x1, x2, z1: z1 + profile.wallOffset, z2: z2 + profile.wallOffset,
   }));
-  const player = actor(0, walls, profile, knownWalls), friend = actor(-7, walls, profile, knownWalls);
+  const player = actor(scenario.start || { x: 0, z: 0, yaw: 0 }, walls, profile, knownWalls);
+  const friend = actor(scenario.friend || { x: -7, z: 0, yaw: 0 }, walls, profile, knownWalls);
   const mappedMarker = friendMarker(profile.friendLag), baselineMarker = friendMarker(profile.friendLag);
   const frames = [];
   for (let i = 0; i <= inputs.length; i++) {
@@ -154,4 +155,4 @@ function simulate(scenario, options = {}, inputs = scenario.inputs) {
   return { frames, walls, knownWalls };
 }
 
-module.exports = { simulate, fields, scenarios, controls };
+module.exports = { simulate, fields, scenarios, controls, tape };

@@ -3,16 +3,41 @@
 const $ = id => document.getElementById(id);
 const scenario = $('scenario'), fields = $('fields'), time = $('time'), map = $('map');
 const model = $('model');
+const area = $('area');
 const selected = frame => model.value === 'baseline' ? { ...frame, ...frame.baseline } : frame;
 const colors = getComputedStyle(document.documentElement);
 const color = name => colors.getPropertyValue('--' + name).trim();
 const meters = distance => distance == null ? '—' : distance.toFixed(2) + ' m';
 const seconds = frame => (frame.t / 1000).toFixed(2);
 let frames = [], walls = [], knownWalls = [], tape = [];
+let layer, drawing, mapTape, target;
 let timer, recording = false, pending = false, queued;
 let stepMs, scenarios;
 const bits = {};
 const manual = () => scenario.value === 'manual';
+
+// Decode as an inert image. The downloaded drawing never enters the page DOM.
+async function loadDrawing(source) {
+  const response = await fetch('/drawing/' + source.map);
+  if (!response.ok) return;
+  const svg = new DOMParser().parseFromString(await response.text(), 'image/svg+xml').documentElement;
+  for (const g of [...svg.children]) {
+    if (g.localName === 'g' && g.id !== source.layer && g.getAttribute('data-keep-with-group') !== source.layer) g.remove();
+  }
+  const vb = svg.viewBox.baseVal;
+  svg.setAttribute('width', vb.width);
+  svg.setAttribute('height', vb.height);
+  const img = new Image();
+  img.src = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
+  try {
+    await img.decode();
+    if (layer === source) { drawing = img; redraw(); }
+  } finally { URL.revokeObjectURL(img.src); }
+}
+
+function redraw() {
+  if (frames.length) drawMap(selected(frames[time.valueAsNumber]));
+}
 
 function drawMap(f) {
   const w = map.clientWidth, h = map.clientHeight;
@@ -26,6 +51,10 @@ function drawMap(f) {
   // Fit the whole take so the same grid stays in place during replay.
   const points = frames.flatMap(f => [f.actual, f.estimate, f.friend, f.marker, f.landing, f.prediction,
     f.baseline.estimate, f.baseline.marker, f.baseline.prediction]).filter(Boolean);
+  if (target) {
+    const cx = (target[0] + target[2]) / 2, cz = (target[1] + target[3]) / 2;
+    points.push({ x: cx - 16, z: cz - 16 }, { x: cx + 16, z: cz + 16 });
+  }
   for (const wall of [...walls, ...knownWalls]) points.push({ x: wall.x1, z: wall.z1 }, { x: wall.x2, z: wall.z2 });
   const xs = points.map(p => p.x), zs = points.map(p => p.z);
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.max(...zs), bottom = Math.min(...zs);
@@ -33,6 +62,14 @@ function drawMap(f) {
   const X = x => w / 2 + (x - (left + right) / 2) * m;
   const Y = z => h / 2 - (z - (top + bottom) / 2) * m;
 
+  if (layer && drawing && $('drawing').checked) {
+    const [[x, z], [u, v], [a, b]] = layer.corners;
+    c.save();
+    c.transform((u - x) * m, (z - v) * m, (a - x) * m, (z - b) * m, X(x), Y(z));
+    c.globalAlpha = 0.55;
+    c.drawImage(drawing, 0, 0, 1, 1);
+    c.restore();
+  }
   const grid = [1, 2, 5, 10, 20, 50, 100].find(n => n * m >= 28) || 100;
   const size = grid * m;
   for (let x = X(0) % size; x < w; x += size) {
@@ -51,10 +88,22 @@ function drawMap(f) {
   c.fillRect(w - 16 - size, h - 17, size, 2);
   for (const wall of walls) {
     const rect = [X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m];
-    c.fillStyle = '#334448';
-    c.strokeStyle = '#778c8e';
+    c.fillStyle = layer ? '#e6d9ac' : '#334448';
+    c.strokeStyle = layer ? '#e6d9ac' : '#778c8e';
     c.fillRect(...rect);
     c.strokeRect(...rect);
+  }
+  if (target) {
+    const x = X((target[0] + target[2]) / 2), y = Y((target[1] + target[3]) / 2);
+    c.beginPath();
+    c.rect(0, 0, w, h);
+    c.rect(x - 16 * m, y - 16 * m, 32 * m, 32 * m);
+    c.fillStyle = '#08111295';
+    c.fill('evenodd');
+    c.strokeStyle = '#e6d9ac';
+    c.setLineDash([6, 5]);
+    c.strokeRect(x - 16 * m, y - 16 * m, 32 * m, 32 * m);
+    c.setLineDash([]);
   }
   if (model.value === 'mapped' && fields.elements.wallOffset.valueAsNumber) {
     c.strokeStyle = color('estimate');
@@ -130,6 +179,7 @@ function drawMap(f) {
 function show(index) {
   time.value = index;
   const frame = frames[index], f = selected(frame);
+  if (layer) $('coords').textContent = 'X ' + f.actual.x.toFixed(2) + ' · Z ' + f.actual.z.toFixed(2);
   const baseline = model.value === 'baseline';
   const other = baseline ? frame : frame.baseline;
   const label = baseline ? 'With walls ' : 'Baseline ';
@@ -151,9 +201,10 @@ function show(index) {
   $('landing').textContent = '● ' + meters(landing.distance) + ' ' + landing.hit;
   $('prediction').textContent = '○ ' + meters(prediction.distance) + ' ' + prediction.hit;
   $('input').textContent = (f.keys || 'Idle') + ' · ' + f.counts + ' counts';
-  $('state').textContent = (f.actual.blocked ? 'Blocked' : f.actual.sprinting ? 'Sprinting' : 'On foot')
+  $('state').textContent = f.outside ? 'Outside test area · No collision data' :
+    (f.actual.blocked ? 'Blocked' : f.actual.sprinting ? 'Sprinting' : 'On foot')
     + (f.estimate.blocked ? ' · Tracker contact' : '') + (f.fix ? ' · Fix' : '');
-  $('state').classList.toggle('blocked', f.actual.blocked);
+  $('state').classList.toggle('blocked', f.outside || f.actual.blocked);
   drawMap(f);
 }
 
@@ -194,12 +245,25 @@ function currentRun() {
   for (const [name, value] of new FormData(fields)) options[name] = Number(value);
   const run = { scenario: scenario.value, options };
   if (manual()) run.inputs = tape;
+  if (layer) {
+    run.area = Number(area.value);
+    run.revision = layer.revision;
+    if (mapTape) run.inputs = mapTape;
+  }
   return run;
 }
 
 function describeScenario() {
-  $('description').textContent = scenarios.find(s => s.id === scenario.value).description;
-  $('record').hidden = $('help').hidden = !manual();
+  const scene = scenarios.find(s => s.id === scenario.value);
+  $('description').textContent = scene.description;
+  layer = scene.map ? scene : null;
+  drawing = null;
+  target = null;
+  area.replaceChildren();
+  $('record').hidden = $('help').hidden = !manual() && !layer;
+  $('mapTools').hidden = $('credits').hidden = !layer;
+  $('scripted').hidden = !mapTape;
+  if (layer) loadDrawing(layer).catch(() => { $('description').textContent += ' Drawing unavailable.'; });
 }
 
 // Keep at most one request in flight while recording.
@@ -224,9 +288,17 @@ async function update(seek, file) {
       for (const [key, value] of Object.entries(run.options || {})) fields.elements[key].value = value;
       scenario.value = run.scenario;
       if (manual()) tape = run.inputs;
+      mapTape = !manual() && run.inputs;
       describeScenario();
     }
     ({ frames, walls, knownWalls } = data);
+    target = data.target;
+    if (layer) {
+      if (!area.options.length) {
+        for (let i = 0; i < data.count; i++) area.add(new Option((i + 1) + ' / ' + data.count, i));
+      }
+      area.value = data.area;
+    }
     time.max = frames.length - 1;
     drawEvents();
     show(Math.min(seek, frames.length - 1));
@@ -247,6 +319,13 @@ async function update(seek, file) {
 }
 
 time.oninput = () => { stop(); show(time.valueAsNumber); };
+$('drawing').onchange = redraw;
+area.onchange = $('scripted').onclick = () => {
+  stop();
+  mapTape = null;
+  $('scripted').hidden = true;
+  update(2000 / stepMs);
+};
 model.onchange = () => { if (frames.length) show(time.valueAsNumber); };
 $('reset').onclick = () => { stop(); if (frames.length) show(0); };
 $('play').onclick = () => {
@@ -274,7 +353,9 @@ $('record').onclick = () => {
   if (recording) return stop();
   if (!fields.reportValidity()) return;
   stop();
-  tape = [];
+  const inputs = [];
+  if (manual()) tape = inputs;
+  else { mapTape = inputs; $('scripted').hidden = false; }
   recording = true;
   $('record').textContent = 'Stop';
   $('play').disabled = time.disabled = true;
@@ -284,10 +365,10 @@ $('record').onclick = () => {
     let keys = 0;
     for (const key of held) keys |= bits[key] || 0;
     counts += 50 * (held.has('ArrowRight') - held.has('ArrowLeft'));
-    tape.push([keys, Math.max(-1000, Math.min(1000, counts))]);
+    inputs.push([keys, Math.max(-1000, Math.min(1000, counts))]);
     counts = 0;
-    update(tape.length);
-    if (tape.length * stepMs >= 30000) stop();
+    update(inputs.length);
+    if (inputs.length * stepMs >= 30000) stop();
   }, stepMs);
 };
 
@@ -302,7 +383,7 @@ $('save').onclick = () => {
   stop();
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([JSON.stringify(currentRun())], { type: 'application/json' }));
-  link.download = scenario.value + '.json';
+  link.download = scenario.value.replaceAll('/', '-') + '.json';
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
@@ -316,6 +397,17 @@ async function init() {
   }
   scenarios = config.scenarios;
   for (const item of scenarios) scenario.add(new Option(item.name, item.id));
+  if (config.maps.length) {
+    const group = document.createElement('optgroup');
+    group.label = 'Map candidates';
+    const title = s => s.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    for (const item of config.maps) {
+      item.description = item.lines + ' candidate ' + item.kind + ' segments · Unverified in game';
+      scenarios.push(item);
+      group.append(new Option(title(item.map) + ' · ' + title(item.layer), item.id));
+    }
+    scenario.append(group);
+  }
   const groups = { k: 'Movement', fixMs: 'Timing', skill: 'Throw' };
   for (const [name, { label, min, max, step, value }] of Object.entries(config.fields)) {
     if (groups[name]) {
@@ -332,12 +424,14 @@ async function init() {
   }
   scenario.onchange = () => {
     stop();
+    mapTape = null;
     describeScenario();
-    update(scenario.value === 'wall' ? 3500 / stepMs : manual() ? tape.length : 0);
+    update(layer ? 2000 / stepMs : scenario.value === 'wall' ? 3500 / stepMs : manual() ? tape.length : 0);
   };
   fields.onchange = () => { stop(); update(time.valueAsNumber); };
   $('defaults').onclick = () => { fields.reset(); fields.onchange(); };
-  scenario.value = 'wall';
+  const requested = new URLSearchParams(location.search).get('scenario');
+  scenario.value = scenarios.some(s => s.id === requested) ? requested : 'wall';
   scenario.onchange();
   new ResizeObserver(() => {
     if (frames.length) { drawEvents(); drawMap(selected(frames[time.valueAsNumber])); }
