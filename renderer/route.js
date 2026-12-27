@@ -92,34 +92,24 @@
     }
     // Fills the card when it leads to a stop; false when it is an ordinary destination.
     function card(target) {
-      const chip = $('target'), s = next();
+      const chip = $('target'), then = $('t-then'), s = next();
       const on = !!(s && target && target.kind === 'quest' && s.objs.some((o) => markKey(o.id, o) === markKey(target.data.obj.id, target)));
       chip.classList.toggle('route', on);
-      $('t-num').hidden = !on; $('t-bring').hidden = !on; $('t-then').hidden = !on;
-      if (!on) return false;
-      const r = S.route, open = s.objs.filter((o) => !o.done && r.objs[o.id]);
+      $('t-num').hidden = !on;
+      if (!on) { then.hidden = true; return false; }
+      const r = S.route;
       $('t-num').textContent = String(s.n);
       $('t-name').textContent = s.name;
-      const at = ui.near && open.some((o) => o.id === ui.near.data.obj.id) ? ui.near.data.obj : target.data.obj;
+      const at = ui.near && s.objs.some((o) => !o.done && o.id === ui.near.data.obj.id) ? ui.near.data.obj : target.data.obj;
       $('t-text').textContent = at.text;
-      const sig = s.n + '|' + open.map((o) => o.id).join() + '|' + r.stops.length + '|' + Object.keys(r.items).filter((id) => r.items[id].name).length;
-      if (ui.cardSig === sig) return true;
-      ui.cardSig = sig;
-      const box = $('t-bring'); box.textContent = '';
-      const seen = new Set();
-      for (const o of open) for (const ids of icons(r.objs[o.id].bring)) {
-        if (seen.has(ids[0]) || seen.size >= 8) continue;
-        seen.add(ids[0]);
-        const c = el('span', 't-it');
-        c.append(icon(r, ids), el('small', null, itemShort(r, ids[0])));
-        box.appendChild(c);
-      }
-      box.hidden = !seen.size;
-      const then = $('t-then'); then.textContent = '';
       const after = r.stops.find((q) => !q.done && q.n > s.n);
+      const following = after || r.exit;
+      then.hidden = !following;
+      if (ui.following === following) return true;
+      ui.following = following;
+      then.textContent = '';
       if (after) then.append(el('span', null, 'Después'), num(after.n), el('span', 't-place', after.name));
       else if (r.exit) then.append(el('span', null, 'Después, salida:'), el('span', 't-place exit', r.exit.name));
-      else then.hidden = true;
       return true;
     }
     // The border blinks when a place of a quest that is on the route is near.

@@ -5,6 +5,10 @@ which exits you can use this raid, where your active quests want you to go, wher
 PMCs can spawn, where you dropped your backpack, and (if you share an invitation code) where your
 friends are.
 
+**Windows x64** · [Download the latest release](https://github.com/Ynd-i/tarkov-minimap/releases/latest).
+Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole folder and open
+`Tarkov Minimap.exe`. The first launch needs an internet connection to download map data.
+
 ## Tracking and calibration
 
 For a quick check, stand still, take a screenshot, turn about 90 degrees without aiming,
@@ -223,7 +227,8 @@ positions. Nothing is sent before you create or join an invitation; "Leave" stop
 | See where bosses can be | the light-violet markers with the boss's name; the tooltip says in about how many raids of 100 |
 | Find my backpack again | double-press the drop key as usual; the orange mark and an edge arrow lead back; right-click it to remove |
 | Decide which map to play | Quests > Ruta: maps ranked S to C by the trader standing (then experience) your open quests on them pay, each with what to bring |
-| Follow a quest route | Quests > Ruta > a map: which quests to do (switch one off to leave it out, click it to see its places and what it needs), what to bring, and the stops in order |
+| Prepare for a raid | Quests > Ruta > a map > Qué llevar. Tick off the items and keys you have packed and check the required gear. |
+| Follow a quest route | Quests > Ruta > a map. Choose quests under Misiones and review the stops under Recorrido. The in-raid map shows the objective, distance and next stop. |
 | Be told when a quest is near | the window's border blinks; distance and on/off under Settings > Ruta de misiones |
 | Show only one trader's quests, or only those that pay standing | Quests > This map: the trader list and "Pays loyalty" |
 | See my friends | Settings > Friends: create an invitation or join one |

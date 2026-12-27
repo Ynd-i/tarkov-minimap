@@ -1,7 +1,7 @@
 {
   "name": "tarkov-minimap",
   "productName": "Tarkov Minimap",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Floating minimap for Escape from Tarkov driven by screenshot filenames and game logs",
   "main": "main.js",
   "private": true,

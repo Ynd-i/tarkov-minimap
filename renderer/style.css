@@ -444,10 +444,6 @@ output { flex: none; width: 34px; text-align: right; color: var(--muted); font-v
 .target.route .t-ico { display: none; }
 .target.route .r-num { grid-row: 1; }
 .target.exit { border-color: rgba(95, 224, 138, .45); } .target.exit .t-main b { color: var(--pmc); } .target.exit .t-ico { background: var(--pmc); border-radius: 50%; clip-path: none; }
-.t-bring { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
-.t-it { width: 44px; text-align: center; }
-.t-it .r-img { display: block; width: 30px; height: 30px; margin: 0 auto; }
-.t-it small { display: block; margin-top: 1px; font-size: 10px; line-height: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-then { grid-column: 1 / -1; display: flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--muted); font-size: 11px; min-width: 0; }
 .t-then .r-num { width: 14px; height: 14px; font-size: 9px; line-height: 14px; }
 .t-place { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; } .t-place.exit { color: var(--pmc); }
