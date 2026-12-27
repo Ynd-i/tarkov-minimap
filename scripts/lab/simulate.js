@@ -59,6 +59,7 @@ const fields = {
   sprintScale: field('Sprint multiplier', DEFAULTS.sprintScale, 0.1, 1, 0.01),
   sprintCap: field('Sprint cap °/s', DEFAULTS.sprintCap, 50, 900, 10),
   sprintDelay: field('Sprint delay ms', DEFAULTS.sprintDelay, 0, 1000, STEP_MS),
+  wallOffset: field('Tracker wall offset Z (m)', 0, -3, 3, 0.1),
   fixMs: field('Fix period ms', 4000, 0, 30000, STEP_MS),
   lagMs: field('Fix delay ms', 300, 0, 3000, STEP_MS),
   friendLag: field('Friend delay ms', 150, 0, 2000, STEP_MS),
@@ -69,66 +70,88 @@ const defaults = Object.fromEntries(Object.entries(fields).map(([key, f]) => [ke
 const friendInputs = tape([2000, W], [2000, D], [2000, S], [2000, A]);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
-function actor(x, walls, profile) {
+function tracker(profile, knownWalls) {
   const { motion, facing } = createTracker({ facing: { k: profile.trackerK } }, { aim: 'hold', duck: 'hold' });
   facing.setAim(0.5 / 0.7);
+  return function track(t, counts, keys, capture) {
+    if (counts) turnView(facing, motion, counts, t);
+    else if (t) motion.advance(t);
+    if (capture) correctPose(facing, motion, capture, t ? profile.lagMs : 0, knownWalls);
+    const { x, z, r, blocked } = motion.estimate();
+    if (keys !== motion.keys) motion.setKeys(keys, t);
+    return { estimate: { x, z, r, yaw: facing.yaw(), blocked }, motion };
+  };
+}
+
+function actor(x, walls, profile, knownWalls) {
+  const mapped = tracker(profile, knownWalls), baseline = tracker(profile);
   let pose = { x, z: 0, yaw: 0, sprintMs: 0, sprinting: false, blocked: false };
   const captures = [];
 
   return function sample(t, [keys, counts], nextKeys) {
-    if (t) {
-      pose = step(pose, keys, counts, walls, profile);
-      if (counts) turnView(facing, motion, counts, t);
-      else motion.advance(t);
-    }
+    if (t) pose = step(pose, keys, counts, walls, profile);
     if (!t || (profile.fixMs && t % profile.fixMs === 0)) {
       captures.push({ x: pose.x, z: pose.z, q: quatOfYaw(pose.yaw), t: t ? t + profile.lagMs : 0 });
     }
-    const fix = captures[0]?.t === t;
-    if (fix) correctPose(facing, motion, captures.shift(), t ? profile.lagMs : 0);
-    if (nextKeys !== motion.keys) motion.setKeys(nextKeys, t);
-    const { x, z, r } = motion.estimate();
-    const yaw = facing.yaw();
-    return { pose, estimate: { x, z, r, yaw }, fix, motion };
+    const capture = captures[0]?.t === t ? captures.shift() : null;
+    return { pose, fix: !!capture, mapped: mapped(t, counts, nextKeys, capture), baseline: baseline(t, counts, nextKeys, capture) };
+  };
+}
+
+function friendMarker(delay) {
+  const glide = new Glide(), messages = [];
+  let receivedAt = null;
+  return function receive(t, peer, send) {
+    if (send) {
+      const [vx, vz] = velocityOf(peer.motion, peer.estimate.yaw);
+      messages.push({ ...clean({ ...peer.estimate, vx, vz }), due: t + delay });
+    }
+    if (messages[0]?.due === t) {
+      // Party.receive compensates for at most 400 ms of steady relay delay.
+      glide.set({ ...messages.shift(), at: t - Math.min(400, delay) }, t);
+      receivedAt = t;
+    }
+    return { marker: glide.at(t), friendAge: receivedAt == null ? null : t - receivedAt };
   };
 }
 
 function simulate(scenario, options = {}, inputs = scenario.inputs) {
   const profile = { ...defaults, ...options };
   const { walls } = scenario;
-  const player = actor(0, walls, profile), friend = actor(-7, walls, profile);
-  const glide = new Glide(), messages = [], frames = [];
-  let receivedAt = null;
+  const knownWalls = walls.map(({ x1, x2, z1, z2 }) => ({
+    x1, x2, z1: z1 + profile.wallOffset, z2: z2 + profile.wallOffset,
+  }));
+  const player = actor(0, walls, profile, knownWalls), friend = actor(-7, walls, profile, knownWalls);
+  const mappedMarker = friendMarker(profile.friendLag), baselineMarker = friendMarker(profile.friendLag);
+  const frames = [];
   for (let i = 0; i <= inputs.length; i++) {
     const t = i * STEP_MS;
     const input = inputs[i - 1] || [0, 0];
-    const { pose: actual, estimate, fix } = player(t, input, inputs[i]?.[0] || 0);
+    const self = player(t, input, inputs[i]?.[0] || 0);
     const previous = friendInputs[(i - 1) % friendInputs.length] || [0, 0];
     const peer = friend(t, previous, friendInputs[i % friendInputs.length][0]);
 
     const gap = scenario.id === 'friend' && t >= 2000 && t < 4000;
-    if (!gap && t % SEND_MOVING_MS === 0) {
-      const [vx, vz] = velocityOf(peer.motion, peer.estimate.yaw);
-      messages.push({ ...clean({ ...peer.estimate, vx, vz }), due: t + profile.friendLag });
-    }
-    if (messages[0]?.due === t) {
-      // Party.receive compensates for at most 400 ms of steady relay delay.
-      glide.set({ ...messages.shift(), at: t - Math.min(400, profile.friendLag) }, t);
-      receivedAt = t;
-    }
-    const marker = glide.at(t);
+    const send = !gap && t % SEND_MOVING_MS === 0;
     const [mask, counts] = input;
+    const { pose: actual, fix } = self;
     const landing = toss(actual, profile.angle, profile.skill, walls);
-    const prediction = toss(estimate, profile.angle, profile.skill, walls);
+    function score({ estimate }, { marker, friendAge }) {
+      const prediction = toss(estimate, profile.angle, profile.skill, walls);
+      return {
+        estimate, marker, friendAge, prediction, error: distance(actual, estimate),
+        yawError: Math.abs(wrap180(actual.yaw - estimate.yaw)),
+        friendError: marker && distance(marker, peer.pose), throwError: distance(landing, prediction),
+      };
+    }
     frames.push({
-      t, actual, estimate, friend: peer.pose, marker, fix, counts,
+      t, actual, friend: peer.pose, fix, counts, landing,
       keys: Object.keys(controls).filter(key => mask & controls[key]).join(' + '),
-      error: distance(actual, estimate), yawError: Math.abs(wrap180(actual.yaw - estimate.yaw)),
-      friendError: marker && distance(marker, peer.pose), friendAge: marker && t - receivedAt,
-      landing, prediction, throwError: distance(landing, prediction),
+      ...score(self.mapped, mappedMarker(t, peer.mapped, send)),
+      baseline: score(self.baseline, baselineMarker(t, peer.baseline, send)),
     });
   }
-  return { frames, walls };
+  return { frames, walls, knownWalls };
 }
 
 module.exports = { simulate, fields, scenarios, controls };

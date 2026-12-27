@@ -34,12 +34,15 @@ function run({ scenario, options = {}, inputs }) {
 
 function summary({ frames }) {
   const peak = key => {
-    const values = frames.map(f => f[key]).filter(n => n != null);
-    return values.length ? Math.max(...values).toFixed(2) : '-';
+    const samples = frames.filter(f => f[key] != null);
+    if (!samples.length) return '-';
+    const before = Math.max(...samples.map(f => f.baseline[key]));
+    const after = Math.max(...samples.map(f => f[key]));
+    return before.toFixed(2) + ' → ' + after.toFixed(2);
   };
   return {
     'blocked s': (frames.filter(f => f.actual.blocked).length * STEP_MS / 1000).toFixed(2),
-    'peak m': peak('error'), 'final m': frames.at(-1).error.toFixed(2),
+    'peak m': peak('error'), 'final m': frames.at(-1).baseline.error.toFixed(2) + ' → ' + frames.at(-1).error.toFixed(2),
     'peak yaw °': peak('yawError'), 'peak friend m': peak('friendError'), 'peak impact m': peak('throwError'),
   };
 }
@@ -52,7 +55,10 @@ if (require.main === module) {
       : scenarios.filter(s => s.inputs).map(s => ({ scenario: s.id }));
     const results = Object.fromEntries(runs.map(spec => [spec.scenario, run(spec)]));
     if (args.includes('--json')) console.log(JSON.stringify(results));
-    else console.table(Object.fromEntries(Object.entries(results).map(([id, result]) => [id, summary(result)])));
+    else {
+      console.log('Synthetic test · baseline → collision-aware tracker');
+      console.table(Object.fromEntries(Object.entries(results).map(([id, result]) => [id, summary(result)])));
+    }
   } catch (e) {
     console.error(e.message);
     process.exitCode = 1;

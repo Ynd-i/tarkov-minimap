@@ -33,9 +33,11 @@ From the source folder, run `npm run lab` with Node 20 or newer. Open the local 
 prints. Press Ctrl+C in the terminal to stop it. The lab runs without Electron, raid data,
 game input helpers, or a party connection. It keeps calibration changes in memory.
 
-1. Start with **Blocked sprint**. The teal player stops at the wall while the amber
-   tracker keeps moving. Scrub past 4.30 s to see the fix captured at 4.00 s take effect.
-   Set **Fix period ms** to 0 to see how far the estimate drifts without another fix.
+1. Start with **Blocked sprint**. The teal player and the amber tracker stop at the wall.
+   The grey baseline keeps moving. Switch between **Collision-aware** and **Baseline**
+   to inspect each prediction. Scrub past 4.30 s to see the delayed fix take effect.
+   Set **Tracker wall offset Z** to 0.5 to test an inaccurate map. Set **Fix period ms**
+   to 0 to run without another fix.
 2. Select **Turn comparison** and press **Play**. At the defaults, 900 mouse counts turn
    the player 90° standing, 90° walking, and 45° at sprint pace. Change **World °/count**
    to 0.11 and leave **Tracker °/count** at 0.10. The first turn now misses by 9°.
@@ -48,7 +50,7 @@ game input helpers, or a party connection. It keeps calibration changes in memor
    Use **Open run** or `npm run simulate -- path/to/manual.json` to repeat the test
    after a code change. Restart the lab to pick up changes to the tracker.
 
-`npm run simulate` reports peak errors and final position drift for all five scenarios.
+`npm run simulate` reports baseline → collision-aware errors for all five scenarios.
 Use one of `wall`, `turns`, `flick`, `friend`, or `throw` after `--` to run a single case.
 For a frame-by-frame comparison, use `npm run --silent simulate -- wall --json`.
 Add scripted inputs in [simulate.js](scripts/lab/simulate.js) as a sequence of
@@ -58,15 +60,60 @@ The [synthetic world](scripts/lab/world.js) moves independently. Each tracker ge
 initial position, then key changes, mouse counts, and delayed fixes through the same
 functions used in a raid. World settings change the simulation. **Tracker °/count** sets
 the tracker's initial calibration. The world applies the sprint cap every 50 ms, while
-the tracker allows a short burst for batched mouse reports. A wall cancels simulated
-sprint until Shift is released. The tracker cannot see the wall.
+the tracker allows a short burst for batched mouse reports. Both trackers receive the
+same inputs and fixes. Only the collision-aware tracker receives the obstacle bounds.
+Neither receives the world's collision decisions.
 
 **Friend signal gap** drops two seconds of updates. A second tracker sends its estimate
 and velocity every 500 ms through a simulated delay to the minimap's marker smoothing
-code. **Throw range** uses the same illustrative throw curve from both positions. Impact
-error measures how position and heading drift affect first contact with a wall or the
-ground. The skill scale, trajectory, and test obstacles are synthetic. Throws have no
+code. **Throw range** uses the same illustrative curve and world obstacles for both throws,
+even with a wall offset. Impact error isolates the effect of position and heading drift
+on first contact. The skill scale, trajectory, and test obstacles are synthetic. Throws have no
 bounce. Use recordings to check game accuracy before changing live tracking defaults.
+
+### Use known walls in a raid or replay
+
+The app ships without verified collision maps. It keeps the original movement estimate
+when no walls match. Map artwork includes walkable floors and doorways, so the tracker
+uses only explicit obstacles in `collisions.json` next to `settings.json`. Restart the app
+after editing the file. A missing or invalid file leaves live collision tracking off.
+
+This example uses a **fictional** map and session. Replace them with the detected map
+key, verified obstacle bounds and recording folder names.
+
+```json
+{
+  "maps": {
+    "test-yard": [
+      { "x1": -3, "x2": 2.5, "z1": 6, "z2": 7, "y1": 0, "y2": 3 }
+    ]
+  },
+  "sessions": { "test-run": "test-yard" }
+}
+```
+
+Use game coordinates in metres. Each rectangle covers a solid section of wall. Leave
+gaps for openings. The last screenshot or log position selects walls with `y1 ≤ y < y2`.
+Between fixes, the tracker allows 0.30 m clearance, stops motion into a surface and
+preserves motion along it. Contact ends sprint until the next tap or release of Shift.
+Blocked intervals do not train walking or sprint speed. A wrong map can increase error.
+Stairs, doors that change state and vaulting still need fresh fixes.
+
+`sessions` is optional for live use. For replay, map each `recordings/<session>/trace.log`
+folder to its map key. Each trace should cover one map. Run the following in the source
+checkout with the data folder described below.
+
+```sh
+npm run replay -- "C:\path\to\Tarkov Minimap" --compare
+```
+
+The comparison uses identical controls, initial calibration and screenshot timing.
+It scores paired position estimates immediately before each fix, including stationary
+pairs. **Mapped** counts pairs starting on a covered floor. **Contacts** counts pairs
+where the tracker predicted contact. Positive mean metres saved indicate less error.
+Improved and worse counts ignore changes of 1 cm or less. The command reports skipped
+sessions and fails if no mapped pairs are available. Keep wall measurements independent
+of the recordings used for evaluation.
 
 ### Measuring changes offline
 
@@ -348,7 +395,7 @@ Quests > All quests.
   0.5, field of view 75, a sight that does not magnify); half while sprinting, with a limit of
   roughly 420 degrees per second. Lying down has a limit as well, but none that was tried fitted, so
   turning fast while prone is overestimated. Magnifying scopes were not measured.
-- A bush, a wall or running out of breath ends a sprint without any key being pressed. The minimap
+- A bush, an unmapped wall or running out of breath ends a sprint without any key being pressed. The minimap
   then still counts you as sprinting (turning you half as far as you really turn) until you let go
   of forward, tap sprint again or the next picture comes. Mounted guns turn differently too, and
   climbing over things probably does.
@@ -357,7 +404,7 @@ Quests > All quests.
   the middle mouse button is held (free look). `bin\mousewatch.exe --probe=10` prints what the
   helper sees for ten seconds.
 - The position between screenshots is an estimate. The keys do not show stamina running out,
-  carried weight, a stance set with the mouse wheel, slopes, or a wall in the way; the speeds for
+  carried weight, a stance set with the mouse wheel, slopes, or an unmapped wall in the way; the speeds for
   crouching, slow walk and aiming come from one measured line each, the one for prone is a guess.
   In the two raids recorded so far (Ground Zero and Woods, a screenshot every 11 s, 76 checks)
   the estimate was typically 6 m off when the next screenshot came (30 to 50 m further on) and 12 m

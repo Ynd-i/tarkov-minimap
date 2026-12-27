@@ -2,11 +2,13 @@
 
 const $ = id => document.getElementById(id);
 const scenario = $('scenario'), fields = $('fields'), time = $('time'), map = $('map');
+const model = $('model');
+const selected = frame => model.value === 'baseline' ? { ...frame, ...frame.baseline } : frame;
 const colors = getComputedStyle(document.documentElement);
 const color = name => colors.getPropertyValue('--' + name).trim();
 const meters = distance => distance == null ? '—' : distance.toFixed(2) + ' m';
 const seconds = frame => (frame.t / 1000).toFixed(2);
-let frames = [], walls = [], tape = [];
+let frames = [], walls = [], knownWalls = [], tape = [];
 let timer, recording = false, pending = false, queued;
 let stepMs, scenarios;
 const bits = {};
@@ -22,8 +24,9 @@ function drawMap(f) {
   c.scale(scale, scale);
 
   // Fit the whole take so the same grid stays in place during replay.
-  const points = frames.flatMap(f => [f.actual, f.estimate, f.friend, f.marker, f.landing, f.prediction]).filter(Boolean);
-  for (const wall of walls) points.push({ x: wall.x1, z: wall.z1 }, { x: wall.x2, z: wall.z2 });
+  const points = frames.flatMap(f => [f.actual, f.estimate, f.friend, f.marker, f.landing, f.prediction,
+    f.baseline.estimate, f.baseline.marker, f.baseline.prediction]).filter(Boolean);
+  for (const wall of [...walls, ...knownWalls]) points.push({ x: wall.x1, z: wall.z1 }, { x: wall.x2, z: wall.z2 });
   const xs = points.map(p => p.x), zs = points.map(p => p.z);
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.max(...zs), bottom = Math.min(...zs);
   const m = Math.min((w - 84) / Math.max(12, right - left), (h - 104) / Math.max(12, top - bottom));
@@ -52,6 +55,12 @@ function drawMap(f) {
     c.strokeStyle = '#778c8e';
     c.fillRect(...rect);
     c.strokeRect(...rect);
+  }
+  if (model.value === 'mapped' && fields.elements.wallOffset.valueAsNumber) {
+    c.strokeStyle = color('estimate');
+    c.setLineDash([5, 3]);
+    for (const wall of knownWalls) c.strokeRect(X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m);
+    c.setLineDash([]);
   }
 
   function line(points, tint, width, dash = []) {
@@ -89,8 +98,20 @@ function drawMap(f) {
     c.restore();
   }
 
-  const past = frames.slice(0, time.valueAsNumber + 1);
+  const past = frames.slice(0, time.valueAsNumber + 1).map(selected);
   const actual = color('actual'), estimate = color('estimate');
+  if (model.value === 'mapped') {
+    const old = f.baseline.estimate;
+    if (Math.hypot(old.x - f.estimate.x, old.z - f.estimate.z) * m > 32) {
+      const tint = '#b7c8ce';
+      line(past.map(p => p.baseline.estimate), tint, 1.5, [3, 5]);
+      arrow(old, 12, tint);
+      c.fillStyle = tint;
+      const right = X(old.x) < w - 136;
+      c.textAlign = right ? 'left' : 'right';
+      c.fillText('Baseline ' + meters(f.baseline.error), X(old.x) + (right ? 18 : -18), Y(old.z) + 4);
+    }
+  }
   line(past.map(p => p.friend), color('peer') + '80', 2);
   line(past.map(p => p.marker), color('glide'), 1, [4, 5]);
   line(past.map(p => p.actual), actual, 4);
@@ -108,7 +129,14 @@ function drawMap(f) {
 
 function show(index) {
   time.value = index;
-  const f = frames[index];
+  const frame = frames[index], f = selected(frame);
+  const baseline = model.value === 'baseline';
+  const other = baseline ? frame : frame.baseline;
+  const label = baseline ? 'With walls ' : 'Baseline ';
+  $('otherError').textContent = label + meters(other.error);
+  $('otherYaw').textContent = label + other.yawError.toFixed(2) + '°';
+  $('otherFriend').textContent = label + meters(other.friendError);
+  $('otherImpact').textContent = label + meters(other.throwError);
   $('clock').textContent = seconds(f) + ' / ' + seconds(frames.at(-1)) + ' s';
   $('errorM').textContent = meters(f.error);
   $('radius').textContent = 'Ring ' + meters(f.estimate.r);
@@ -123,7 +151,8 @@ function show(index) {
   $('landing').textContent = '● ' + meters(landing.distance) + ' ' + landing.hit;
   $('prediction').textContent = '○ ' + meters(prediction.distance) + ' ' + prediction.hit;
   $('input').textContent = (f.keys || 'Idle') + ' · ' + f.counts + ' counts';
-  $('state').textContent = (f.actual.blocked ? 'Blocked' : f.actual.sprinting ? 'Sprinting' : 'On foot') + (f.fix ? ' · Fix' : '');
+  $('state').textContent = (f.actual.blocked ? 'Blocked' : f.actual.sprinting ? 'Sprinting' : 'On foot')
+    + (f.estimate.blocked ? ' · Tracker contact' : '') + (f.fix ? ' · Fix' : '');
   $('state').classList.toggle('blocked', f.actual.blocked);
   drawMap(f);
 }
@@ -197,7 +226,7 @@ async function update(seek, file) {
       if (manual()) tape = run.inputs;
       describeScenario();
     }
-    ({ frames, walls } = data);
+    ({ frames, walls, knownWalls } = data);
     time.max = frames.length - 1;
     drawEvents();
     show(Math.min(seek, frames.length - 1));
@@ -218,6 +247,7 @@ async function update(seek, file) {
 }
 
 time.oninput = () => { stop(); show(time.valueAsNumber); };
+model.onchange = () => { if (frames.length) show(time.valueAsNumber); };
 $('reset').onclick = () => { stop(); if (frames.length) show(0); };
 $('play').onclick = () => {
   if (timer) return stop();
@@ -310,7 +340,7 @@ async function init() {
   scenario.value = 'wall';
   scenario.onchange();
   new ResizeObserver(() => {
-    if (frames.length) { drawEvents(); drawMap(frames[time.valueAsNumber]); }
+    if (frames.length) { drawEvents(); drawMap(selected(frames[time.valueAsNumber])); }
   }).observe(map);
 }
 

@@ -17,16 +17,20 @@
     </svg>
     <h1>Tracking lab</h1>
     <select id="scenario" aria-label="Scenario"></select>
+    <select id="model" aria-label="Tracker shown on map">
+      <option value="mapped">Collision-aware</option>
+      <option value="baseline">Baseline</option>
+    </select>
     <p id="description"></p>
   </header>
   <p id="error" role="alert" hidden></p>
   <main>
     <section>
       <dl>
-        <div><dt>Position drift</dt><dd id="errorM"></dd><dd id="radius"></dd></div>
-        <div><dt>Heading error</dt><dd id="yaw"></dd><dd><span class="actual" id="heading"></span> · <span class="estimate" id="bearing"></span></dd></div>
-        <div><dt>Friend drift</dt><dd id="friend"></dd><dd id="age"></dd></div>
-        <div><dt>Impact error</dt><dd id="impact"></dd><dd id="throwSettings"></dd></div>
+        <div><dt>Position drift</dt><dd id="errorM"></dd><dd id="otherError"></dd><dd id="radius"></dd></div>
+        <div><dt>Heading error</dt><dd id="yaw"></dd><dd id="otherYaw"></dd><dd><span class="actual" id="heading"></span> · <span class="estimate" id="bearing"></span></dd></div>
+        <div><dt>Friend drift</dt><dd id="friend"></dd><dd id="otherFriend"></dd><dd id="age"></dd></div>
+        <div><dt>Impact error</dt><dd id="impact"></dd><dd id="otherImpact"></dd><dd id="throwSettings"></dd></div>
       </dl>
       <div id="range">
         <canvas id="map" aria-label="Top-down view of player and friend paths, obstacles and first impacts"></canvas>
@@ -58,8 +62,9 @@
     <aside>
       <div class="row"><h2>Parameters</h2><button id="defaults">Restore defaults</button></div>
       <form id="fields"></form>
+      <p>Wall offset shifts the tracker's map along Z. Dashed amber shows the shifted walls.</p>
       <p>Red bars mark blocked movement. Teal ticks mark fixes. Set the fix period to 0 to disable updates.</p>
-      <p>Throws use a synthetic curve. Markers show first contact from each position.</p>
+      <p>Both throws use the same synthetic obstacles to isolate position and heading error.</p>
     </aside>
   </main>
 </body>
