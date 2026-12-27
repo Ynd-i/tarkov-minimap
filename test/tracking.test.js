@@ -1,0 +1,262 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { createTracker, turnView, correctPose } = require('../src/tracking');
+const { FacingModel, quatOfYaw, MouseWatch } = require('../src/facing');
+const { MotionModel, KEY, SPRINT_SIDE } = require('../src/motion');
+const { velocityOf } = require('../src/velocity');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const geo = require('../renderer/geo');
+const window = { MMGeo: geo };
+vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/mapview'), 'utf8'), { window });
+
+function near(a, b) { assert.ok(Math.abs(a - b) < 1e-7, a + ' expected ' + b); }
+function setup(k = 0.1, toggle = false) {
+  const { motion: m, facing: f } = createTracker({ facing: { k }, motion: { walk: 3, sprint: 6 } }, toggle);
+  const shot = (at, yaw, x = 0, z = 0, lag = 0) =>
+    correctPose(f, m, { x, z, t: at + lag, q: quatOfYaw(yaw) }, lag);
+  shot(0, 0);
+  return { m, f, shot };
+}
+
+test('split a partial step and rotate only the movement after capture', () => {
+  const { m, shot } = setup();
+  m.setKeys(KEY.forward, 0);
+  m.advance(800);
+  const { moved } = shot(250, 90, 0, 0.75, 550);
+  near(moved.err, 0);
+  near(moved.moved, 0.75);
+  near(moved.parts.speed, 0.75 * 0.07);
+  near(m.pos.x, 1.65);
+  near(m.pos.z, 0.75);
+  near(m.run.walk.t, 0.55);
+  const next = shot(500, 90, 0.75, 0.75, 400);
+  near(next.moved.err, 0);
+  near(m.pos.x, 1.65);
+});
+
+test('a late shot preserves turns after capture and their timing', () => {
+  const { m, f, shot } = setup();
+  m.setKeys(KEY.forward, 0);
+  turnView(f, m, 900, 600);
+  m.advance(900);
+  const { moved, turn } = shot(300, 90, 0, 0.9, 600);
+  near(turn.off, 90);
+  near(f.lastError, 90);
+  near(moved.err, 0);
+  near(m.pos.x, 0.9);
+  near(m.pos.z, 0);
+  near(f.yaw(), -180);
+});
+
+test('first fix recovers blind steps and a later unknown turn raises doubt', () => {
+  const { motion: m, facing: f } = createTracker({});
+  m.setKeys(KEY.forward, 0);
+  m.advance(500);
+  correctPose(f, m, { x: 1, z: 2, t: 500, q: quatOfYaw(90) }, 300);
+  near(m.pos.x, 1.9);
+  near(m.run.blind, 0);
+  turnView(f, m, 500, 600);
+  assert.equal(f.heading(), null);
+  assert.equal(f.doubt(), 180);
+});
+
+test('log pace corrections preserve the pre-fix speed and error', () => {
+  const { m } = setup(0.1, true);
+  m.setKeys(KEY.forward, 0);
+  m.advance(1000);
+  m.sync('Sprint', 7, 400);
+  const check = m.fix(0, 1.2, 400, false);
+  near(check.err, 0);
+  near(m.pos.z, 1.2 + 0.6 * 6);
+});
+
+test('a consistent series of full rotations refines a settled calibration', () => {
+  const f = new FacingModel(0.101);
+  f.shot(10, 0, 0);
+  for (let i = 1; i <= 3; i++) {
+    f.move(i % 2 ? 3600 : -3600, i * 1000 - 500);
+    f.shot(10, i * 1000, 0);
+    if (i < 3) near(f.k, 0.101);
+  }
+  near(f.k, 0.1);
+  f.move(3600, 3500);
+  near(f.shot(10, 4000, 0).off, 0);
+  f.clearCalibration();
+  assert.equal(f.pairs.length, 0);
+  assert.equal(f.fine.length, 0);
+  assert.equal(f.lastError, null);
+});
+
+test('mixed aim and sprint turns cannot fine tune normal yaw', () => {
+  const f = new FacingModel(0.101);
+  f.shot(0, 0, 0);
+  for (let i = 1; i <= 3; i++) {
+    f.move(3600, i * 1000 - 600);
+    f.move(30, i * 1000 - 400, 0.5, { aimed: true });
+    f.move(-30, i * 1000 - 300, 0.5);
+    f.shot(0, i * 1000, 0);
+  }
+  near(f.k, 0.101);
+  assert.equal(f.fine.length, 0);
+});
+
+test('changing sensitivity preserves the current view', () => {
+  const { f } = setup();
+  f.move(600, 500);
+  f.rescale(0.5);
+  near(f.yaw(), 60);
+  f.move(600, 600);
+  near(f.yaw(), 90);
+  f.shot(90, 1000, 0);
+  assert.equal(f.pairs.length, 0);
+});
+
+test('sprint diagonals agree with party velocity and preserve total speed', () => {
+  for (const key of [KEY.left, KEY.right]) {
+    const { m } = setup();
+    m.setKeys(KEY.forward | KEY.sprint | key, 0);
+    const initial = velocityOf(m, 0);
+    near(Math.hypot(...initial), 3);
+    m.advance(150);
+    const [x, z] = velocityOf(m, 0);
+    near(Math.hypot(x, z), 6);
+    near(x / z, key === KEY.right ? SPRINT_SIDE : -SPRINT_SIDE);
+    m.advance(1150);
+    near(m.pos.x, x + initial[0] * 0.15);
+    near(m.pos.z, z + initial[1] * 0.15);
+  }
+});
+
+test('a fast turn at sprint onset, steady sprint and release have different rates', () => {
+  for (const toggle of [true, false]) {
+    const { m, f } = setup(0.1, toggle);
+    m.setKeys(KEY.forward | KEY.sprint, 1000);
+    turnView(f, m, 500, 1100);
+    near(f.yaw(), 50);
+    m.setKeys(KEY.forward | KEY.sprint | KEY.left, 1200);
+    turnView(f, m, 500, 1220);
+    near(f.yaw(), 75);
+    turnView(f, m, 1500, 1500);
+    near(f.yaw(), 117); // capped to 42 degrees in this batch
+    m.setKeys(0, 1510);
+    turnView(f, m, -500, 1520);
+    near(f.yaw(), 67);
+  }
+});
+
+test('clear a stuck sprint only for a consistent toggle and walk-like distance', () => {
+  for (const [toggle, distance, expected] of [[true, 15, false], [false, 15, true], [true, 27, true], [true, 1, true]]) {
+    const { m, f, shot } = setup(0.1, toggle);
+    m.setKeys(KEY.forward | KEY.sprint, 0);
+    if (toggle) m.setKeys(KEY.forward, 100);
+    for (let t = 500; t <= 5500; t += 500) m.advance(t);
+    const { moved } = shot(5000, 0, 0, distance, 500);
+    assert.equal(m.sprinting(), expected);
+    near(moved.said, 0.15 * 3 + 4.85 * 6);
+    // The 27 m run also teaches a new sprint speed before replay.
+    near(m.pos.z, distance + 0.5 * (expected ? m.speed.sprint : m.speed.walk));
+    turnView(f, m, 100, 5500);
+    near(f.yaw(), expected ? 5 : 10);
+  }
+});
+
+test('a late sprint correction also replays a fast flick after the screenshot', () => {
+  const { m, f, shot } = setup(0.1, true);
+  m.setKeys(KEY.forward | KEY.sprint, 0);
+  for (let t = 500; t <= 5000; t += 500) m.advance(t);
+  turnView(f, m, 900, 5200);
+  near(f.yaw(), 42);
+  m.advance(5500);
+  const { moved } = shot(5000, 0, 0, 15, 500);
+  assert.equal(moved.sprintEnded, true);
+  near(m.pos.z, 15.6);
+  near(m.pos.x, 0.9);
+  near(f.yaw(), 90);
+  near(shot(6000, 90, 2.4, 15.6).turn.off, 0);
+});
+
+test('crouch-like upright speeds need confirmation', () => {
+  const m = new MotionModel({ walk: 1.5 }, () => 0);
+  near(m.speed.walk, 3);
+  m.fix(0, 0, 0);
+  m.setKeys(KEY.forward, 0);
+  for (let i = 1; i <= 16; i++) {
+    m.advance(1000 * i);
+    if (i === 8 || i === 16) m.fix(0, 1.5 * i, 1000 * i);
+    near(m.speed.walk, i === 16 ? 1.5 : 3);
+  }
+  near(new MotionModel({ walk: 1.5, walkConfirmed: true }).speed.walk, 1.5);
+});
+
+test('batched helper messages retain sample time and older helpers still work', () => {
+  const w = new MouseWatch(null);
+  const events = [];
+  for (const name of ['turning', 'move', 'keys']) w.on(name, (v, t) => events.push([name, v, t]));
+  for (const line of ['s 1 101', 'd -31 132', 'k 17 158', 'd 12']) w.report(line);
+  assert.deepEqual(events.slice(0, 3), [['turning', true, 101], ['move', -31, 132], ['keys', 17, 158]]);
+  assert.equal(events[3][1], 12);
+  assert.ok(events[3][2] > 158);
+});
+
+test('main coalesces turns and the arrow follows projected movement on every bundled map', () => {
+  const source = fs.readFileSync(require.resolve('../main'), 'utf8');
+  const queue = [], messages = [];
+  const ctx = { state: { player: {} }, quatOfYaw, setImmediate: f => queue.push(f), send: (type, msg) => messages.push(msg) };
+  vm.runInNewContext(source.slice(source.indexOf('let yawTimer'), source.indexOf('let moveTimer')), ctx);
+  const { m: motion, f: facing } = setup();
+  facing.on('yaw', ctx.pushYaw);
+  const view = Object.create(window.MMMapView.prototype);
+  Object.assign(view, { player: { x: 2, z: 3 }, playerEl: { style: {}, classList: { remove() {} } },
+    opts: { rotate: true }, liveFrame: 1 });
+  let t = 0;
+  for (const map of require('../data/maps.fallback.json').flatMap(group => group.maps)) {
+    view.proj = geo.createProjection(map);
+    for (const delta of [900, 899, 2, 899, 900]) {
+      turnView(facing, motion, delta - 1, t += 10);
+      turnView(facing, motion, 1, t += 10);
+      assert.equal(queue.length, 1);
+      queue.shift()();
+      view.setLiveFacing(messages.pop().q);
+      const yaw = facing.yaw() * Math.PI / 180;
+      const [x, y] = view.proj.project(2, 3);
+      const [u, v] = view.proj.project(2 + Math.sin(yaw), 3 + Math.cos(yaw));
+      const direction = Math.atan2(v - y, u - x);
+      near(Math.cos(view.heading - direction), 1);
+      near(view.theta + view.heading, -Math.PI / 2);
+    }
+    view.player.q = null;
+    view.applyFollow(false);
+    assert.equal(view.heading, null);
+  }
+});
+
+test('a live trail projects each saved point once and resets on the next fix', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const list = [];
+  let calls = 0;
+  Object.assign(view, {
+    vec: { createSVGPoint: () => ({}) },
+    estLine: { points: {
+      get numberOfItems() { return list.length; },
+      getItem: i => list[i], appendItem: p => list.push(p),
+      clear: () => { list.length = 0; }, removeItem: i => list.splice(i, 1),
+    } },
+    proj: { project(x, z) { calls++; return [2 * x, -z]; } },
+    live: [],
+  });
+  for (let i = 1; i <= 500; i++) {
+    view.live.push([i, i]);
+    view.updateLiveLine([0, 0], [2 * i, -i]);
+  }
+  view.updateLiveLine([0, 0], [1001, -501]);
+  assert.equal(calls, 501);
+  assert.equal(list.length, 502);
+  assert.deepEqual(list.at(-1), { x: 1001, y: -501 });
+  view.live = [];
+  view.liveCount = null;
+  view.updateLiveLine([100, 0], [201, -2]);
+  assert.deepEqual(list, [{ x: 200, y: -0 }, { x: 201, y: -2 }]);
+});

@@ -15,8 +15,9 @@ const { QuestTracker } = require('./src/quests.js');
 const { ScreenshotWatcher } = require('./src/screens.js');
 const { planRoute, bringList, setExit } = require('./src/route.js');
 const { ExitRules, spawnGuess, spawnPlaces, sidesWithout, exitNeeds, exitUsable, exitChance, isScavProfile, insideOutline } = require('./src/exits.js');
-const { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, SPRINT_TURN, SPRINT_MAX, BIG } = require('./src/facing.js');
-const { MotionModel, moveKeys, aimKeysOf, controlsOf, packKeyOf, exitsKeyOf, KEY } = require('./src/motion.js');
+const { MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, BIG } = require('./src/facing.js');
+const { moveKeys, aimKeysOf, controlsOf, packKeyOf, exitsKeyOf, KEY } = require('./src/motion.js');
+const { createTracker, turnView, correctPose } = require('./src/tracking.js');
 let exitPanel = null;              // src/exitpanel.js: reads the game's exit list from a screenshot file
 try { exitPanel = require('./src/exitpanel.js'); } catch (e) { /* not there: the list is typed in instead */ }
 const { Track, DoubleTap, legAt, thin } = require('./src/track.js');
@@ -141,7 +142,7 @@ function statusInfo() {
     data: { fetchedAt: data ? data.meta.fetchedAt : 0, loading: state.dataStatus.loading, error: state.dataStatus.error, has: data ? data.hasData() : false },
     hotkeys: state.hotkeys,
     ready: state.ready,
-    facing: { on: !!store.data.liveFacing, helper: state.mouseState, calibrated: !!(facing && facing.k), turning: state.turning },
+    facing: { on: !!store.data.liveFacing, helper: state.mouseState, calibrated: !!(facing && facing.k), turning: state.turning, lastError: facing?.lastError },
     pack: { on: store.data.packMark !== false, key: state.packKey || null, double: !packTap.single },
     exitRead: { on: store.data.exitRead !== false && !!exitPanel, key: state.exitsKey || null, double: !exitsTap.single, shots: !!store.data.autoShot, last: panel.info || null },
     party: state.party ? { on: !!state.party.on, code: state.party.code, name: state.party.name, open: state.party.open, relays: (state.party.relays || []).length, clock: !!state.party.clock, delay: party ? party.delay() : null }
@@ -1080,16 +1081,22 @@ function startScreens() {
       // a fresh screenshot: the true heading and position, from a moment before the file appeared
       lag = shotLag(pos.t);
       const before = facing ? facing.base : null;
-      const turn = facing ? facing.shot(yawOf(pos.q), pos.t, lag.ms) : null;
-      moved = motion ? motion.fix(pos.x, pos.z, pos.t - lag.ms, true) : null;
+      const { turn, moved: check } = correctPose(facing, motion, pos, lag.ms);
+      moved = check;
+      const liveYaw = facing?.yaw();
+      if (liveYaw != null) state.player.q = quatOfYaw(liveYaw);
       recordCheck(lag.own ? 'own screenshot' : 'screenshot', moved, turn);
       truePosition(pos.x, pos.y, pos.z, pos.t - lag.ms, turn && before ? { off: turn.off, a0: before.A, a1: facing.base.A } : null);
     } else extendTrail([pos]);
+    if (moved && keysWatched()) {
+      const est = motion.estimate();
+      Object.assign(state.player, { x: est.x, z: est.z, r: est.r });
+      track.add(est.x, est.z, Date.now(), facing?.A);
+    }
     send('player', { player: state.player, trail: state.trail });
     const began = noteStart(pos);
     if (settleSpawnSide(pos) || began) send('raid', { raid: raidInfo() });
     if (fresh) {
-      if (moved && keysWatched()) pushPosition();
       const file = path.join(dir, pos.file);
       const reading = wantsExitRead(pos.t, lag.own) ? readExitList(file) : null; // the game's exit list may be in this picture
       const bin = () => { if (!TEST && (store.data.trashScreenshots || (lag.own && store.data.autoShotTrash !== false))) trashLater(file, 4, true); };
@@ -1407,16 +1414,18 @@ async function refreshData() {
 // ---- live facing ---------------------------------------------------------------------------------
 
 let offlineJob = null;
-let yawTimer = null, yawPending = null;
-function pushYaw(deg) {
-  yawPending = deg;
+let yawTimer = null;
+function pushYaw(deg, fromShot) {
+  if (!state.player || fromShot) return;
+  state.player.q = quatOfYaw(deg);
   if (yawTimer) return;
-  yawTimer = setTimeout(() => {
+  // The helper already batches input. Coalesce queued messages without adding
+  // a fixed 33 ms to every turn. A new player event carries its own heading.
+  const player = state.player;
+  yawTimer = setImmediate(() => {
     yawTimer = null;
-    if (!state.player || yawPending == null) return;
-    state.player.q = quatOfYaw(yawPending);
-    send('yaw', { q: state.player.q });
-  }, 33);
+    if (player === state.player) send('yaw', { q: player.q });
+  });
 }
 
 // ---- position between screenshots ---------------------------------------------------------------
@@ -1428,7 +1437,7 @@ function pushPosition() {
   state.player.x = est.x; state.player.z = est.z; state.player.r = est.r;
   const now = Date.now();
   track.add(est.x, est.z, now, facing ? facing.A : null);
-  if (now - posSentAt < 60) return;
+  if (now - posSentAt < 40) return;
   posSentAt = now;
   send('pos', { x: est.x, z: est.z, r: est.r });
 }
@@ -1436,8 +1445,9 @@ function onMoveKeys(mask, t, quiet) {
   motion.setKeys(mask, t, quiet);
   if (motion.moving() && !moveTimer) {
     moveTimer = setInterval(() => {
-      if (motion.advance(Date.now())) pushPosition();
-      if (!motion.moving()) { clearInterval(moveTimer); moveTimer = null; posSentAt = 0; pushPosition(); }
+      motion.advance(Date.now());
+      if (!motion.moving()) { clearInterval(moveTimer); moveTimer = null; posSentAt = 0; }
+      pushPosition();
     }, 50);
   }
 }
@@ -1598,10 +1608,9 @@ async function startAutoShot() {
 }
 
 function setupFacing() {
-  const saved = store.data.facing || {};
-  motion = new MotionModel(store.data.motion, { yaw: () => facing.heading(), doubt: () => facing.doubt() });
+  ({ facing, motion } = createTracker(store.data));
   motion.on('measured', (speeds) => {
-    store.data.motion = Object.assign({}, speeds, { ring: motion.ratios.slice() });
+    store.data.motion = Object.assign({}, speeds, { walkConfirmed: !!speeds.walk, ring: motion.ratios.slice() });
     store.save();
     send('status', { status: statusInfo() });
   });
@@ -1610,7 +1619,6 @@ function setupFacing() {
     store.save();
   });
   motion.on('unsure', (why, t) => unsure(t));
-  facing = new FacingModel(saved.k);
   const ctl = gameControls();
   if (ctl && ctl.MouseSensitivity > 0) facing.setAim(ctl.MouseAimingSensitivity / ctl.MouseSensitivity);
   facing.on('yaw', pushYaw);
@@ -1637,9 +1645,7 @@ async function startFacing() {
   mouse = new MouseWatch(exe, (fake ? [fake] : []).concat(keys ? [keys] : []));
   mouse.on('move', (n, t) => {
     if (!store.data.liveFacing) return;
-    if (store.data.liveMove && motion.sprinting()) facing.move(n, t, SPRINT_TURN, { max: SPRINT_MAX });
-    else if (store.data.liveMove && facing.aim && motion.aiming()) facing.move(n, t, facing.aim, { aimed: true });
-    else facing.move(n, t);
+    turnView(facing, store.data.liveMove ? motion : null, n, t);
   });
   // keys that come and go with the game window or its pointer (inventory, menus) were not pressed
   let gateAt = 0;
@@ -1648,7 +1654,7 @@ async function startFacing() {
     onExitsKey(!!(mask & EXITS_BIT), t);
     if (store.data.liveMove) onMoveKeys(mask & (PACK_BIT - 1 | KEY.aim), t, t - gateAt < 80);
   });
-  mouse.on('turning', (on) => { state.turning = on; gateAt = Date.now(); if (!on) motion.lower(gateAt); send('look', { on: !!on }); });
+  mouse.on('turning', (on, t) => { state.turning = on; gateAt = t; if (!on) motion.lower(t); send('look', { on: !!on }); });
   mouse.on('state', (s) => { state.mouseState = s; send('status', { status: statusInfo() }); });
   mouse.start();
 }
@@ -1803,7 +1809,7 @@ function registerIpc() {
   ipcMain.handle('mm:facing-reset', () => {
     store.data.facing = { k: null, sens: null };
     store.save();
-    if (facing) { facing.k = null; facing.obs = []; }
+    if (facing) facing.clearCalibration();
     send('status', { status: statusInfo() });
   });
 

@@ -5,6 +5,50 @@ which exits you can use this raid, where your active quests want you to go, wher
 PMCs can spawn, where you dropped your backpack, and (if you share an invitation code) where your
 friends are.
 
+## Tracking and calibration
+
+For a quick check, stand still, take a screenshot, turn about 90 degrees without aiming,
+pause briefly and take another. Settings shows the heading error at the last screenshot.
+Three closely matching ordinary turns can refine a saved calibration. Use **Measure again**
+after a large sensitivity change. Sprinting and aiming need movement tracking enabled.
+
+The tracker uses dead reckoning between fixes. It timestamps input in the helper, closes
+each movement interval before a turn, and applies the screenshot at capture time. It then
+replays the remaining movement with the corrected heading. A sprint has a 150 ms start
+transition. Sprint diagonals use 40% sideways input before normalization (about 22 degrees).
+Those values are estimates from recordings. A straight run that clearly fits walking speed
+can also clear a stuck sprint toggle. Holding sprint in game gives a less ambiguous signal.
+
+For closer tracking, aim for a fix about every 10 seconds during movement, especially after
+fast turns. A manual screenshot works at any time. Automatic capture stays optional and
+respects the selected minimum interval. See the warning under Automatic screenshots.
+
+### Measuring changes offline
+
+Run `npm run replay` from the source folder to compare predictions immediately before each
+recorded screenshot with its filename. To test longer gaps, use
+`npm run replay -- "C:\path\to\Tarkov Minimap" 60`. The folder must contain `settings.json`
+and `recordings/<session>/trace.log`. Recorded lags from `accuracy.jsonl` are used when
+available. The fallback is 300 ms. The replay simulates the original toggle controls,
+0.7/0.5 sensitivities and a 50 ms movement timer. It skips log corrections, and one older
+recording lacks the aim button. The script reads local data only and sends no input.
+
+On four local recordings with usable screenshots, using the same starting settings for each
+version and all available screenshot pairs, the results were as follows.
+
+| Metric | 0.1.1 | 0.1.2 |
+|---|---:|---:|
+| Median position error, 97 pairs with at least 5 m actual displacement | 7.76 m | 2.86 m |
+| 90th percentile position error | 19.77 m | 16.13 m |
+| Position misses over 10 m | 32 | 17 |
+| Median absolute heading error, 192 pairs | 5.42° | 4.23° |
+| Heading misses over 25° | 46 | 37 |
+
+These recordings include practice turns and were also used to tune the model. New raids can
+differ. Keeping only screenshots at least 60 seconds apart left 35 heading checks and a
+median miss of 38.76°. Inputs alone cannot show exactly how a collision, stamina or a scope
+changed the view. A fresh screenshot anchors both position and heading.
+
 ## How it knows things
 
 - **Your position**: the game puts your coordinates and facing into the *file name* of every

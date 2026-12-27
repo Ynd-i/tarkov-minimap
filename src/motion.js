@@ -21,6 +21,9 @@ const ALL_KEYS = 511 | KEY.aim;
 // prone is a guess.
 const PACE = { crouch: 0.55, prone: 0.17, slow: 0.3, aim: 0.59 };
 const DEFAULTS = { walk: 3.0, sprint: 6.5 };        // metres per second until measured
+// Sprint diagonals in the recordings are much shallower than walking diagonals.
+// Scale sideways input before normalizing, keeping the total speed unchanged.
+const SPRINT_SIDE = 0.4;
 // The ring is sized by what the checks have shown: the margin worked out from the keys is scaled so
 // that the real position fell inside it in about this share of the recent checks (three in four:
 // a ring that holds nearly every miss has to be about twice as wide as the usual miss).
@@ -50,7 +53,7 @@ const median = (a) => {
 // the turning done, and not at all with long sprints or with the stance the keys suggested, so
 // those two no longer widen the ring.
 const MARGIN = { base: 2, speed: 1, turn: 0.5, breath: 0, stance: 0, blind: 1 };
-const emptyRun = () => ({ walk: { x: 0, z: 0, t: 0 }, sprint: { x: 0, z: 0, t: 0 }, len: 0, parts: { speed: 0, turn: 0, breath: 0, stance: 0, blind: 0 }, blind: 0, winded: false, odd: false });
+const emptyRun = () => ({ walk: { x: 0, z: 0, t: 0 }, sprint: { x: 0, z: 0, t: 0 }, len: 0, parts: { speed: 0, turn: 0, breath: 0, stance: 0, blind: 0 }, blind: 0, winded: 0, odd: 0 });
 const marginOf = (run) => MARGIN.base + MARGIN.speed * run.parts.speed + MARGIN.turn * run.parts.turn + MARGIN.breath * run.parts.breath + MARGIN.stance * run.parts.stance + MARGIN.blind * run.parts.blind;
 
 class MotionModel extends EventEmitter {
@@ -60,9 +63,14 @@ class MotionModel extends EventEmitter {
   // controls: how the game's keys behave, { sprintToggle, duck, prone, walk, jump, aim } with sprintToggle
   //           true for "tap to sprint" and the others 'press' | 'release' (a tap, acting on the way
   //           down or up) | 'hold' | null (not followed). A plain true/false is sprintToggle alone.
-  constructor(saved, heading, controls) {
+  constructor(saved, heading, controls, sprintDelay = 0) {
     super();
     saved = saved || {};
+    // Older fits sometimes saved a crouch-speed value for upright movement.
+    // Keep an unusually low value only when confirmed by multiple measurements.
+    if (saved.walk && saved.walk <= DEFAULTS.walk * PACE.crouch && !saved.walkConfirmed) {
+      saved = { ...saved, walk: null };
+    }
     this.speed = { walk: saved.walk > 0 ? saved.walk : DEFAULTS.walk, sprint: saved.sprint > 0 ? saved.sprint : DEFAULTS.sprint };
     this.obs = { walk: saved.walk > 0 ? [saved.walk] : [], sprint: saved.sprint > 0 ? [saved.sprint] : [] };
     this.cap = { walk: LIMITS.walk[1], sprint: LIMITS.sprint[1] };
@@ -75,6 +83,8 @@ class MotionModel extends EventEmitter {
     this.aimOn = false;       // tap-to-aim: whether a tap has raised the sight
     this.poseSetAt = 0;       // when the keys last changed stance or slow walk
     this.sprintOn = false;    // tap-to-sprint: whether a tap has switched sprinting on
+    this.sprintStartedAt = null;
+    this.sprintDelay = sprintDelay;
     this.sprintSetAt = 0;     // when the keys last changed that
     this.armedAt = null;      // tap-to-sprint: a tap while not running forward
     this.breath = 0;          // seconds of sprinting not yet rested off
@@ -103,7 +113,9 @@ class MotionModel extends EventEmitter {
   // A raid ended or a new one began: nothing is known until the next fix.
   reset() {
     this.anchor = null; this.pos = null; this.run = emptyRun(); this.steps = [];
+    this.slowSample = null;
     this.sprintOn = false; this.armedAt = null; this.breath = 0;
+    this.sprintStartedAt = null;
     this.stance = 'stand'; this.slow = false; this.aimOn = false; // a raid starts upright
   }
 
@@ -150,10 +162,17 @@ class MotionModel extends EventEmitter {
     return this.sprintToggle ? this.sprintOn : !!(k & KEY.sprint);
   }
 
+  // The key changes immediately. Movement and turn sensitivity follow
+  // after the short transition into a sprint.
+  atSprintPace(t = this.last) {
+    return this.sprinting() && (this.sprintStartedAt == null || t >= this.sprintStartedAt + this.sprintDelay);
+  }
+
   // The movement keys changed at time t (ms). quiet: the change is the game window or its pointer
   // coming or going, not a key being pressed, so nothing is tapped by it.
   setKeys(mask, t, quiet) {
     this.advance(t);
+    const wasSprinting = this.sprinting();
     const was = this.keys;
     this.keys = mask & ALL_KEYS;
     const stance = this.stance, slow = this.slow;
@@ -175,6 +194,8 @@ class MotionModel extends EventEmitter {
     if (this.ctl.duck === 'hold' && ((this.keys ^ was) & KEY.duck) && this.stance !== 'prone') this.stance = this.keys & KEY.duck ? 'crouch' : 'stand';
     if (this.ctl.walk === 'hold') this.slow = !!(this.keys & KEY.walk);
     this.sprintKeys(was, t, quiet);
+    if (!this.sprinting()) this.sprintStartedAt = null;
+    else if (!wasSprinting) this.sprintStartedAt = t;
     // A sprint starts by getting up, lowers the sight and ends the slow walk. (Without the last, one
     // tap of slow walk counted for the next five minutes of a recorded raid; with it the position was
     // typically 5.4 m off instead of 6.6 m over three recordings.)
@@ -212,30 +233,43 @@ class MotionModel extends EventEmitter {
       const stance = prone ? 'prone' : this.stance === 'prone' && kind ? 'stand' : this.stance;
       if (stance !== this.stance) {
         this.stance = stance;
-        for (const s of this.steps) if (s.t > t && s.kind === 'walk') this.repace(s, this.pace(false));
+        for (const s of this.steps) if (s.t > t && s.kind === 'walk') s.nextPace = this.pace(false);
       }
     }
     if (!this.sprintToggle || !kind || this.sprintSetAt > t) return; // the keys have had their say since
     const forward = (this.keys & KEY.forward) && !(this.keys & KEY.back);
     this.sprintOn = kind === 'sprint' && !!forward;
+    if (!this.sprintOn) this.sprintStartedAt = null;
     if (this.sprintOn) this.stance = 'stand';
-    for (const s of this.steps) if (s.t > t && s.fwd) { s.kind = kind; this.repace(s, this.pace(kind === 'sprint')); }
+    for (const s of this.steps) if (s.t > t && s.fwd) { s.nextKind = kind; s.nextPace = this.pace(kind === 'sprint'); }
   }
 
-  // Give a step already made another pace.
-  repace(s, pace) {
-    const f = pace / (s.pace || 1);
-    s.ux *= f; s.uz *= f; s.pace = pace;
+  // Keep the original controls so a delayed heading can also recover a blind step.
+  orient(step) {
+    const yaw = this.heading.yaw(step.c, step.a);
+    step.blind = yaw == null;
+    if (step.blind) return;
+    const a = yaw * Math.PI / 180, sin = Math.sin(a), cos = Math.cos(a);
+    const side = step.s * (step.kind === 'sprint' ? SPRINT_SIDE : 1);
+    const scale = step.dt * step.pace / Math.sqrt(step.f * step.f + side * side);
+    step.ux = (sin * step.f + cos * side) * scale;
+    step.uz = (cos * step.f - sin * side) * scale;
+    const doubt = Math.min(180, Math.max(0, this.heading.doubt(step.c, step.a) || 0));
+    step.turn = 2 * Math.sin(doubt * Math.PI / 360);
   }
 
   // Move the estimate forward to time t with the keys held since the last call. true if it moved.
   advance(t) {
     if (this.last == null) { this.last = t; this.histFrom = t; return false; }
+    if (this.sprintStartedAt != null && t - this.last <= MAX_STEP_S * 1000) {
+      const start = this.sprintStartedAt + this.sprintDelay;
+      if (this.last < start && start < t) this.advance(start);
+    }
     const dt = (t - this.last) / 1000;
     if (!(dt > 0)) return false;
+    const sprinting = this.atSprintPace();
     this.last = t;
     const k = this.keys;
-    const sprinting = this.sprinting(k);
     if (!sprinting) this.breath = Math.max(0, this.breath - dt); // resting, whatever the length of the gap
     if (dt > MAX_STEP_S) {
       // nobody watched this stretch: if movement keys were down, where it led is not known
@@ -250,19 +284,9 @@ class MotionModel extends EventEmitter {
     if (!f && !s) return false;
     const kind = sprinting ? 'sprint' : 'walk';
     const pace = this.pace(sprinting);
-    const step = { t, dt, kind, pace, fwd: f > 0, ux: 0, uz: 0, turn: 0, blind: false, extra: 0, winded: false };
-    const yaw = this.heading.yaw();
-    if (yaw == null) {
-      step.blind = true; // moving, but which way is not known
-    } else {
-      const a = (yaw * Math.PI) / 180;
-      const n = Math.hypot(f, s);
-      // forward is (sin, cos) of the yaw in (x, z); right is a quarter turn clockwise from it
-      step.ux = ((Math.sin(a) * f + Math.cos(a) * s) / n) * dt * pace;
-      step.uz = ((Math.cos(a) * f - Math.sin(a) * s) / n) * dt * pace;
-      const doubt = Math.min(180, Math.max(0, this.heading.doubt() || 0));
-      step.turn = 2 * Math.sin((doubt * Math.PI) / 360); // part of the distance a facing error costs
-    }
+    const step = { t, dt, kind, pace, f, s, fwd: f > 0, c: this.heading.source?.C, a: this.heading.source?.A,
+      ux: 0, uz: 0, turn: 0, blind: false, extra: 0, winded: false };
+    this.orient(step);
     if (sprinting) {
       this.breath += dt;
       // a long sprint may have ended early (out of stamina) without any key saying so
@@ -276,48 +300,52 @@ class MotionModel extends EventEmitter {
   }
 
   // Add one step to the position and to the account of the run since the last fix.
-  apply(step) {
+  apply(step, sign = 1) {
     const v = this.speed[step.kind];
-    const dist = v * step.dt * step.pace;
+    const dist = sign * v * step.dt * step.pace;
     // a stance followed from the keys may not be the real one: the margin takes the difference
-    if (step.pace < 1) { this.run.odd = true; this.run.parts.stance += v * step.dt * (1 - step.pace); }
+    if (step.pace < 1) { this.run.odd += sign * step.dt; this.run.parts.stance += sign * v * step.dt * (1 - step.pace); }
     if (step.blind) {
       this.run.blind += dist;
       this.run.parts.blind += dist;
     } else {
-      this.pos.x += step.ux * v;
-      this.pos.z += step.uz * v;
+      this.pos.x += sign * step.ux * v;
+      this.pos.z += sign * step.uz * v;
       const part = this.run[step.kind];
-      part.x += step.ux; part.z += step.uz; part.t += step.dt;
+      part.x += sign * step.ux; part.z += sign * step.uz; part.t += sign * step.dt;
       this.run.len += dist;
       this.run.parts.speed += dist * (this.obs[step.kind].length ? SHARE.measured : SHARE.guessed);
       this.run.parts.turn += dist * step.turn;
-      this.run.parts.breath += step.extra;
+      this.run.parts.breath += sign * step.extra;
     }
-    if (step.winded) this.run.winded = true;
+    if (step.winded) this.run.winded += sign * step.dt;
   }
 
   // The true position (x, z) at time t. learn=false when it should not be used for measuring.
   // Returns null when the fix is too old to be placed, otherwise how the estimate compared:
   // { moved, err, r, secs } with err null when there was no estimate to compare.
-  fix(x, z, t, learn) {
+  fix(x, z, t, learn, newHeading = false) {
     if (this.last == null || t > this.last) this.advance(t);
     if (this.histFrom != null && t < this.histFrom - 50) return null; // from before the keys were watched
     if (this.anchor && t <= this.anchor.t) return null;               // older than what is already known
     // steps made after the moment of truth stay on top of it
-    const late = this.steps.filter((s) => s.t > t);
+    let first = this.steps.length;
+    while (first && this.steps[first - 1].t > t) first--;
+    const late = this.steps.slice(first);
+    // Only the fraction AFTER the fix belongs on top of it. Keep the original
+    // direction until the pre-fix error and its uncertainty have been measured.
+    const edge = late[0];
+    if (edge && edge.t - t < edge.dt * 1000) {
+      const fraction = (edge.t - t) / (edge.dt * 1000);
+      edge.dt *= fraction; edge.ux *= fraction; edge.uz *= fraction; edge.extra *= fraction;
+    }
     let check = { moved: 0, err: null, r: 0, secs: 0 };
     if (this.anchor && this.pos) {
       // undo them to see where the estimate stood at that moment
-      const then = { x: this.pos.x, z: this.pos.z };
-      const run = JSON.parse(JSON.stringify(this.run));
-      for (const s of late) {
-        const v = this.speed[s.kind];
-        if (s.blind) { run.blind -= v * s.dt * s.pace; continue; }
-        then.x -= s.ux * v; then.z -= s.uz * v;
-        run[s.kind].x -= s.ux; run[s.kind].z -= s.uz; run[s.kind].t -= s.dt;
-        run.len -= v * s.dt * s.pace;
-      }
+      for (let i = late.length - 1; i >= 0; i--) this.apply(late[i], -1);
+      const then = this.pos, run = this.run;
+      if (run.odd < 1e-9) run.odd = 0;
+      if (run.winded < 1e-9) run.winded = 0;
       const est = this.estimate();
       // said: how far the keys had the character go; went: how far it really went; bend: the angle
       // between the two ways (degrees), when both are long enough to have one
@@ -332,7 +360,27 @@ class MotionModel extends EventEmitter {
         this.rescale();
         this.emit('ring', this.ratios.slice(), this.scale);
       }
-      if (learn !== false) {
+      // Tap-to-sprint can stay latched after a collision or exhaustion. Only
+      // release it if the same tap is still active and a straight stretch fits
+      // ordinary running far better. Never override held keys or a log sync.
+      const sprint = run.sprint;
+      const walkDistance = said - (this.speed.sprint - this.speed.walk) * Math.hypot(sprint.x, sprint.z);
+      if (newHeading && this.sprintToggle && this.sprinting() && t - this.sprintSetAt >= 4000 &&
+          check.secs <= 20 && sprint.t >= 0.7 * check.secs && run.blind < 0.5 &&
+          said >= 20 && said >= 0.85 * run.len && bend != null && Math.abs(bend) <= 15 &&
+          went < 0.65 * said && Math.abs(went - walkDistance) <= 0.3 * (said - went)) {
+        this.sprintOn = false;
+        this.sprintStartedAt = null;
+        this.sprintSetAt = t;
+        this.breath = 0;
+        this.heading.source?.endSprintAt(t, late);
+        for (const step of late) if (step.kind === 'sprint') {
+          step.nextKind = 'walk'; step.nextPace = this.pace(false);
+          step.winded = false; step.extra = 0;
+        }
+        check.sprintEnded = true;
+      }
+      if (learn !== false && !check.sprintEnded) {
         this.learn(run, x - this.anchor.x, z - this.anchor.z, t - this.anchor.t);
         this.addLeg(run, x - this.anchor.x, z - this.anchor.z, t - this.anchor.t);
       }
@@ -341,7 +389,15 @@ class MotionModel extends EventEmitter {
     this.pos = { x, z };
     this.run = emptyRun();
     this.steps = late;
-    for (const s of late) this.apply(s);
+    for (const s of late) {
+      if (newHeading || s.nextPace != null) {
+        s.kind = s.nextKind || s.kind;
+        s.pace = s.nextPace ?? s.pace;
+        s.nextPace = s.nextKind = null;
+        this.orient(s);
+      }
+      this.apply(s);
+    }
     return check;
   }
 
@@ -368,6 +424,13 @@ class MotionModel extends EventEmitter {
     if (!(seen >= LIMITS[kind][0] && seen <= this.cap[kind] * 1.02)) return false;
     // sprinting is clearly faster than running; a value that says otherwise means the pace was misread
     if (this.obs[other].length && (kind === 'sprint' ? seen < 1.2 * this.speed.walk : seen > this.speed.sprint / 1.2)) return false;
+    if (kind === 'walk' && seen <= DEFAULTS.walk * PACE.crouch) {
+      if (!this.slowSample || Math.abs(seen / this.slowSample - 1) > 0.1) {
+        this.slowSample = seen;
+        return false;
+      }
+    }
+    if (kind === 'walk') this.slowSample = null;
     this.obs[kind].push(seen);
     if (this.obs[kind].length > KEEP) this.obs[kind].shift();
     this.speed[kind] = median(this.obs[kind]);
@@ -553,4 +616,4 @@ function tapKeyOf(control, keyName) {
   return null;
 }
 
-module.exports = { MotionModel, moveKeys, aimKeysOf, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf, sprintIsToggle, vkOf, KEY, DEFAULTS, SHARE, RING, MARGIN, BREATH_S, PACE };
+module.exports = { MotionModel, moveKeys, aimKeysOf, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf, sprintIsToggle, vkOf, KEY, DEFAULTS, SHARE, RING, MARGIN, BREATH_S, PACE, SPRINT_SIDE };

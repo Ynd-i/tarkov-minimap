@@ -939,7 +939,8 @@
       const text = !f.on ? 'Off'
         : f.helper === 'failed' ? 'The mouse helper could not start'
         : f.helper !== 'listening' ? 'Starting\u2026'
-        : f.calibrated ? 'Measured: the arrow turns with your mouse' : 'Waiting for two screenshots with a turn in between';
+        : f.calibrated ? 'Measured' + (f.lastError == null ? ' · arrow follows your mouse' : ' · last heading correction ' + f.lastError.toFixed(1) + '°')
+        : 'Take two screenshots with a quarter turn between them';
       setState($('s-facing-state'), !f.on ? null : f.helper === 'failed' ? false : f.calibrated ? true : null, text);
       $('s-facing-reset').disabled = !f.on || !f.calibrated;
     }

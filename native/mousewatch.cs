@@ -9,6 +9,7 @@
 // input, and does not open the game process.
 //
 //   stdout:  "ready"            once, when listening
+//            s, d and k lines end with the sample time in Unix milliseconds.
 //            "s 1" / "s 0"      the view is / is no longer being turned by the mouse
 //            "d <counts>"       sideways movement since the last line (positive = right)
 //            "k <mask>"         movement keys held: 1 forward, 2 back, 4 left, 8 right, 16 sprint,
@@ -186,10 +187,13 @@ static class MouseWatch
             if (lastFlush >= probeEnd) PostQuitMessage(0);
             return;
         }
-        if (now != active) { active = now; stdout.WriteLine(now ? "s 1" : "s 0"); }
-        if (now && moved != 0) stdout.WriteLine("d " + moved);
         int held = now ? keyMask : 0;   // with the pointer showing (inventory, menus) the keys do not move you
-        if (held != lastKeyMask) { lastKeyMask = held; stdout.WriteLine("k " + held); }
+        if (now == active && (!now || moved == 0) && held == lastKeyMask) return;
+        // Keep the sample time even if Electron is busy and reads a batch of lines later.
+        long at = (DateTime.UtcNow.Ticks - 621355968000000000L) / TimeSpan.TicksPerMillisecond;
+        if (now != active) { active = now; stdout.WriteLine((now ? "s 1 " : "s 0 ") + at); }
+        if (now && moved != 0) stdout.WriteLine("d " + moved + " " + at);
+        if (held != lastKeyMask) { lastKeyMask = held; stdout.WriteLine("k " + held + " " + at); }
     }
 
     static IntPtr Handle(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)

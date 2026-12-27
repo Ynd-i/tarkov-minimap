@@ -179,6 +179,8 @@ button { cursor: pointer; }
 /* dot with the field of view in front of it, or the arrow: one of the two */
 .mm-player.as-dot .mm-arrow, .mm-player.as-dot .mm-cone { display: none; }
 .mm-player:not(.as-dot) .mm-dot, .mm-player:not(.as-dot) .mm-fov { display: none; }
+.mm-player.no-heading .mm-arrow { display: none; }
+.mm-player.no-heading .mm-dot { display: block; }
 
 .mm-edges { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .mm-edge { position: absolute; width: 0; height: 0; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }

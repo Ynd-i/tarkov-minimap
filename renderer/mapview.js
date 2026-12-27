@@ -479,12 +479,14 @@
       this.player = player || null;
       this.trail = trail || [];
       this.live = live || [];
+      this.liveCount = null;
       if (this.floorAuto) {
         const f = this.player && this.def ? Geo.floorForPoint(this.def, this.player) : -1;
         if (f !== this.floor) { this.floor = f; this.applyFloor(); }
         if (this.hooks.onFloor) this.hooks.onFloor(this.floor, true);
       }
-      if (this.player) this.applyFollow(first); else this.theta = 0;
+      if (this.player) this.applyFollow(first);
+      else { this.theta = 0; this.heading = null; }
       this.layout();
     }
 
@@ -511,7 +513,7 @@
         this.estRing.setAttribute('r', pl.r * this.proj.unitsPerMeter);
         this.estRing.style.display = '';
         const last = this.opts.show.trail !== false && this.trail.length ? this.trail[this.trail.length - 1] : null;
-        if (last) this.estLine.setAttribute('points', [last].concat(this.live, [[pl.x, pl.z]]).map((q) => this.proj.project(q[0], q[1]).join(',')).join(' '));
+        if (last) this.updateLiveLine(last, p);
         this.estLine.style.display = last ? '' : 'none';
       } else {
         this.estRing.style.display = 'none'; this.estLine.style.display = 'none';
@@ -523,6 +525,31 @@
       } else {
         this.targetLine.style.display = 'none';
       }
+    }
+
+    // The renderer appends to live until setPlayer starts a new trail. Project
+    // each saved point once and move only the final point between additions.
+    updateLiveLine(last, end) {
+      const points = this.estLine.points;
+      const append = (x, z) => {
+        const point = this.vec.createSVGPoint();
+        [point.x, point.y] = this.proj.project(x, z);
+        points.appendItem(point);
+      };
+      if (this.liveCount == null || this.liveCount > this.live.length) {
+        points.clear();
+        append(last[0], last[1]);
+        this.liveCount = 0;
+      } else if (this.liveCount < this.live.length) {
+        points.removeItem(points.numberOfItems - 1);
+      }
+      while (this.liveCount < this.live.length) {
+        const q = this.live[this.liveCount++];
+        append(q[0], q[1]);
+      }
+      if (points.numberOfItems === this.liveCount + 1) points.appendItem(this.vec.createSVGPoint());
+      const tip = points.getItem(points.numberOfItems - 1);
+      tip.x = end[0]; tip.y = end[1];
     }
 
     // Position between screenshots (an estimate from the movement keys): r is its margin in metres.
@@ -566,7 +593,7 @@
       if (!this.player) { this.theta = 0; return; }
       const p = this.proj.project(this.player.x, this.player.z);
       const ang = Geo.headingAngle(this.proj, this.player, this.player.q);
-      if (ang != null) this.heading = ang;
+      this.heading = ang;
       this.theta = this.opts.rotate && this.heading != null ? -Math.PI / 2 - this.heading : 0;
       if (!this.opts.follow) return;
       this.cu = p[0]; this.cv = p[1];

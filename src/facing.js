@@ -70,10 +70,12 @@ class FacingModel extends EventEmitter {
     this.hist = [];    // recent [t, counts]
     this.base = null;  // last screenshot: { yaw, C, A, t }
     this.pairs = [];   // recent pairs of screenshots: [counts, travel, turned]
+    this.fine = [];    // clean, ordinary turns for small sensitivity corrections
     this.turning = false;
     this.P = 0;        // mouse counts as they came, made while not sprinting...
     this.S = 0;        // ...while sprinting...
     this.M = 0;        // ...and while aiming (for telling afterwards what went wrong)
+    this.special = 0;  // absolute counts under sprint/aim, even when opposite turns cancel
     this.aim = null;   // how far the view turns per count while aiming, next to not aiming
     this.max = 0;      // the limit in force (degrees per second), 0 = none
     this.room = 0;     // degrees the view may turn right now under that limit
@@ -83,7 +85,46 @@ class FacingModel extends EventEmitter {
   // ratio: aiming sensitivity / plain sensitivity as set in the game, e.g. 0.5 / 0.7
   setAim(ratio) { this.aim = ratio > 0 && ratio < 10 ? ratio * AIM_VIEW : null; }
 
-  reset() { this.base = null; } // new raid: nothing is known until the next screenshot
+  reset() {
+    this.base = null;
+    this.lastError = null;
+    this.hist = [];
+    this.fine = [];
+    this.pairs = [];
+    this.max = 0;
+  }
+
+  clearCalibration() {
+    this.k = null;
+    this.lastError = null;
+    this.obs = [];
+    this.fine = [];
+    this.pairs = [];
+  }
+
+  // A screenshot proved the sprint had already ended. Replay the mouse
+  // reports received since capture at ordinary sensitivity, including turns
+  // previously clipped by the sprint cap. A report at step.t ends that step.
+  endSprintAt(at, steps) {
+    let dc = 0, da = 0, i = 0;
+    const adjust = step => { step.c += dc; step.a += da; };
+    for (const entry of this.hist) {
+      const [t, counted, raw, kind] = entry;
+      if (t <= at || kind !== 'S') continue;
+      while (i < steps.length && steps[i].t <= t) adjust(steps[i++]);
+      dc += raw - counted;
+      da += Math.abs(raw) - Math.abs(counted);
+      this.P += raw;
+      this.S -= raw;
+      this.special -= Math.abs(raw);
+      entry[1] = raw;
+      entry[3] = 'P';
+    }
+    while (i < steps.length) adjust(steps[i++]);
+    this.C += dc;
+    this.A += da;
+    this.max = 0;
+  }
 
   // counts: sideways mouse movement; scale: how much of it turns the view (less while sprinting or
   // aiming); as: { aimed: it is less because of aiming, max: the fastest the view turns, degrees
@@ -93,6 +134,7 @@ class FacingModel extends EventEmitter {
     const kind = !less ? 'P' : as && as.aimed ? 'M' : 'S';
     if (less) counts *= scale;
     this[kind] += raw;
+    if (kind !== 'P') this.special += Math.abs(raw);
     counts = this.limited(counts, t, (as && as.max) || 0);
     this.C += counts;
     this.A += Math.abs(counts);
@@ -121,18 +163,18 @@ class FacingModel extends EventEmitter {
 
   // The heading to move along: yaw(), and before the turning speed is measured the heading of the
   // last screenshot for as long as the mouse has not turned the view since.
-  heading() {
+  heading(c = this.C, a = this.A) {
     if (!this.base) return null;
-    if (this.k) return this.yaw();
-    return this.A - this.base.A <= STILL ? this.base.yaw : null;
+    if (this.k) return wrap180(this.base.yaw + this.k * (c - this.base.C));
+    return a - this.base.A <= STILL ? this.base.yaw : null;
   }
 
   // How many degrees heading() may be off by: a little always, more the further the view was
   // turned since the screenshot (the measured turning speed is only so exact).
-  doubt() {
+  doubt(c = this.C, a = this.A) {
     if (!this.base) return 180;
-    if (!this.k) return 5;
-    const net = Math.abs(this.k * (this.C - this.base.C)), travel = this.k * (this.A - this.base.A);
+    if (!this.k) return this.heading(c, a) == null ? 180 : 5;
+    const net = Math.abs(this.k * (c - this.base.C)), travel = this.k * (a - this.base.A);
     return Math.min(180, DOUBT.base + (this.obs.length >= 3 ? DOUBT.net : 2 * DOUBT.net) * net + DOUBT.travel * travel);
   }
 
@@ -148,9 +190,12 @@ class FacingModel extends EventEmitter {
     // otherwise anywhere in the third of a second before the file appeared
     const from = known ? at - 50 : t - 320, to = known ? at + 50 : t + 30;
     let c = this.C, a = this.A, busy = 0, near = 0;
-    const by = { P: this.P, S: this.S, M: this.M };
+    const by = { P: this.P, S: this.S, M: this.M, special: this.special };
     for (const [ht, n, raw, kind] of this.hist) {
-      if (ht > at) { c -= n; a -= Math.abs(n); by[kind] -= raw; } // moved after the picture was taken
+      if (ht > at) {
+        c -= n; a -= Math.abs(n); by[kind] -= raw;
+        if (kind !== 'P') by.special -= Math.abs(raw);
+      }
       if (ht > from && ht <= to) busy += Math.abs(n);           // moving while the picture was taken
       if (ht > at - 150 && ht <= at + 150) near += Math.abs(n); // how fast the view was turning around that moment
     }
@@ -161,12 +206,23 @@ class FacingModel extends EventEmitter {
       check = { turned: this.k * (c - prev.C), off: wrap180(yawDeg - (prev.yaw + this.k * (c - prev.C))) };
       if (Math.abs(check.off) > BIG) check.why = this.explain(check.off, yawDeg - prev.yaw, by.P - prev.P, by.S - prev.S, Math.max(rate, prev.rate || 0), t - prev.t, by.M - prev.M);
     }
-    this.base = { yaw: yawDeg, C: c, A: a, P: by.P, S: by.S, M: by.M, t, busy, rate };
+    this.lastError = check ? Math.abs(check.off) : null;
+    this.base = { yaw: yawDeg, C: c, A: a, ...by, t, busy, rate };
     // When exactly the game took the picture is not known to the millisecond, so a pair teaches
     // something only if the mouse was nearly still while each of the two was taken.
-    if (prev && busy + (prev.busy || 0) <= 0.06 * Math.abs(c - prev.C)) this.learn(c - prev.C, a - prev.A, wrap180(yawDeg - prev.yaw), t - prev.t);
+    if (prev && busy + (prev.busy || 0) <= 0.06 * Math.abs(c - prev.C)) {
+      const counts = c - prev.C, travel = a - prev.A;
+      const elapsed = t - prev.t;
+      if (check && this.obs.length >= SETTLED && elapsed <= 30000 &&
+          Math.abs(counts) >= 0.9 * travel && by.special === prev.special &&
+          Math.abs(check.turned) >= 60 && Math.abs(check.turned) <= 720 &&
+          busy + prev.busy <= 0.005 * travel && Math.abs(check.off) <= AGREE * Math.abs(check.turned)) {
+        this.refine((check.turned + check.off) / counts);
+      }
+      this.learn(counts, travel, wrap180(yawDeg - prev.yaw), elapsed);
+    }
     const y = this.yaw();
-    if (y != null) this.emit('yaw', y);
+    if (y != null) this.emit('yaw', y, true);
     return check;
   }
 
@@ -200,11 +256,28 @@ class FacingModel extends EventEmitter {
     return 'unknown';
   }
 
+  // A settled calibration can still be a few degrees out per revolution. Require three
+  // independent turns agreeing within 0.4%, including the latest. off is wrapped, so
+  // a complete revolution contributes its full turn instead of a near-zero reading.
+  refine(value) {
+    this.fine.push(value);
+    if (this.fine.length > KEEP) this.fine.shift();
+    const close = this.fine.filter(v => Math.abs(v / value - 1) <= 0.004);
+    if (close.length < 3) return;
+    const k = median(close);
+    if (Math.abs(k / this.k - 1) < 0.001) return;
+    this.k = k;
+    this.obs = new Array(SETTLED).fill(k);
+    this.emit('calibrated', k);
+  }
+
   // counts: net sideways movement between two screenshots, travel: the same with direction ignored,
   // turned: heading change (-180..180), ms: time between them.
   learn(counts, travel, turned, ms) {
     if (Math.abs(counts) < 150 || ms > 180000) return false;
     if (ms <= 60000) { this.pairs.push([counts, travel, turned]); if (this.pairs.length > PAIRS) this.pairs.shift(); }
+    // No need to search all possible calibrations when this turn already fits.
+    if (this.obs.length >= SETTLED && Math.abs(wrap180(turned - this.k * counts)) <= 3) return false;
     let seen = null;
     if (this.obs.length < SETTLED) {
       const oneWay = Math.abs(counts) >= 0.8 * travel;
@@ -235,6 +308,7 @@ class FacingModel extends EventEmitter {
         if (change < 1 && (together.length < 8 || this.agreeing(this.k) > 0)) return false;
       }
       this.obs = together.slice(-KEEP);
+      this.fine = [];
     }
     this.k = median(this.obs);
     this.emit('calibrated', this.k);
@@ -283,6 +357,16 @@ class FacingModel extends EventEmitter {
   // The game's sensitivity setting changed: turning speed scales with it.
   rescale(factor) {
     if (!(factor > 0) || !this.k) return;
+    this.pairs = [];
+    this.fine = [];
+    // Sensitivity changes affect only future turns. Don't calibrate across
+    // the change or retroactively scale the turn since the last screenshot.
+    if (this.base) {
+      this.base.yaw = this.yaw();
+      this.base.C = this.C;
+      this.base.A = this.A;
+      this.base.busy = Infinity;
+    }
     this.k *= factor;
     this.obs = this.obs.map((o) => o * factor);
     this.emit('calibrated', this.k);
@@ -320,6 +404,17 @@ class MouseWatch extends EventEmitter {
     this.restarts = 0;
   }
 
+  report(line) {
+    if (line === 'ready') { this.restarts = 0; this.emit('state', 'listening'); return; }
+    const [type, value, stamp] = line.split(' ');
+    const t = Number(stamp) || Date.now(); // older helpers sent no timestamp
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    if (type === 'd' && n) this.emit('move', n, t);
+    else if (type === 's') this.emit('turning', n === 1, t);
+    else if (type === 'k') this.emit('keys', n, t);
+  }
+
   start() {
     if (this.child || !this.exe) return;
     this.stopped = false;
@@ -339,10 +434,7 @@ class MouseWatch extends EventEmitter {
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim();
         buf = buf.slice(i + 1);
-        if (line === 'ready') { this.restarts = 0; this.emit('state', 'listening'); }
-        else if (line[0] === 'd') { const n = parseInt(line.slice(2), 10); if (n) this.emit('move', n, Date.now()); }
-        else if (line[0] === 's') this.emit('turning', line.slice(2) === '1');
-        else if (line[0] === 'k') this.emit('keys', parseInt(line.slice(2), 10) || 0, Date.now());
+        this.report(line);
       }
     });
     child.on('error', () => {
