@@ -1,0 +1,218 @@
+"""Read installed Unity scenes and stream just the static collision surfaces."""
+
+from collections import Counter
+from functools import lru_cache
+import gc
+from pathlib import Path
+
+import numpy as np
+import UnityPy
+from UnityPy.classes import PPtr
+
+from physics import local_matrix, mesh_geometry, primitive, terrain_parts
+
+
+COLLIDERS = {"BoxCollider", "CapsuleCollider", "SphereCollider", "MeshCollider", "TerrainCollider"}
+NON_STATIC = {"Door", "BrokenDoor", "KeycardDoor", "ExfiltrationPoint", "ScavExfiltrationPoint",
+              "SharedExfiltrationPoint", "SecretExfiltrationPoint", "ExperienceTrigger",
+              "PlaceItemTrigger", "StencilShadow"}
+LAYER_NAMES = {"default", "terrain", "lowpolycollider", "levelborder"}
+FALLBACK_LAYERS = {0, 11, 18, 29}
+
+
+def objects(file):
+    if not file.is_file():
+        raise FileNotFoundError(file.name)
+    rows = UnityPy.load(str(file)).objects
+    if not rows:
+        raise ValueError(f"No readable objects in {file.name}")
+    return rows
+
+
+def normalized(key):
+    return key.replace("\\", "/").casefold()
+
+
+def settings(data):
+    levels, layers, version = {}, set(), None
+    for obj in objects(data / "globalgamemanagers"):
+        if obj.type.name == "BuildSettings":
+            build = obj.read_typetree()
+            version = build.get("m_Version") or str(obj.version)
+            for index, key in enumerate(build["scenes"]):
+                if key:
+                    levels.setdefault(normalized(key), index)
+        elif obj.type.name == "TagManager":
+            try:
+                names = obj.read_typetree()["layers"]
+                layers = {i for i, name in enumerate(names) if name.lower().replace(" ", "") in LAYER_NAMES}
+            except (KeyError, ValueError, TypeError, AttributeError):
+                pass
+    if not levels:
+        raise ValueError("No readable scene list in globalgamemanagers")
+    return levels, layers if len(layers) == len(LAYER_NAMES) else FALLBACK_LAYERS, version
+
+
+def scene_keys(bundle):
+    keys = {}
+    for obj in objects(bundle):
+        if obj.type.name != "MonoBehaviour":
+            continue
+        try:
+            data = obj.read_typetree()
+        except Exception:
+            # Other behaviours in the preset need not have an embedded type tree.
+            continue
+        for resource in data.get("_scenesResourceKeys", []) or []:
+            key = normalized(resource["path"])
+            if key and not key.endswith("_ai.unity"):
+                keys[key] = None
+    if not keys:
+        raise ValueError("Preset contains no readable scene references")
+    return list(keys)
+
+
+class SurfaceWriter:
+    def __init__(self, points, indices):
+        self.points = points
+        self.indices = indices
+        self.vertices = 0
+        self.triangles = 0
+
+    def add(self, transform, vertices, faces):
+        total = self.vertices + len(vertices)
+        if max(total, self.triangles + len(faces)) >= 2**32:
+            raise OverflowError("TGEO count limit exceeded")
+        linear = transform[:3, :3]
+        xyz = (vertices @ linear.T + transform[:3, 3]).astype("<f4")
+        if not np.isfinite(xyz).all() or faces.min() < 0 or faces.max() >= len(xyz):
+            raise ValueError("Invalid collision surface")
+        if np.linalg.det(linear) < 0:
+            faces = faces[:, [0, 2, 1]]
+        triangles = (faces + self.vertices).astype("<u4")
+        self.points.write(xyz.tobytes())
+        self.indices.write(triangles.tobytes())
+        self.vertices = total
+        self.triangles += len(faces)
+
+
+def exclusions(rows, stats):
+    excluded = set()
+    classes = {}
+    for obj in rows.values():
+        if obj.type.name not in ("MonoBehaviour", "Rigidbody"):
+            continue
+        try:
+            if obj.type.name == "Rigidbody":
+                body = obj.read_typetree()
+                if not body["m_IsKinematic"]:
+                    excluded.add(body["m_GameObject"]["m_PathID"])
+                continue
+            behaviour = obj.parse_monobehaviour_head()
+            script = behaviour.m_Script
+            if not script:
+                continue
+            if script not in classes:
+                classes[script] = script.read().m_ClassName
+            if classes[script] in NON_STATIC:
+                excluded.add(behaviour.m_GameObject.path_id)
+        except Exception:
+            stats["unresolved_behaviours"] += 1
+    return excluded
+
+
+def export_level(file, layers, writer, stats):
+    rows = {o.path_id: o for o in objects(file)}
+    excluded = exclusions(rows, stats)
+
+    @lru_cache(maxsize=None)
+    def placement(transform_id):
+        transform = rows[transform_id].read_typetree()
+        owner = transform["m_GameObject"]["m_PathID"]
+        if owner in excluded or not rows[owner].read_typetree()["m_IsActive"]:
+            return None
+        parent = transform["m_Father"]
+        local = local_matrix(transform)
+        if not parent["m_PathID"]:
+            return local
+        if parent["m_FileID"]:
+            raise ValueError("External parent transform")
+        base = placement(parent["m_PathID"])
+        return None if base is None else base @ local
+
+    @lru_cache(maxsize=256)
+    def decoded_mesh(ref):
+        return mesh_geometry(ref.read())
+
+    for obj in rows.values():
+        kind = obj.type.name
+        if kind not in COLLIDERS:
+            continue
+        stats["seen"] += 1
+        try:
+            shape = obj.read_typetree()
+            if not shape.get("m_Enabled", True) or shape.get("m_IsTrigger"):
+                stats["disabled_or_trigger"] += 1
+                continue
+            go = rows[shape["m_GameObject"]["m_PathID"]].read_typetree()
+            if go["m_Layer"] not in layers:
+                stats["other_layer"] += 1
+                continue
+            components = (entry["component"] for entry in go["m_Component"])
+            transform_id = next(p["m_PathID"] for p in components if not p["m_FileID"] and
+                                rows[p["m_PathID"]].type.name in ("Transform", "RectTransform"))
+            transform = placement(transform_id)
+            if transform is None:
+                stats["inactive_or_dynamic"] += 1
+                continue
+            if kind in ("MeshCollider", "TerrainCollider"):
+                link = shape["m_Mesh" if kind == "MeshCollider" else "m_TerrainData"]
+                ref = PPtr(assetsfile=obj.assets_file, m_FileID=link["m_FileID"], m_PathID=link["m_PathID"])
+                if not ref:
+                    stats["empty_reference"] += 1
+                    continue
+                parts = (decoded_mesh(ref),) if kind == "MeshCollider" else terrain_parts(ref.read_typetree())
+            else:
+                parts = (primitive(kind, shape),)
+            for vertices, faces in parts:
+                writer.add(transform, vertices, faces)
+            stats[kind] += 1
+        except (MemoryError, OverflowError):
+            raise
+        except OSError as exc:
+            if not isinstance(exc, FileNotFoundError):
+                raise
+            stats["errors_" + kind + "_missing_reference"] += 1
+        except Exception as exc:
+            stats["errors_" + kind + "_" + type(exc).__name__] += 1
+    placement.cache_clear()
+    decoded_mesh.cache_clear()
+
+
+def export_map(data: Path, bundle: Path, work: Path):
+    levels, layers, version = settings(data)
+    keys = scene_keys(bundle)
+    stats = Counter()
+    problems = []
+    with (work / "points").open("xb") as points, (work / "indices").open("xb") as indices:
+        writer = SurfaceWriter(points, indices)
+        for i, key in enumerate(keys, 1):
+            print(f"  Scene {i}/{len(keys)}   {writer.triangles:,} triangles so far", flush=True)
+            if key not in levels:
+                problems.append({"scene": i, "reason": "not in build settings"})
+                continue
+            try:
+                export_level(data / f"level{levels[key]}", layers, writer, stats)
+            except (MemoryError, OverflowError):
+                raise
+            except OSError as exc:
+                if not isinstance(exc, FileNotFoundError):
+                    raise
+                problems.append({"scene": i, "reason": "level file missing"})
+            except Exception as exc:
+                problems.append({"scene": i, "reason": type(exc).__name__})
+            gc.collect()
+    partial = problems or stats["unresolved_behaviours"] or any(name.startswith("errors_") for name in stats)
+    status = ("partial" if partial else "exported") if writer.triangles else "failed"
+    return {"status": status, "unity": version, "layers": sorted(layers), "scenes": len(keys),
+            "scene_issues": problems, "counts": dict(stats), "vertices": writer.vertices, "triangles": writer.triangles}

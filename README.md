@@ -143,6 +143,57 @@ agreement checks the movement code. The separate line check measures how far
 the approximation moves first contact. Neither check establishes whether a
 fence can be crossed in a raid. Try a wall offset to see how alignment affects drift.
 
+### Bring collision data from a Windows installation into the lab
+
+The [portable exporter](tools/geometry-export/README.txt) runs separately from the
+minimap. Close the game, extract **all** of `Geometry-Exporter-win-x64.zip` outside
+the game folder, and double-click **Geometry Exporter.exe**. If it cannot find the
+installation, drag the game folder onto the EXE. Allow space for the archive and
+one uncompressed map. Keep the resulting `Exports/Tarkov-geometry-*.zip` private.
+
+Unpack the result under `dist/lab/import` here. Check `manifest.json` for each map's
+status, scene issues and collider counts. Missing maps have no matching preset.
+Failed maps have no usable surfaces. Partial maps can still be tested. The exporter
+checks 13 known presets and any additional `*_preset.bundle` files it finds.
+It reads local Unity scene data and never starts or attaches to the game.
+
+Run `npm run simulate:export -- dist/lab/import/maps/factory.bin X FLOOR_Y Z HEADING`
+with a clear starting position in game metres, the height of the **floor** and a
+heading in degrees (0 faces +Z, 90 faces +X). The command scans one map and runs a
+two-second walk without position fixes. Add `--json` for both predictions and the
+simulated position. A flat spot near a wall or a doorway works best.
+
+To check the whole transfer without game files, use PowerShell in the exporter folder.
+Run `& ".\Geometry Exporter.exe" --self-test --output .\Exports` and unpack the
+synthetic ZIP under `dist/lab/import`. Then run
+`npm run simulate:export -- dist/lab/import/maps/synthetic-wall.bin 0 0 0 0`.
+The 0.30 m player radius and 0.10 m wall padding stop the player at 2.40 m.
+The baseline reaches 6.00 m.
+
+The exporter writes world-space triangles for boxes, spheres, capsules, meshes
+and terrain. It filters triggers, inactive objects and known dynamic objects.
+It cannot reproduce runtime changes, all door states or exact cooked physics
+shapes. The lab samples 17 horizontal slices from 0.10 to 1.70 m above the
+floor in a 32 m window and uses the same box approximation as the drawing
+tests. Slopes can look like walls and small objects can fall between slices.
+The simulated player and tracker share these obstacles. Agreement tests the
+pipeline, not accuracy in a raid. The live minimap does not load these files.
+
+#### Build the exporter
+
+Use Python 3.13 with pip and `x86_64-w64-mingw32-gcc`. Run
+`python tools/geometry-export/build.py` to create the ZIP under `dist`.
+The build downloads the [embeddable Python runtime](https://www.python.org/downloads/release/python-31317/)
+and pinned wheels including [UnityPy](https://pypi.org/project/UnityPy/).
+For source tests, install `tools/geometry-export/requirements.txt` into an
+isolated Python environment, then run `python -B -m unittest discover -s tools/geometry-export`.
+
+The map preset names and TGEO v1 layout follow the
+[community geometry format](https://github.com/k-kujda/tarkov-pve-prestige-tracker/blob/9587ead7f797db3d96e558d7dfdf1a56f9a54b88/tools/extract_geometry.py).
+Each file begins with ASCII `TGEO` and three little-endian uint32 values for version,
+vertex count and triangle count. Float32 XYZ triples precede zero-based uint32
+triangle index triples.
+
 ### Use known walls in a raid or replay
 
 The app ships without verified collision maps. It keeps the original movement estimate
