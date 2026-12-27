@@ -27,12 +27,12 @@ function turnView(facing, motion, n, t) {
   else facing.move(n, t);
 }
 
-function correctPose(facing, motion, pos, lag) {
+function correctPose(facing, motion, pos, lag, walls) {
   const at = pos.t - lag;
   const yaw = yawOf(pos.q);
   if (motion && at > motion.last) motion.advance(at);
   const turn = facing?.shot(yaw, pos.t, lag);
-  const moved = motion?.fix(pos.x, pos.z, at, true, !!facing && yaw != null);
+  const moved = motion?.fix(pos.x, pos.z, at, true, !!facing && yaw != null, walls);
   return { turn, moved };
 }
 

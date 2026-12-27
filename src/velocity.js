@@ -4,6 +4,7 @@
 // their minimaps can carry the marker on between two messages.
 
 const { KEY, SPRINT_SIDE } = require('./motion.js');
+const { constrain } = require('./collisions.js');
 
 // motion: MotionModel; yaw: degrees (0 = +Z, clockwise) or null when not known
 function velocityOf(motion, yaw) {
@@ -16,7 +17,11 @@ function velocityOf(motion, yaw) {
   if (!n) return [0, 0];
   const v = (motion.speed[sprint ? 'sprint' : 'walk'] * motion.pace(sprint)) / n;
   const a = (yaw * Math.PI) / 180;
-  return [(Math.sin(a) * f + Math.cos(a) * s) * v, (Math.cos(a) * f - Math.sin(a) * s) * v];
+  const vx = (Math.sin(a) * f + Math.cos(a) * s) * v, vz = (Math.cos(a) * f - Math.sin(a) * s) * v;
+  // Only constrain velocity at contact. A whole second of lookahead would
+  // slow the marker before the player actually reached the wall.
+  const end = constrain(motion.pos, vx * 0.001, vz * 0.001, motion.walls);
+  return end ? [(end.x - motion.pos.x) * 1000, (end.z - motion.pos.z) * 1000] : [vx, vz];
 }
 
 module.exports = { velocityOf };

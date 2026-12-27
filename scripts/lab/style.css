@@ -67,13 +67,13 @@ canvas { display: block; width: 100%; }
 #time { width: 100%; margin: 0; cursor: pointer; accent-color: var(--actual); display: block; }
 #clock { font: 13px ui-monospace, monospace; }
 #help { padding: 0 16px 16px; }
-aside { padding: 16px; }
-aside p + p { margin-top: 10px; }
+aside { padding: 14px; }
+aside p + p { margin-top: 8px; }
 .row { justify-content: space-between; }
 #defaults { font-size: 12px; }
 form { margin-bottom: 14px; }
 h3 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; border-top: 1px solid var(--line); padding-top: 12px; margin: 14px 0 6px; }
-label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; padding: 3px 0; }
+label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; padding: 2px 0; }
 input[type=number] { width: 90px; padding: 4px 6px; text-align: right; }
 @media (max-width: 960px) {
   body { padding: 12px; }

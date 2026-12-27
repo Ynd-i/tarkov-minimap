@@ -19,6 +19,7 @@ const { character, noteCharacter, noteSpawn, settleSpawn, exitKey, exitTable, or
 const { MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, BIG } = require('./src/facing.js');
 const { moveKeys, aimKeysOf, controlsOf, packKeyOf, exitsKeyOf, KEY } = require('./src/motion.js');
 const { createTracker, turnView, correctPose } = require('./src/tracking.js');
+const { readCollisionMaps, wallsAt } = require('./src/collisions.js');
 let exitPanel = null;              // src/exitpanel.js: reads the game's exit list from a screenshot file
 try { exitPanel = require('./src/exitpanel.js'); } catch (e) { /* not there: the list is typed in instead */ }
 const { Track, DoubleTap, legAt, thin } = require('./src/track.js');
@@ -55,6 +56,7 @@ let exitRules = new ExitRules(null);
 let facing = null;                 // FacingModel
 let mouse = null;                  // MouseWatch (helper program)
 let motion = null;                 // MotionModel
+let collisionMaps = { maps: {} };
 const raidProfiles = new Set();    // selected base profiles and characters seen entering raids
 const track = new Track();         // the path since the last true position
 let progress = new Progress(null); // quest requirements completed on the way
@@ -887,6 +889,7 @@ function setDetected(found, t, isNewRaid) {
   const changed = !prev || prev.key !== found.key;
   state.detected = { key: found.key, apiMapId: found.apiMapId, t: isNewRaid || !prev ? t : prev.t };
   if (changed || isNewRaid) {
+    if (motion?.walls.length) motion.reset();
     state.player = null;
     state.trail = [];
   }
@@ -930,7 +933,7 @@ function gamePosition(ev) {
   let check = null;
   if (moving) {
     motion.sync(ev.state, ev.limit, ev.t);
-    check = motion.fix(ev.x, ev.z, ev.t, true);
+    check = motion.fix(ev.x, ev.z, ev.t, true, false, wallsAt(collisionMaps, state.detected.key, ev.y));
     if (!check && Date.now() - ev.t > 5000) return; // too old to say where the character is now
   } else if (Date.now() - ev.t > 5000) return;
   truePosition(ev.x, ev.y, ev.z, ev.t);
@@ -1061,7 +1064,7 @@ function startScreens() {
       // a fresh screenshot: the true heading and position, from a moment before the file appeared
       lag = shotLag(pos.t);
       const before = facing ? facing.base : null;
-      const { turn, moved: check } = correctPose(facing, motion, pos, lag.ms);
+      const { turn, moved: check } = correctPose(facing, motion, pos, lag.ms, wallsAt(collisionMaps, state.detected?.key, pos.y));
       moved = check;
       const liveYaw = facing?.yaw();
       if (liveYaw != null) state.player.q = quatOfYaw(liveYaw);
@@ -1092,6 +1095,7 @@ async function startLogs(forceRescan) {
   state.paths.logs = dir;
   state.paths.logsOk = dirOk(dir);
   replayEvents = [];
+  if (motion?.walls.length) motion.reset();
   state.detected = null;
   if (!state.paths.logsOk) { rebuildQuestState(); return; }
 
@@ -1946,6 +1950,8 @@ async function runTestShot() {
 
 async function boot() {
   const userData = app.getPath('userData');
+  try { collisionMaps = readCollisionMaps(userData); }
+  catch (e) { console.warn('Ignoring collisions.json:', e.message); }
   store = new JsonFile(path.join(userData, 'settings.json'), DEFAULTS);
   // 26 Dec 2026: the raid view became "by map". A stored 160 was the old default, never a choice.
   if (store.data.raidViewV !== 2) { if (store.data.raidView === 160) store.data.raidView = 'auto'; store.data.raidViewV = 2; store.save(); }
