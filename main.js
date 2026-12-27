@@ -1,0 +1,1839 @@
+'use strict';
+// Tarkov Minimap - main process.
+// Reads only what the game itself writes to disk: screenshot file names (position + facing) and
+// the text logs (current map, session mode, quest start/finish). Nothing touches the game process.
+
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, dialog, shell, screen, nativeImage, net, protocol } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { execFile } = require('child_process');
+
+const { DEFAULTS, JsonFile, setPath } = require('./src/settings.js');
+const { DataStore } = require('./src/data.js');
+const { LogWatcher } = require('./src/logs.js');
+const { QuestTracker } = require('./src/quests.js');
+const { ScreenshotWatcher } = require('./src/screens.js');
+const { ExitRules, spawnGuess, spawnPlaces, sidesWithout, exitNeeds, exitUsable, exitChance, isScavProfile, insideOutline } = require('./src/exits.js');
+const { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, SPRINT_TURN, BIG } = require('./src/facing.js');
+const { MotionModel, moveKeys, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf } = require('./src/motion.js');
+let exitPanel = null;              // src/exitpanel.js: reads the game's exit list from a screenshot file
+try { exitPanel = require('./src/exitpanel.js'); } catch (e) { /* not there: the list is typed in instead */ }
+const { Track, DoubleTap, legAt } = require('./src/track.js');
+const { Progress } = require('./src/progress.js');
+const Geo = require('./renderer/geo.js');
+
+// ---- command line (used for testing; normal launches pass nothing) ----------------------------
+const args = {};
+for (const a of process.argv.slice(1)) {
+  const m = /^--([\w-]+)(?:=(.*))?$/.exec(a);
+  if (m) args[m[1]] = m[2] === undefined ? true : m[2];
+}
+const TEST = !!args['test-shot'];
+if (args['user-data']) app.setPath('userData', path.resolve(String(args['user-data'])));
+
+const LOG_CACHE_VERSION = 4;
+const TRAIL_MAX = 300;
+const GAME_LANG = { ch: 'zh', cz: 'cs', ge: 'de', jp: 'ja', kr: 'ko', po: 'pt', tu: 'tr', 'es-mx': 'es' };
+const API_LANGS = ['cs', 'de', 'en', 'es', 'fr', 'hu', 'it', 'ja', 'ko', 'pl', 'pt', 'ro', 'ru', 'sk', 'tr', 'zh'];
+
+let win = null;
+let tray = null;
+let store = null;     // settings.json
+let userFile = null;  // quests.json: manual quest corrections + objectives ticked off
+let data = null;
+let logs = null;
+let shots = null;
+let quitting = false;
+const tracker = new QuestTracker();
+let replayEvents = [];
+let exitRules = new ExitRules(null);
+let facing = null;                 // FacingModel
+let mouse = null;                  // MouseWatch (helper program)
+let motion = null;                 // MotionModel
+const raidProfiles = new Set();    // every character id seen entering a raid (tells PMC from Scav)
+const track = new Track();         // the path since the last true position
+let progress = new Progress(null); // quest requirements completed on the way
+let partyLib = null;               // src/party.js: positions shared inside a group of friends
+try { partyLib = require('./src/party.js'); } catch (e) { /* no sharing then */ }
+let party = null;
+let exitOrder = null;              // data/exit-order.json: the game's numbering of exits, where known
+let bossData = null;               // data/boss-spawns.json
+let bossPlaces = () => [];
+try { bossPlaces = require('./src/bosses.js').bossPlaces; } catch (e) { /* no boss places */ }
+const PACK_BIT = 512;              // the helper's tenth key: "drop backpack"
+const EXITS_BIT = 1024;            // its eleventh: "show the time and the exit list"
+const SPAWN_S = 20;                // a position this soon after the start still marks the spawn place
+const EXIT_END_S = 15;             // a true position this close to the end of the raid tells where it ended
+
+// Map tiles are served to the window from disk (and saved there the first time they are needed).
+protocol.registerSchemesAsPrivileged([{ scheme: 'mmtile', privileges: { standard: true, secure: true } }]);
+
+const state = {
+  mode: 'Regular',     // session mode last seen in the game log
+  detected: null,      // { key, apiMapId, t } map the game loaded last
+  player: null,        // { x, y, z, q, t, file }
+  trail: [],
+  hotkeys: {},
+  paths: { screens: null, logs: null, screensOk: false, logsOk: false },
+  logFolders: 0,
+  gameLang: 'en',
+  dataStatus: { loading: false, error: null },
+  ready: false,
+  raid: freshRaid(0),    // the raid the game loaded last
+  sens: null,          // the game's mouse sensitivity setting
+  big: null,           // the last big correction: { t, facingOff, why, off, margin, whyPos, secs }
+  whys: {},            // how often each cause came up since the minimap started
+  checks: 0,           // comparisons of an estimate with the truth since then
+  pack: null,          // where the backpack was dropped: { key, x, y, z, t, r, pending }
+  lastFix: null,       // the last true position: { x, y, z, t }
+  mouseState: 'off',   // off | listening | stopped | failed
+  turning: false,
+  offline: { tiles: 0, done: false },
+};
+
+function freshRaid(t) {
+  return {
+    sceneT: t || 0, startT: null, endT: null, firstPos: null, profile: null, side: null, transit: false,
+    clockEnd: null, // when the raid closes, from the game's own raid clock in its log
+    zone: null,     // the side of the map the raid started on
+    zoneBy: null,   // how that is known: spawn | near (likely) | learned | user | exit
+    spawn: null,    // where the raid started, as near as it is known: { x, z, secs }
+    hidden: [],     // exits the player said they do not have this raid
+    listed: null,   // exit id -> its number in the game's own list, read this raid from a screenshot of that list
+  };
+}
+
+// ---- helpers ----------------------------------------------------------------------------------
+
+function send(type, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send('mm:event', Object.assign({ type }, payload || {}));
+}
+
+function currentMode() {
+  const o = store.data.modeOverride;
+  return o && o !== 'auto' ? o : state.mode;
+}
+function dataMode(mode) { return String(mode).toLowerCase() === 'pve' ? 'pve' : 'regular'; }
+
+function currentMapKey() {
+  const s = store.data;
+  const keys = data.mapDefs.map((d) => d.key);
+  if (s.autoMap && state.detected && keys.includes(state.detected.key)) return state.detected.key;
+  if (s.manualMap && keys.includes(s.manualMap)) return s.manualMap;
+  if (state.detected && keys.includes(state.detected.key)) return state.detected.key;
+  return keys.includes('customs') ? 'customs' : keys[0] || null;
+}
+
+function mapInfo() {
+  return { key: currentMapKey(), auto: !!store.data.autoMap, detectedKey: state.detected ? state.detected.key : null };
+}
+
+function statusInfo() {
+  return {
+    mode: currentMode(), detectedMode: state.mode, modeOverride: store.data.modeOverride,
+    paths: state.paths, logFolders: state.logFolders,
+    gameLang: state.gameLang, lang: data ? data.lang : 'en',
+    data: { fetchedAt: data ? data.meta.fetchedAt : 0, loading: state.dataStatus.loading, error: state.dataStatus.error, has: data ? data.hasData() : false },
+    hotkeys: state.hotkeys,
+    ready: state.ready,
+    facing: { on: !!store.data.liveFacing, helper: state.mouseState, calibrated: !!(facing && facing.k), turning: state.turning },
+    pack: { on: store.data.packMark !== false, key: state.packKey || null, double: !packTap.single },
+    exitRead: { on: store.data.exitRead !== false && !!exitPanel, key: state.exitsKey || null, double: !exitsTap.single, shots: !!store.data.autoShot, last: panel.info || null },
+    party: state.party ? { on: !!state.party.on, code: state.party.code, name: state.party.name, open: state.party.open, relays: (state.party.relays || []).length, clock: !!state.party.clock }
+      : { on: false, code: '', available: !!partyLib },
+    motion: { on: !!store.data.liveMove, speeds: motion ? motion.measured() : null, check: state.lastCheck || null, ring: motion ? motion.scale : 1 },
+    corrections: { last: state.big, causes: state.whys, checks: state.checks },
+    autoShot: Object.assign({ on: !!store.data.autoShot, seconds: store.data.autoShotSeconds, smart: store.data.autoShotSmart !== false }, auto.info),
+    storage: data ? data.cacheDir : null,
+    version: app.getVersion(),
+  };
+}
+
+function regQuery(key, extra) {
+  return new Promise((resolve) => {
+    execFile('reg', ['query', key].concat(extra), { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out) => resolve(err ? '' : String(out)));
+  });
+}
+
+// Finds <game install>\Logs through the uninstall entries Windows keeps for installed programs.
+async function detectLogsDir() {
+  const hives = [
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  const found = [];
+  // the game's own Unity log names the install folder, whatever it is called and whichever launcher put it there
+  const fromLog = installFromPlayerLog();
+  if (fromLog) found.push(fromLog);
+  for (const hive of hives) {
+    const out = await regQuery(hive, ['/s', '/v', 'InstallLocation']);
+    let key = '';
+    for (const line of out.split(/\r?\n/)) {
+      if (/^HKEY_/.test(line)) { key = line.slice(line.lastIndexOf('\\') + 1); continue; }
+      const m = /^\s+InstallLocation\s+REG_\w+\s+(.+)/.exec(line);
+      if (!m) continue;
+      const loc = m[1].trim().replace(/^"|"$/g, '');
+      // by the entry's name or by the folder's: the folder may be called anything
+      if ((/tarkov/i.test(loc) || /tarkov/i.test(key)) && !/arena/i.test(loc + ' ' + key)) found.push(loc);
+    }
+  }
+  for (const loc of found) {
+    for (const sub of ['Logs', path.join('build', 'Logs')]) {
+      const dir = path.join(loc, sub);
+      try { if (fs.statSync(dir).isDirectory()) return dir; } catch (e) { /* try next */ }
+    }
+  }
+  return null;
+}
+
+function installFromPlayerLog() {
+  for (const name of ['Player.log', 'Player-prev.log']) {
+    try {
+      const fd = fs.openSync(path.join(app.getPath('home'), 'AppData', 'LocalLow', 'Battlestate Games', 'EscapeFromTarkov', name), 'r');
+      const buf = Buffer.alloc(32768);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      fs.closeSync(fd);
+      const m = /([A-Za-z]:[\\/][^\r\n"'<>|*?]*?)[\\/]EscapeFromTarkov_Data[\\/]/.exec(buf.toString('utf8', 0, n));
+      if (m) return path.normalize(m[1]);
+    } catch (e) { /* the game has not run on this PC yet */ }
+  }
+  return null;
+}
+
+// A folder that was not there at start is looked for again: the game makes its Screenshots folder
+// with the first screenshot, and the game itself may be installed or started later.
+let recheckBusy = false;
+async function recheckFolders() {
+  if (!state.ready || recheckBusy || TEST && !args['test-recheck']) return;
+  recheckBusy = true;
+  try {
+    if (!state.paths.screensOk && dirOk(store.data.screenshotsDir || detectScreensDir())) { startScreens(); send('status', { status: statusInfo() }); }
+    if (!state.paths.logsOk) {
+      const dir = store.data.logsDir || (await detectLogsDir());
+      if (dirOk(dir)) { await startLogs(false); send('status', { status: statusInfo() }); send('map', { map: mapInfo() }); send('raid', { raid: raidInfo() }); send('quests'); }
+    }
+  } catch (e) { /* next time */ }
+  recheckBusy = false;
+}
+
+function detectScreensDir() {
+  return path.join(app.getPath('documents'), 'Escape from Tarkov', 'Screenshots');
+}
+
+function detectGameLang() {
+  try {
+    const ini = fs.readFileSync(path.join(app.getPath('appData'), 'Battlestate Games', 'Escape from Tarkov', 'Settings', 'Game.ini'), 'utf8');
+    const m = /"Language"\s*:\s*"([\w-]+)"/.exec(ini);
+    if (m) return m[1].toLowerCase();
+  } catch (e) { /* not installed in the default place */ }
+  return 'en';
+}
+
+function resolveLang() {
+  const want = store.data.language && store.data.language !== 'auto' ? store.data.language : GAME_LANG[state.gameLang] || state.gameLang;
+  return API_LANGS.includes(want) ? want : 'en';
+}
+
+function dirOk(dir) {
+  try { return !!dir && fs.statSync(dir).isDirectory(); } catch (e) { return false; }
+}
+
+// ---- quests -----------------------------------------------------------------------------------
+
+function userBucket(name, mode) {
+  const d = userFile.data;
+  if (!d[name]) d[name] = {};
+  if (!d[name][mode]) d[name][mode] = {};
+  return d[name][mode];
+}
+
+// Which quest every requirement belongs to (per data set).
+const owners = {};
+function ownerOf(dm, objectiveId) {
+  const ds = data.dataset(dm);
+  if (!ds) return null;
+  if (!owners[dm] || owners[dm].ds !== ds) {
+    const map = new Map();
+    for (const t of ds.tasks) for (const o of t.objectives) map.set(o.id, t.id);
+    owners[dm] = { ds, map };
+  }
+  return owners[dm].map.get(objectiveId) || null;
+}
+
+// A tick is only good for the run of the quest it was made in: accepting the quest again (after
+// failing it, or after a wipe) brings its requirements back.
+function dropStaleTicks(mode) {
+  const dm = dataMode(mode);
+  const p = tracker.profile(mode);
+  let changed = false;
+  for (const name of ['done', 'auto', 'checked']) {
+    const bucket = userBucket(name, mode);
+    for (const id of Object.keys(bucket)) {
+      const v = bucket[id];
+      const t = typeof v === 'number' ? v : v && v.t;
+      const st = p.status.get(ownerOf(dm, id));
+      if (t && ((st && st.s === 'active' && st.t > t) || t < p.wipeAt)) { delete bucket[id]; changed = true; }
+    }
+  }
+  return changed;
+}
+
+function questsPayload() {
+  const mode = currentMode();
+  const dm = dataMode(mode);
+  const key = currentMapKey();
+  const manual = userBucket('manual', mode);
+  const before = Object.keys(manual).length;
+  const active = tracker.activeIds(mode, manual, data.knownTaskIds(dm));
+  const stale = dropStaleTicks(mode);
+  if (Object.keys(manual).length !== before || stale) userFile.save();
+  const auto = userBucket('auto', mode);
+  const checked = userBucket('checked', mode);
+  return {
+    mode,
+    mapKey: key,
+    mapTasks: key ? data.mapQuests(dm, key) : [],
+    active: Array.from(active),
+    completed: Array.from(tracker.completedIds(mode)),
+    done: Array.from(new Set(Object.keys(userBucket('done', mode)).concat(Object.keys(auto)))),
+    auto: Object.fromEntries(Object.entries(auto).map(([id, v]) => [id, v.how])),   // ticked by the minimap, and why
+    checked: Object.fromEntries(Object.entries(checked).map(([id, v]) => [id, v.keys])), // places probably dealt with
+  };
+}
+
+// ---- quest requirements completed on the way --------------------------------------------------
+
+const inRaid = () => !!(state.detected && state.raid.startT && !state.raid.endT);
+const keysWatched = () => !!(mouse && state.mouseState === 'listening' && store.data.liveMove);
+
+// The requirements still open on the map being played (not the one being looked at).
+function openObjectives() {
+  const out = new Map();
+  if (!state.detected) return out;
+  const mode = currentMode();
+  const dm = dataMode(mode);
+  const active = tracker.activeIds(mode, userBucket('manual', mode), data.knownTaskIds(dm));
+  const done = new Set(Object.keys(userBucket('done', mode)).concat(Object.keys(userBucket('auto', mode))));
+  for (const task of data.mapQuests(dm, state.detected.key)) {
+    if (!active.has(task.id)) continue;
+    for (const obj of task.objectives) if (!done.has(obj.id)) out.set(obj.id, { task, obj });
+  }
+  return out;
+}
+
+const HOW_TEXT = { visited: 'Visited', planted: 'Placed' };
+
+// A leg of the path is finished (a true position came in): what does it prove?
+function onLeg(leg) {
+  if (!leg) return;
+  const pack = state.pack;
+  if (pack && pack.pending && pack.t <= leg.t1) {
+    // the place the backpack was dropped at, now that the path up to here is known better
+    const at = leg.trusted || !leg.watched ? legAt(leg, pack.t) : null;
+    if (at) { pack.x = at.x; pack.z = at.z; if (at.y != null) pack.y = at.y; pack.r = Math.round(at.slack * 10) / 10 + 1; }
+    pack.pending = false;
+    send('pack', { pack: state.pack });
+  }
+  if (store.data.autoQuests === false || !inRaid()) return;
+  const open = openObjectives();
+  progress.setObjectives(Array.from(open.values()).map((v) => v.obj));
+  const events = progress.leg(leg);
+  if (!events.length) return;
+  const mode = currentMode();
+  const auto = userBucket('auto', mode), checked = userBucket('checked', mode);
+  const notes = [];
+  let changed = false;
+  for (const ev of events) {
+    const hit = open.get(ev.id);
+    if (!hit) continue;
+    if (ev.how === 'checked') {
+      const cur = checked[ev.id] || (checked[ev.id] = { t: ev.t, keys: [] });
+      if (cur.keys.includes(ev.key)) continue;
+      cur.keys.push(ev.key); cur.t = ev.t;
+    } else {
+      auto[ev.id] = { t: ev.t, how: ev.how };
+      delete checked[ev.id];
+      notes.push((HOW_TEXT[ev.how] || 'Done') + ': ' + hit.task.name + ' \u2013 ' + hit.obj.text);
+    }
+    changed = true;
+  }
+  if (!changed) return;
+  userFile.save();
+  send('quests');
+  if (notes.length) send('note', { text: notes.join('\n'), ms: 6000 });
+}
+
+// A true position: closes the leg walked since the last one.
+function truePosition(x, y, z, t) {
+  state.lastFix = { x, y, z, t };
+  if (!inRaid()) { track.start(x, z, t, y); return; }
+  onLeg(track.close(x, z, t, y, keysWatched()));
+}
+
+// ---- friends: everyone in a group sends its own position ---------------------------------------
+
+// What this minimap tells the others: where it takes the character to be, and only in a raid.
+function partySelf() {
+  const p = state.player;
+  if (!inRaid() || !p) return { map: null, x: null, y: null, z: null, yaw: null, r: null, inRaid: false };
+  const live = store.data.liveMove && keysWatched();
+  // without the keys the position is as old as the last screenshot: say how far off that can be
+  const r = live ? p.r || 0 : Math.min(150, 2 + 3 * Math.max(0, (Date.now() - p.t) / 1000));
+  return { map: state.detected.key, x: p.x, y: p.y, z: p.z, yaw: p.q ? yawOf(p.q) : null, r, inRaid: true };
+}
+
+let partyTimer = null;
+function partyStart() {
+  if (!partyLib || (TEST && !args['test-party'])) return; // a hidden test run stays off the network unless told otherwise
+  if (TEST) { const [code, name] = String(args['test-party']).split(':'); store.data.party = { code, name }; }
+  const cfg = store.data.party || (store.data.party = { code: '', name: '' });
+  if (!cfg.code) {
+    if (party) party.leave();
+    state.party = null;
+    send('friends', { friends: [] });
+    send('status', { status: statusInfo() });
+    return;
+  }
+  if (!party) {
+    party = new partyLib.Party({ WebSocket: globalThis.WebSocket });
+    party.on('state', (s) => { state.party = s; send('status', { status: statusInfo() }); });
+    party.on('peers', (list) => send('friends', { friends: list }));
+    partyTimer = setInterval(() => {
+      if (!state.party || !state.party.on) return;
+      party.update(partySelf());
+      send('friends', { friends: party.peers() }); // also keeps "last heard" fresh in the window
+    }, 1000);
+  }
+  if (!party.join(cfg.code, cfg.name || 'Player')) { cfg.code = ''; store.save(); }
+}
+
+function partyAction(action, arg) {
+  if (!partyLib) return { ok: false, why: 'missing' };
+  const cfg = store.data.party || (store.data.party = { code: '', name: '' });
+  if (action === 'new') cfg.code = partyLib.newCode();
+  else if (action === 'join') {
+    const code = partyLib.normalizeCode(String(arg || ''));
+    if (!code) return { ok: false, why: 'code' };
+    cfg.code = code;
+  } else if (action === 'leave') cfg.code = '';
+  else if (action === 'name') cfg.name = String(arg || '').trim().slice(0, 16);
+  else return { ok: false };
+  store.save();
+  send('settings', { settings: store.data });
+  partyStart();
+  return { ok: true, code: cfg.code };
+}
+
+// ---- the backpack ------------------------------------------------------------------------------
+
+let packTap = new DoubleTap(300, false);
+let packDown = false;
+
+function onPackKey(down, t) {
+  const pressed = down && !packDown;
+  packDown = down;
+  if (!pressed || store.data.packMark === false) return;
+  if (!packTap.press(t) || !inRaid()) return;
+  const p = state.player;
+  if (!p) { send('note', { text: 'Backpack drop seen, but your position is not known yet', ms: 4000 }); return; }
+  const est = motion && store.data.liveMove ? motion.estimate() : null;
+  state.pack = {
+    key: state.detected.key, t, y: p.y,
+    x: est ? est.x : p.x, z: est ? est.z : p.z,
+    r: est ? Math.round(est.r) : Math.round(Math.min(60, 2 + ((t - p.t) / 1000) * 3)), // without the keys: as far as a walk since the last screenshot
+    pending: true,
+  };
+  send('pack', { pack: state.pack });
+  send('note', { text: 'Backpack marked on the map', ms: 3000 });
+}
+
+function clearPack() {
+  if (!state.pack) return;
+  state.pack = null;
+  send('pack', { pack: null });
+}
+
+// Apply the whole log history again (first start, "rescan", or when the quest data changed).
+function rebuildQuestState() {
+  tracker.reset();
+  tracker.known = data.knownTaskIds('regular');
+  tracker.restartable = data.restartableIds();
+  tracker.needs = data.prerequisites();
+  let mode = 'Regular';
+  for (const ev of replayEvents) {
+    if (ev.kind === 'mode') mode = ev.mode;
+    else if (ev.kind === 'quest') tracker.apply(ev, mode);
+  }
+  state.mode = mode;
+}
+
+// ---- the current raid: character, start time, spawn side, usable exits --------------------------
+
+function raidRules() {
+  if (!state.detected) return null;
+  const v = data.mapVariant(state.detected.key, dataMode(currentMode()), state.detected.apiMapId);
+  if (!v) return null;
+  const rules = exitRules.forMap(v.nameId);
+  // spawn sides only matter where at least one exit belongs to some of them
+  const sided = !!rules && Object.values(rules.exits || {}).some((e) => e.entry && e.entry.length);
+  return { rules, sides: sided ? Object.keys(rules.zones) : [], extracts: v.extracts, transits: v.transits || [], nameId: String(v.nameId || '').toLowerCase() };
+}
+
+// Spawn places whose side the player (or the exit they left through) settled: { <map>: [{ x, z, zone, t, by }] }
+function learnedSpawns(nameId) {
+  const all = userFile.data.spawns || (userFile.data.spawns = {});
+  return all[nameId] || (all[nameId] = []);
+}
+function learnSpawn(nameId, spawn, zone, by) {
+  if (!spawn) return false;
+  const list = learnedSpawns(nameId);
+  for (let i = list.length - 1; i >= 0; i--) if (Math.hypot(list[i].x - spawn.x, list[i].z - spawn.z) <= 30) list.splice(i, 1);
+  if (zone) list.push({ x: Math.round(spawn.x), z: Math.round(spawn.z), zone, t: Date.now(), by });
+  userFile.save();
+  return true;
+}
+
+// What the window needs to know to draw only the exits that can be used right now.
+function raidInfo() {
+  const r = state.raid;
+  const out = {
+    key: state.detected ? state.detected.key : null, side: r.side, zone: null, zones: 0, transit: !!r.transit, blocked: [], chance: {},
+    startT: r.startT, endT: r.endT, clockEnd: r.clockEnd || null,
+    by: null,                 // how the spawn side is known: spawn | near (likely) | learned | user | exit
+    hidden: r.hidden.slice(), // exits the player said they do not have
+    needs: {},                // exit id -> what it asks for (paid, coop, flare, switch, nopack, train, gear, secret)
+    numbers: {},              // exit id -> its number in the game's own list (EXFIL01 = 1), where that is known
+  };
+  const rr = raidRules();
+  if (!rr) return out;
+  for (const e of rr.extracts) {
+    if (e.faction === 'scav') continue;
+    const needs = exitNeeds(rr.rules, e);
+    if (needs) out.needs[e.id] = needs;
+  }
+  if (r.listed) { out.numbers = Object.assign({}, r.listed); out.listed = true; } // read from the game this raid: the truth, for Scavs too
+  else if (r.side !== 'scav') out.numbers = exitNumbers(rr, rr.rules && !r.transit ? r.zone || (rr.sides.length === 1 ? rr.sides[0] : null) : null);
+  if (!rr.rules) return out;
+  const names = rr.sides;
+  out.zones = names.length;
+  out.zone = r.transit ? null : r.zone || (names.length === 1 ? names[0] : null);
+  out.by = names.length > 1 && out.zone ? r.zoneBy : null;
+  for (const e of rr.extracts) {
+    if (e.faction === 'scav') continue;
+    const pct = exitChance(rr.rules, e.key);
+    if (pct != null) out.chance[e.id] = pct;
+    if (r.side !== 'scav' && out.zone && exitUsable(rr.rules, e.key, out.zone) === false) out.blocked.push(e.id);
+  }
+  return out;
+}
+
+// One line per raid in raids.jsonl (next to the settings): where it started, which side that was
+// taken for and how, where it ended. The record to go back to when the exits shown were wrong.
+// ---- the game's own numbers for a raid's exits (EXFIL01, EXFIL02, ...) ---------------------------
+// The game writes its exit list nowhere, so the numbers are a table: what the player typed in for
+// this map and spawn side, else what comes with the minimap (data/exit-order.json).
+function exitTable(rr, zone) {
+  const user = (userFile.data.exitOrder || {})[rr.nameId] || {};
+  const own = user[zone || '*'] || user['*'];
+  if (own) return own; // also when emptied: the player took the numbers off
+  const maps = (exitOrder && exitOrder.maps) || {};
+  const list = (maps[rr.nameId] || {})[zone || '*'] || (maps[rr.nameId] || {})['*'];
+  const table = {};
+  (list || []).forEach((key, i) => { table[key] = i + 1; });
+  return table;
+}
+function exitNumbers(rr, zone) {
+  const out = {};
+  if (!rr) return out;
+  const table = exitTable(rr, zone);
+  for (const e of rr.extracts) {
+    if (e.faction === 'scav') continue;
+    const n = table[String(e.key || '').trim().toLowerCase()];
+    if (n) out[e.id] = n;
+  }
+  return out;
+}
+// The player says which number the game gives an exit (0 = none).
+function setExitNumber(id, n) {
+  const rr = raidRules();
+  const e = rr && rr.extracts.find((x) => x.id === id && x.faction !== 'scav');
+  if (!e || state.raid.side === 'scav') return { ok: false }; // a Scav's exits differ every raid: no table
+  const info = raidInfo();
+  const zone = info.zone || '*';
+  const all = userFile.data.exitOrder || (userFile.data.exitOrder = {});
+  const map = all[rr.nameId] || (all[rr.nameId] = {});
+  // the first change starts from what is shown now, so the other numbers stay
+  const table = map[zone] || (map[zone] = Object.assign({}, exitTable(rr, info.zone)));
+  const key = String(e.key || '').trim().toLowerCase();
+  n = Math.min(20, Math.max(0, Math.round(+n) || 0));
+  for (const k of Object.keys(table)) if (table[k] === n || k === key) delete table[k]; // a number belongs to one exit
+  if (n) table[key] = n;
+  userFile.save();
+  send('raid', { raid: raidInfo() });
+  return { ok: true };
+}
+
+// ---- the game's own exit list, read from a screenshot ------------------------------------------
+// The game's "time and exits" key (O twice, unless bound otherwise) shows the raid's exits as
+// EXFIL01, EXFIL02, ... for a few seconds. A screenshot the game saves in that moment holds the
+// list, and the picture FILE is read with Windows' own text recognition (src/exitpanel.js). The
+// screen is never captured and the game is not touched. With "take the screenshots for me" on, the
+// minimap asks the game for that one picture itself; otherwise the player presses the screenshot
+// key while the list is up.
+const panel = { at: 0, busy: false, timer: null, info: null };
+let exitsTap = new DoubleTap(300, false);
+let exitsDown = false;
+const PANEL_WINDOW_MS = 9000;      // a picture this soon after the key may show the list
+
+function onExitsKey(down, t) {
+  const pressed = down && !exitsDown;
+  exitsDown = down;
+  if (!pressed || store.data.exitRead === false || !exitPanel) return;
+  if (!exitsTap.press(t) || !inRaid()) return;
+  panel.at = t;
+  clearTimeout(panel.timer);
+  if (auto.exe && auto.key && store.data.autoShot) {
+    // the list needs a moment to come up; if the key cannot be pressed right then (a press is under way), once more
+    panel.timer = setTimeout(() => pressShot((ok) => { if (!ok) panel.timer = setTimeout(() => pressShot(), 500); }), 700);
+  }
+}
+function wantsExitRead(t, own) {
+  if (!exitPanel || store.data.exitRead === false || panel.busy || !inRaid()) return false;
+  if (TEST && !args['test-exit-read']) return false;
+  if (panel.at && t - panel.at > -300 && t - panel.at < PANEL_WINDOW_MS) return true; // asked for just before
+  // the key is not watched (listening is off, or it is not one plain key): any picture taken by hand may hold the list
+  return !own && !state.raid.listed && !state.exitsKey;
+}
+const exitsForSide = (rr, side) => rr.extracts.filter((e) => (side === 'scav' ? e.faction !== 'pmc' : e.faction !== 'scav'));
+function readExitList(file) {
+  const r = state.raid, asked = !!panel.at;
+  const say = (state, text) => {
+    panel.info = { t: Date.now(), state, text: text || '' };
+    if (text && (asked || state === 'read')) send('note', { text, ms: 7000 });
+    send('status', { status: statusInfo() });
+  };
+  panel.busy = true;
+  return Promise.resolve().then(() => exitPanel.readPanel(file)).then((res) => {
+    panel.busy = false;
+    if (!res || !res.ok) return say('failed', 'The exit list could not be read from the picture' + (res && res.error ? ' (' + String(res.error).slice(0, 80) + ')' : ''));
+    if (!exitPanel.looksLikePanel(res.lines)) return say('none', asked ? 'No exit list in that picture: press the exit key twice and take the picture while the list is up' : '');
+    const rr = raidRules();
+    if (!rr || state.raid !== r || r.endT) return null;
+    const rows = exitPanel.parsePanel(res.lines).rows || [];
+    const m = exitPanel.matchPanel(rows, exitsForSide(rr, r.side).map((e) => ({ id: e.id, key: e.key, name: e.name, faction: e.faction })), rr.transits.map((x) => ({ id: x.id, name: x.name || x.targetName || '' })), r.side ? { faction: r.side === 'scav' ? 'scav' : 'pmc' } : undefined);
+    const want = rows.filter((row) => row.kind === 'exfil').length;
+    if (!m || !m.sure || !m.exits.length) return say('unsure', 'Exit list seen, but only ' + (m ? m.exits.length : 0) + ' of ' + want + ' rows were read for certain: nothing changed. Try once more.');
+    r.listed = {};
+    for (const x of m.exits) r.listed[x.id] = x.n;
+    panel.at = 0;
+    if (r.side !== 'scav') learnExitOrder(rr, m.exits);
+    send('raid', { raid: raidInfo() });
+    const names = m.exits.slice().sort((a, b) => a.n - b.n).map((x) => 'EX' + x.n + ' ' + (rr.extracts.find((e) => e.id === x.id) || {}).name);
+    return say('read', 'Exits read from the game: ' + names.join(', '));
+  }).catch((e) => { panel.busy = false; say('failed', ''); });
+}
+// What the game listed becomes this map's table (for this spawn side), so the next raid there has
+// its numbers before the list is read again.
+function learnExitOrder(rr, exits) {
+  const info = raidInfo();
+  const zone = info.zone || '*';
+  const table = {};
+  for (const x of exits) {
+    const e = rr.extracts.find((y) => y.id === x.id);
+    const key = e && String(e.key || '').trim().toLowerCase();
+    if (key) table[key] = x.n;
+  }
+  if (!Object.keys(table).length) return;
+  const all = userFile.data.exitOrder || (userFile.data.exitOrder = {});
+  (all[rr.nameId] || (all[rr.nameId] = {}))[zone] = table;
+  const at = userFile.data.exitOrderAt || (userFile.data.exitOrderAt = {});
+  (at[rr.nameId] || (at[rr.nameId] = {}))[zone] = Date.now();
+  userFile.save();
+}
+
+// What was settled for the raid that is running, kept so that a restart in the middle of it (an
+// update, a crash) does not forget the spawn side, the exits taken off by hand or the backpack.
+let raidNowSaved = '';
+function raidNowFile() { return path.join(app.getPath('userData'), 'raid-now.json'); }
+function saveRaidNow() {
+  const r = state.raid;
+  if (!r.startT || r.endT) return;
+  const snap = JSON.stringify({ startT: r.startT, zone: r.zone, zoneBy: r.zoneBy, spawn: r.spawn, hidden: r.hidden, listed: r.listed, pack: state.pack });
+  if (snap === raidNowSaved) return;
+  raidNowSaved = snap;
+  fs.writeFile(raidNowFile(), snap, () => null);
+}
+function restoreRaidNow() {
+  const r = state.raid;
+  if (!r.startT || r.endT) return;
+  try {
+    const s = JSON.parse(fs.readFileSync(raidNowFile(), 'utf8'));
+    if (!s || s.startT !== r.startT) return;
+    if (s.zone || s.zoneBy) { r.zone = s.zone || null; r.zoneBy = s.zoneBy || null; } // as it stood, also when the player had chosen
+    if (!r.spawn && s.spawn) r.spawn = s.spawn;
+    if (Array.isArray(s.hidden) && s.hidden.length) r.hidden = s.hidden;
+    if (!r.listed && s.listed && typeof s.listed === 'object') r.listed = s.listed;
+    if (!state.pack && s.pack) state.pack = s.pack;
+  } catch (e) { /* nothing kept */ }
+}
+
+function recordRaid(extra) {
+  const r = state.raid;
+  if (TEST || !r.startT) return;
+  const rr = raidRules();
+  const rec = Object.assign({ t: r.startT, end: r.endT, map: rr ? rr.nameId : null, side: r.side, spawn: r.spawn, zone: r.zone, by: r.zoneBy, hidden: r.hidden.length }, extra || {});
+  fs.appendFile(path.join(app.getPath('userData'), 'raids.jsonl'), JSON.stringify(rec) + '\n', () => null);
+}
+
+// The player says which side they are on (or that an exit is not theirs).
+function setSide(zone, by) {
+  const r = state.raid;
+  const rr = raidRules();
+  r.zone = zone;
+  r.zoneBy = by;
+  if (rr && by === 'user') learnSpawn(rr.nameId, r.spawn, zone, 'user');
+  send('raid', { raid: raidInfo() });
+}
+
+// "I do not have this exit": hides it, and when that tells the spawn side, switches to it.
+function exitNotMine(id) {
+  const r = state.raid;
+  const rr = raidRules();
+  const e = rr && rr.extracts.find((x) => x.id === id && x.faction !== 'scav');
+  if (!e) return { ok: false };
+  if (!r.hidden.includes(id)) r.hidden.push(id);
+  const sides = rr.rules && r.side !== 'scav' && !r.transit ? sidesWithout(rr.rules, e.key) : [];
+  if (sides.length === 1 && r.zone !== sides[0]) {
+    r.hidden = r.hidden.filter((h) => h !== id); // the side rule hides it from here on
+    setSide(sides[0], 'user');
+    return { ok: true, zone: sides[0], learned: !!r.spawn };
+  }
+  send('raid', { raid: raidInfo() });
+  return { ok: true, zone: null };
+}
+
+// Next choice of spawn side: each side in turn, then "all sides", then back to working it out.
+function cycleSide() {
+  const r = state.raid;
+  const rr = raidRules();
+  const names = rr && rr.rules ? rr.sides : [];
+  if (names.length < 2 || r.side === 'scav') return { ok: false };
+  const i = names.indexOf(r.zone);
+  r.hidden = [];
+  if (i >= 0 && i < names.length - 1) setSide(names[i + 1], 'user');
+  else if (i === names.length - 1) setSide(null, 'user');
+  else if (r.zoneBy === 'user') {
+    // back to automatic: forget what was said for this spawn place and work it out again
+    learnSpawn(rr.nameId, r.spawn, null, 'user');
+    r.zoneBy = null;
+    if (r.spawn && r.startT) {
+      const g = spawnGuess(rr.rules, r.spawn, r.spawn.secs, learnedSpawns(rr.nameId));
+      if (g) { r.zone = g.zone; r.zoneBy = g.how; }
+    }
+    if (!r.zone) setSide(names[0], 'user'); else send('raid', { raid: raidInfo() });
+  } else setSide(names[0], 'user');
+  return { ok: true, zone: r.zone, by: r.zoneBy };
+}
+
+// The raid is over. If it ended inside an exit, that exit was open to the side the raid started
+// on: where the side was not certain, this settles it for the next raid from the same place.
+function raidEnded() {
+  const r = state.raid;
+  const rr = raidRules();
+  let left = null;
+  const fix = state.lastFix;
+  if (rr && r.side === 'pmc' && fix && r.endT - fix.t >= 0 && r.endT - fix.t <= EXIT_END_S * 1000) {
+    const e = rr.extracts.find((x) => x.faction !== 'scav' && insideOutline(x.outline, fix.x, fix.z) &&
+      (x.top == null || x.bottom == null || (fix.y >= Math.min(x.top, x.bottom) - 2 && fix.y <= Math.max(x.top, x.bottom) + 2)));
+    if (e) {
+      left = e.name;
+      const names = rr.rules ? rr.sides : [];
+      const without = rr.rules ? sidesWithout(rr.rules, e.key) : [];
+      const sides = names.filter((n) => !without.includes(n));
+      if (names.length > 1 && sides.length === 1 && (!r.zoneBy || r.zoneBy === 'near') && !r.transit) {
+        learnSpawn(rr.nameId, r.spawn, sides[0], 'exit');
+        r.zone = sides[0]; r.zoneBy = 'exit';
+      }
+    }
+  }
+  recordRaid({ left });
+}
+
+// The first screenshot of a raid tells which side of the map the character spawned on.
+function settleSpawnSide(pos) {
+  const r = state.raid;
+  if (r.side === 'scav' || r.transit) return false; // arriving through a transit is not a spawn
+  const rr = raidRules();
+  if (!rr || !rr.rules || rr.sides.length < 2) return false;
+  let seconds;
+  if (r.startT) seconds = Math.max(0, (pos.t - r.startT) / 1000);
+  else if (r.sceneT && pos.t >= r.sceneT && pos.t - r.sceneT < 150000) seconds = 0; // still in the countdown
+  else return false;
+  if (!r.spawn && seconds <= SPAWN_S) r.spawn = { x: Math.round(pos.x * 10) / 10, z: Math.round(pos.z * 10) / 10, secs: Math.round(seconds) };
+  if (r.zone || r.zoneBy === 'user') return false; // settled, or the player chose
+  const g = spawnGuess(rr.rules, pos, seconds, learnedSpawns(rr.nameId));
+  if (!g) return false;
+  r.zone = g.zone;
+  r.zoneBy = g.how;
+  return true;
+}
+
+function rebuildRaidState() {
+  raidProfiles.clear();
+  let raid = freshRaid(0);
+  let sens = null;
+  for (const ev of replayEvents) {
+    if (ev.kind === 'sens') sens = ev.value;
+    else if (ev.kind === 'scene') raid = freshRaid(ev.t);
+    else if (ev.kind === 'location' && ev.profile) { raidProfiles.add(ev.profile); raid.profile = ev.profile; }
+    else if (ev.kind === 'start') raid.startT = ev.t;
+    else if (ev.kind === 'transit') raid.transit = ev.count > 0;
+    else if (ev.kind === 'end') { if (raid.startT && !raid.endT && ev.t >= raid.startT) raid.endT = ev.t; }
+    else if (ev.kind === 'pos') { if (raid.startT && !raid.endT && !raid.firstPos) raid.firstPos = { x: ev.x, y: ev.y, z: ev.z, t: ev.t }; }
+    else if (ev.kind === 'clock') { if (!raid.endT && ev.endT > 0) raid.clockEnd = ev.endT; }
+  }
+  if (raid.profile) raid.side = isScavProfile(raid.profile, raidProfiles) ? 'scav' : 'pmc';
+  state.raid = raid;
+  setGameSensitivity(sens);
+}
+
+// Turning speed scales with the game's sensitivity setting, so a measured value follows it.
+function setGameSensitivity(sens) {
+  if (!(sens > 0)) return;
+  state.sens = sens;
+  const f = store.data.facing || (store.data.facing = { k: null, sens: null });
+  if (facing && f.k && f.sens && f.sens !== sens) facing.rescale(sens / f.sens);
+  else if (f.k && !f.sens) { f.sens = sens; store.save(); }
+}
+
+function setDetected(found, t, isNewRaid) {
+  const prev = state.detected;
+  const changed = !prev || prev.key !== found.key;
+  state.detected = { key: found.key, apiMapId: found.apiMapId, t: isNewRaid || !prev ? t : prev.t };
+  if (changed || isNewRaid) {
+    state.player = null;
+    state.trail = [];
+  }
+  return changed;
+}
+
+// How an estimate compared with the truth when the next fix came in. Kept as a record of how good
+// the estimates are (accuracy.jsonl next to the settings), and shown in Settings.
+function recordCheck(source, moved, turn) {
+  const rec = { t: Date.now(), source };
+  const r1 = (v) => Math.round(v * 10) / 10;
+  if (moved && moved.err != null && moved.moved >= 5) Object.assign(rec, { moved: r1(moved.moved), off: r1(moved.err), margin: r1(moved.r), secs: Math.round(moved.secs) });
+  if (source === 'own screenshot' && auto.info.lag != null) rec.lag = auto.info.lag; // press to file, milliseconds
+  if (turn && (Math.abs(turn.turned) >= 10 || Math.abs(turn.off) > BIG)) Object.assign(rec, { turned: Math.round(turn.turned), facingOff: r1(turn.off) });
+  if (rec.off == null && rec.facingOff == null) return;
+  // A big correction is written down with when and why, as far as it can be told.
+  if (turn && turn.why) rec.why = turn.why;
+  if (rec.off != null && rec.off > Math.max(rec.margin, 5)) {
+    rec.whyPos = (turn && Math.abs(turn.off) > BIG) || Math.abs(moved.bend) > BIG ? 'direction'
+      : moved.went < 0.7 * moved.said ? 'slower' : moved.went > 1.3 * moved.said ? 'faster' : 'unknown';
+  }
+  if (rec.why || rec.whyPos) {
+    state.big = { t: rec.t, facingOff: rec.why ? rec.facingOff : null, why: rec.why || null, off: rec.whyPos ? rec.off : null, margin: rec.margin, whyPos: rec.whyPos || null, secs: rec.secs };
+    for (const w of [rec.why && 'facing:' + rec.why, rec.whyPos && 'position:' + rec.whyPos]) if (w) state.whys[w] = (state.whys[w] || 0) + 1;
+  }
+  state.checks++;
+  if (rec.off != null) state.lastCheck = rec;
+  fs.appendFile(path.join(app.getPath('userData'), 'accuracy.jsonl'), JSON.stringify(rec) + '\n', () => null);
+  send('status', { status: statusInfo() });
+}
+
+// The game wrote the character's position to its own log (it does that now and then, when the
+// server corrects its movement). A true position, without a heading and a moment or two old.
+function gamePosition(ev) {
+  const r = state.raid;
+  if (!state.detected || !r.startT || r.endT || ev.t < r.startT) return;
+  if (settleSpawnSide(ev)) send('raid', { raid: raidInfo() });
+  if (state.player && state.player.t >= ev.t) return; // a newer screenshot is already on the map
+  const moving = motion && store.data.liveMove;
+  let check = null;
+  if (moving) {
+    motion.sync(ev.state, ev.limit, ev.t);
+    check = motion.fix(ev.x, ev.z, ev.t, true);
+    if (!check && Date.now() - ev.t > 5000) return; // too old to say where the character is now
+  } else if (Date.now() - ev.t > 5000) return;
+  truePosition(ev.x, ev.y, ev.z, ev.t);
+  state.player = { x: ev.x, y: ev.y, z: ev.z, q: state.player ? state.player.q : null, t: ev.t, file: null };
+  const last = state.trail[state.trail.length - 1];
+  if (!last || last[0] !== ev.x || last[1] !== ev.z) state.trail.push([ev.x, ev.z]);
+  if (state.trail.length > TRAIL_MAX) state.trail.splice(0, state.trail.length - TRAIL_MAX);
+  const est = check ? motion.estimate() : null;
+  if (est) { state.player.x = est.x; state.player.z = est.z; state.player.r = est.r; } // moved on since the line was written
+  send('player', { player: state.player, trail: state.trail });
+  recordCheck('game log', check, null);
+}
+
+function handleLogEvent(ev, live) {
+  if (ev.kind === 'mode') {
+    if (state.mode !== ev.mode) {
+      state.mode = ev.mode;
+      if (live) { send('status', { status: statusInfo() }); send('quests'); }
+    }
+  } else if (ev.kind === 'sens') {
+    setGameSensitivity(ev.value);
+  } else if (ev.kind === 'start') {
+    state.raid.startT = ev.t;
+    if (live) { send('raid', { raid: raidInfo() }); raidWindow(true); }
+  } else if (ev.kind === 'end') {
+    // the raid is over: what the mouse and the keys do from here on is the menu or the hideout
+    if (state.raid.startT && !state.raid.endT && ev.t >= state.raid.startT) {
+      state.raid.endT = ev.t;
+      if (facing) facing.reset();
+      if (motion) motion.reset();
+      track.reset();
+      progress.reset();
+      if (live) { raidEnded(); clearPack(); send('raid', { raid: raidInfo() }); send('status', { status: statusInfo() }); raidWindow(false); }
+    }
+  } else if (ev.kind === 'pos') {
+    if (live) gamePosition(ev);
+  } else if (ev.kind === 'clock') {
+    // the game's own raid clock (output log): when this raid closes
+    if (!state.raid.endT && ev.endT > 0 && state.raid.clockEnd !== ev.endT) { state.raid.clockEnd = ev.endT; if (live) send('raid', { raid: raidInfo() }); }
+  } else if (ev.kind === 'transit') {
+    state.raid.transit = ev.count > 0;
+    if (state.raid.transit) { state.raid.zone = null; if (live) send('raid', { raid: raidInfo() }); }
+  } else if (ev.kind === 'scene' || ev.kind === 'location') {
+    if (ev.kind === 'scene') {
+      state.raid = freshRaid(ev.t);          // a new raid: side and exits are not known yet
+      if (facing) facing.reset();
+      if (motion) motion.reset();
+      track.reset();
+      progress.reset();
+      state.lastFix = null;
+      if (live) clearPack(); else state.pack = null;
+    } else if (ev.profile) {
+      raidProfiles.add(ev.profile);
+      state.raid.profile = ev.profile;
+      state.raid.side = isScavProfile(ev.profile, raidProfiles) ? 'scav' : 'pmc';
+    }
+    const found = ev.kind === 'scene' ? data.resolveScene(ev.scene) : data.resolveNameId(ev.nameId);
+    if (!found) { if (live) send('raid', { raid: raidInfo() }); return; }
+    const newRaid = ev.kind === 'scene';
+    const before = currentMapKey();
+    setDetected(found, ev.t, newRaid);
+    if (live) {
+      if (newRaid && !store.data.autoMap) { store.data.autoMap = true; store.save(); send('settings', { settings: store.data }); }
+      if (newRaid && store.data.raidShow !== false && win && !win.isDestroyed() && !win.isVisible()) { raidAuto.shown = true; showWindow(false); } // the map is loading: here is the minimap
+      if (newRaid || currentMapKey() !== before) { send('map', { map: mapInfo() }); send('player', { player: null, trail: [] }); }
+      send('raid', { raid: raidInfo() });
+    }
+  } else if (ev.kind === 'quest') {
+    if (tracker.apply(ev, state.mode) && live) send('quests');
+  }
+}
+
+// ---- watchers ---------------------------------------------------------------------------------
+
+// own: a picture the minimap asked the game for itself (automatic screenshots)
+function trashLater(file, tries, own) {
+  setTimeout(() => {
+    if (!(store.data.trashScreenshots || (own && store.data.autoShotTrash !== false))) return;
+    shell.trashItem(file).catch(() => { if (tries > 0) trashLater(file, tries - 1, own); });
+  }, 6000);
+}
+
+function startScreens() {
+  if (shots) shots.stop();
+  const dir = store.data.screenshotsDir || detectScreensDir();
+  state.paths.screens = dir;
+  state.paths.screensOk = dirOk(dir);
+  shots = new ScreenshotWatcher(dir);
+  shots.on('position', (pos, info) => {
+    // a screenshot from before the current raid loaded says nothing about where we are now
+    if (info.initial && state.detected && pos.t < state.detected.t) return;
+    state.player = { x: pos.x, y: pos.y, z: pos.z, q: pos.q, t: pos.t, file: pos.file };
+    const last = state.trail[state.trail.length - 1];
+    if (!last || last[0] !== pos.x || last[1] !== pos.z) state.trail.push([pos.x, pos.z]);
+    if (state.trail.length > TRAIL_MAX) state.trail.splice(0, state.trail.length - TRAIL_MAX);
+    send('player', { player: state.player, trail: state.trail });
+    if (settleSpawnSide(pos)) send('raid', { raid: raidInfo() });
+    if (!info.initial && !state.raid.endT) {
+      // a fresh screenshot: the true heading and position, from a moment before the file appeared
+      const lag = shotLag(pos.t);
+      const turn = facing ? facing.shot(yawOf(pos.q), pos.t, lag.ms) : null;
+      const moved = motion ? motion.fix(pos.x, pos.z, pos.t - lag.ms, true) : null;
+      recordCheck(lag.own ? 'own screenshot' : 'screenshot', moved, turn);
+      truePosition(pos.x, pos.y, pos.z, pos.t - lag.ms);
+      const file = path.join(dir, pos.file);
+      const reading = wantsExitRead(pos.t, lag.own) ? readExitList(file) : null; // the game's exit list may be in this picture
+      const bin = () => { if (!TEST && (store.data.trashScreenshots || (lag.own && store.data.autoShotTrash !== false))) trashLater(file, 4, true); };
+      if (reading) reading.then(bin, bin); else bin(); // not into the Recycle Bin before it is read
+    }
+  });
+  if (state.paths.screensOk) shots.start();
+}
+
+async function startLogs(forceRescan) {
+  if (logs) logs.stop();
+  const dir = store.data.logsDir || (await detectLogsDir());
+  state.paths.logs = dir;
+  state.paths.logsOk = dirOk(dir);
+  replayEvents = [];
+  state.detected = null;
+  if (!state.paths.logsOk) { rebuildQuestState(); return; }
+
+  const cacheFile = path.join(app.getPath('userData'), 'mapdata', 'log-events.json');
+  let cache = {};
+  if (!forceRescan) {
+    try {
+      const j = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      if (j && j.version === LOG_CACHE_VERSION && j.dir === dir) cache = j.folders || {};
+    } catch (e) { /* no cache yet */ }
+  }
+  logs = new LogWatcher(dir);
+  const res = await logs.replay(cache);
+  replayEvents = res.events;
+  state.logFolders = res.folders;
+  if (res.read > 2 || forceRescan) {
+    try {
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+      fs.writeFileSync(cacheFile, JSON.stringify({ version: LOG_CACHE_VERSION, dir, folders: cache }));
+    } catch (e) { /* cache is optional */ }
+  }
+  rebuildQuestState();
+  rebuildRaidState();
+
+  // Which map did the game load last? (Only the most recent session matters.)
+  // Walk back to the last raid that names a map we know; a "Location:" line after its scene
+  // line only refines which version of the map it is (day / night, level range).
+  let det = null;
+  for (let i = replayEvents.length - 1; i >= 0 && !det; i--) {
+    const ev = replayEvents[i];
+    if (ev.kind !== 'scene') continue;
+    const found = data.resolveScene(ev.scene);
+    if (!found) continue;
+    det = { key: found.key, apiMapId: found.apiMapId, t: ev.t };
+    for (let j = i + 1; j < replayEvents.length; j++) {
+      const later = replayEvents[j];
+      if (later.kind === 'scene') break;
+      if (later.kind !== 'location') continue;
+      const exact = data.resolveNameId(later.nameId);
+      if (exact && exact.key === det.key) det.apiMapId = exact.apiMapId;
+    }
+  }
+  state.detected = det;
+  if (state.raid.firstPos) settleSpawnSide(state.raid.firstPos); // the game's log may already tell the spawn side
+
+  logs.on('event', (ev) => {
+    replayEvents.push(ev);
+    handleLogEvent(ev, true);
+  });
+  logs.start(1000);
+}
+
+// ---- window -----------------------------------------------------------------------------------
+
+function iconImage() {
+  const img = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png'));
+  return img.isEmpty() ? undefined : img;
+}
+
+function defaultBounds() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const w = 340, h = 372;
+  return { x: wa.x + wa.width - w - 24, y: wa.y + 24, width: w, height: h };
+}
+
+function validBounds(b) {
+  if (!b || !(b.width >= 200) || !(b.height >= 200)) return null;
+  const onScreen = screen.getAllDisplays().some((d) => {
+    const a = d.workArea;
+    return b.x + b.width > a.x + 40 && b.x < a.x + a.width - 40 && b.y + 20 > a.y && b.y < a.y + a.height - 40;
+  });
+  return onScreen ? { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) } : null;
+}
+
+function assertOnTop() {
+  if (!win || win.isDestroyed()) return;
+  if (store.data.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
+  else win.setAlwaysOnTop(false);
+}
+
+function applyLock() {
+  if (!win || win.isDestroyed()) return;
+  const locked = !!store.data.locked;
+  win.setIgnoreMouseEvents(locked);
+  win.setFocusable(!locked);
+  assertOnTop();
+  buildTrayMenu();
+}
+
+function showWindow(focus) {
+  if (!win || win.isDestroyed()) return;
+  if (focus && !store.data.locked) win.show(); else win.showInactive();
+  assertOnTop();
+  buildTrayMenu();
+}
+
+function toggleWindow() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isVisible()) { win.hide(); buildTrayMenu(); } else showWindow(false);
+}
+
+// A raid starts: the minimap comes up (without taking the keyboard from the game) and locks, so
+// that it is map only and clicks go through to the game. Afterwards it goes back to how it was.
+const raidAuto = { shown: false, locked: false };
+function raidWindow(starting) {
+  if (TEST || store.data.raidShow === false || !win || win.isDestroyed()) return;
+  if (starting) {
+    if (!win.isVisible()) { raidAuto.shown = true; showWindow(false); }
+    if (!store.data.locked) { raidAuto.locked = true; setLocked(true); }
+  } else {
+    if (raidAuto.locked && store.data.locked) setLocked(false);
+    if (raidAuto.shown && win.isVisible()) { win.hide(); buildTrayMenu(); }
+    raidAuto.shown = raidAuto.locked = false;
+  }
+}
+
+// Start with Windows (hidden, in the tray), so the minimap is there when a raid starts.
+function applyLoginItem() {
+  if (TEST) return;
+  try {
+    const on = !!store.data.startWithWindows;
+    // run from source: Windows has to be told to start Electron with this folder
+    const opts = app.isPackaged ? { openAtLogin: on, args: ['--hidden'] } : { openAtLogin: on, path: process.execPath, args: [app.getAppPath(), '--hidden'] };
+    if (on || app.getLoginItemSettings(opts).openAtLogin) app.setLoginItemSettings(opts);
+  } catch (e) { /* not available: the shortcut still works */ }
+}
+
+function setLocked(v) {
+  store.data.locked = !!v;
+  store.save();
+  applyLock();
+  send('settings', { settings: store.data });
+}
+
+function createWindow() {
+  let b = validBounds(store.data.window) || defaultBounds();
+  if (args['test-size']) {
+    const m = /^(\d+)x(\d+)$/.exec(String(args['test-size']));
+    if (m) b = Object.assign(defaultBounds(), { width: +m[1], height: +m[2] });
+  }
+  win = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width, height: b.height,
+    minWidth: 240, minHeight: 240,
+    frame: false, resizable: true, maximizable: false, fullscreenable: false,
+    show: false, backgroundColor: '#0c1416', title: 'Tarkov Minimap', icon: iconImage(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      backgroundThrottling: false, // keep drawing while the game has focus
+    },
+  });
+  win.setMenu(null);
+  win.setOpacity(Math.min(1, Math.max(0.25, +store.data.opacity || 1)));
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  if (TEST) win.webContents.on('console-message', (e) => console.log('[renderer]', e.message || ''));
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  win.once('ready-to-show', () => {
+    if (TEST || args.hidden) return;
+    if (args['no-focus']) win.showInactive(); else win.show();
+    applyLock();
+  });
+
+  let saveTimer = null;
+  const saveBounds = () => {
+    if (TEST) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (!win || win.isDestroyed() || win.isMinimized()) return;
+      store.data.window = win.getBounds();
+      store.save();
+    }, 400);
+  };
+  win.on('moved', saveBounds);
+  win.on('resized', saveBounds);
+  win.on('closed', () => { win = null; if (!quitting) app.quit(); });
+}
+
+function buildTrayMenu() {
+  if (!tray) return;
+  const visible = !!win && !win.isDestroyed() && win.isVisible();
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: visible ? 'Hide minimap' : 'Show minimap', click: () => toggleWindow() },
+    { label: 'Lock (click-through)', type: 'checkbox', checked: !!store.data.locked, click: (i) => setLocked(i.checked) },
+    { label: 'Always on top', type: 'checkbox', checked: !!store.data.alwaysOnTop, click: (i) => applySetting('alwaysOnTop', i.checked) },
+    { type: 'separator' },
+    { label: 'Reset window position', click: () => { if (win) { win.setBounds(defaultBounds()); showWindow(true); } } },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+function createTray() {
+  const img = iconImage();
+  if (!img) return;
+  tray = new Tray(img.resize({ width: 16, height: 16 }));
+  tray.setToolTip('Tarkov Minimap');
+  tray.on('click', () => toggleWindow());
+  buildTrayMenu();
+}
+
+// Windows gives a key combination to the first program that asks for it. When one of the built-in
+// defaults is already taken on this PC, the next free alternative is used (and saved) instead.
+const HOTKEY_ALTERNATIVES = {
+  toggle: ['Ctrl+Alt+H', 'Ctrl+Shift+M', 'Alt+Shift+M'],
+  lock: ['Ctrl+Alt+K', 'Ctrl+Shift+L', 'Alt+Shift+L'],
+  zoomIn: ['Ctrl+Alt+PageUp', 'Ctrl+Alt+Right'],
+  zoomOut: ['Ctrl+Alt+PageDown', 'Ctrl+Alt+Left'],
+  nextTarget: ['Ctrl+Alt+B', 'Ctrl+Shift+N'],
+  side: ['Ctrl+Alt+X', 'Ctrl+Shift+E'],
+};
+
+function registerHotkeys() {
+  globalShortcut.unregisterAll();
+  const status = {};
+  const used = new Set();
+  const tryKey = (name, accel) => {
+    if (used.has(accel.toLowerCase())) return false;
+    let ok = false;
+    try { ok = globalShortcut.register(accel, () => onHotkey(name)); } catch (e) { ok = false; }
+    if (ok) used.add(accel.toLowerCase());
+    return ok;
+  };
+  let replaced = false;
+  for (const name of Object.keys(DEFAULTS.hotkeys)) {
+    const accel = String(store.data.hotkeys[name] || '').trim();
+    if (!accel) { status[name] = 'off'; continue; }
+    let ok = tryKey(name, accel);
+    if (!ok && accel === DEFAULTS.hotkeys[name] && !TEST) {
+      const taken = Object.values(store.data.hotkeys).map((v) => String(v || '').toLowerCase());
+      for (const alt of HOTKEY_ALTERNATIVES[name] || []) {
+        if (taken.includes(alt.toLowerCase()) || !tryKey(name, alt)) continue;
+        store.data.hotkeys[name] = alt;
+        ok = replaced = true;
+        break;
+      }
+    }
+    status[name] = ok ? 'ok' : 'failed';
+  }
+  if (replaced) store.save();
+  state.hotkeys = status;
+}
+
+function onHotkey(name) {
+  if (name === 'toggle') toggleWindow();
+  else if (name === 'lock') setLocked(!store.data.locked);
+  else if (name === 'side') {
+    const res = cycleSide();
+    if (res.ok) send('note', { text: res.zone ? 'Exits: ' + res.zone + ' spawn side' : 'Exits: all sides', ms: 2500 });
+  } else send('cmd', { name });
+}
+
+// ---- settings ---------------------------------------------------------------------------------
+
+const SETTABLE = new Set([
+  'opacity', 'alwaysOnTop', 'locked', 'autoMap', 'modeOverride', 'follow', 'rotate', 'style', 'language', 'trashScreenshots',
+  'myExits', 'liveFacing', 'liveMove', 'autoShot', 'autoShotSeconds', 'autoShotTrash', 'autoShotSmart', 'marker', 'packMark', 'exitRead', 'autoQuests',
+  'placeZoom', 'spawnSeconds', 'raidShow', 'startWithWindows', 'compact', 'raidView', 'indoorZoom', 'exitList', 'questFilter.trader', 'questFilter.loyalty',
+  'show.pmc', 'show.scav', 'show.shared', 'show.exitsExtra', 'show.exitsUnlisted', 'show.clock', 'show.transits', 'show.spawns', 'show.bosses', 'show.labels', 'show.questLabels', 'show.extractLabels', 'show.trail', 'show.edges',
+  'hotkeys.toggle', 'hotkeys.lock', 'hotkeys.zoomIn', 'hotkeys.zoomOut', 'hotkeys.nextTarget', 'hotkeys.side',
+]);
+
+function applySetting(key, value) {
+  if (!SETTABLE.has(key)) return false;
+  if (key === 'opacity') value = Math.min(1, Math.max(0.25, +value || 1));
+  if (key === 'autoShotSeconds') value = Math.min(120, Math.max(5, Math.round(+value) || 10));
+  if (key === 'style') value = value === 'tile' ? 'tile' : 'svg';
+  if (key === 'marker') value = value === 'arrow' ? 'arrow' : 'dot';
+  if (key === 'spawnSeconds') value = Math.min(3600, Math.max(0, Math.round(+value) || 0));
+  if (key === 'raidView') value = value === 'auto' ? 'auto' : Math.min(2000, Math.max(0, Math.round(+value) || 0));
+  if (key === 'questFilter.trader') value = String(value || '').slice(0, 60);
+  if (key === 'modeOverride' && !['auto', 'Regular', 'Pve', 'PvpSeason'].includes(value)) value = 'auto';
+  if (key.startsWith('hotkeys.')) value = String(value || '').trim().slice(0, 40);
+  setPath(store.data, key, value);
+  store.save();
+
+  if (key === 'opacity' && win) win.setOpacity(value);
+  else if (key === 'alwaysOnTop') { assertOnTop(); buildTrayMenu(); }
+  else if (key === 'locked') applyLock();
+  else if (key.startsWith('hotkeys.')) { registerHotkeys(); send('status', { status: statusInfo() }); }
+  else if (key === 'language') { data.lang = resolveLang(); refreshData(); }
+  else if (key === 'modeOverride') { send('status', { status: statusInfo() }); send('map', { map: mapInfo() }); send('quests'); }
+  else if (key === 'autoMap') send('map', { map: mapInfo() });
+  else if (key === 'liveFacing' || key === 'liveMove' || key === 'packMark' || key === 'exitRead') { if (key === 'packMark' && !value) clearPack(); startFacing(); }
+  else if (key === 'autoShot') startAutoShot();
+  else if (key === 'startWithWindows') applyLoginItem();
+
+  send('settings', { settings: store.data });
+  return true;
+}
+
+async function refreshData() {
+  const ok = await data.refresh();
+  if (ok) data.prefetchSvgs().catch(() => null);
+  return ok;
+}
+
+// ---- live facing ---------------------------------------------------------------------------------
+
+let offlineJob = null;
+let yawTimer = null, yawPending = null;
+function pushYaw(deg) {
+  yawPending = deg;
+  if (yawTimer) return;
+  yawTimer = setTimeout(() => {
+    yawTimer = null;
+    if (!state.player || yawPending == null) return;
+    state.player.q = quatOfYaw(yawPending);
+    send('yaw', { q: state.player.q });
+  }, 33);
+}
+
+// ---- position between screenshots ---------------------------------------------------------------
+
+let moveTimer = null, posSentAt = 0;
+function pushPosition() {
+  const est = motion.estimate();
+  if (!est || !state.player) return;
+  state.player.x = est.x; state.player.z = est.z; state.player.r = est.r;
+  const now = Date.now();
+  track.add(est.x, est.z, now);
+  if (now - posSentAt < 60) return;
+  posSentAt = now;
+  send('pos', { x: est.x, z: est.z, r: est.r });
+}
+function onMoveKeys(mask, t, quiet) {
+  motion.setKeys(mask, t, quiet);
+  if (motion.moving() && !moveTimer) {
+    moveTimer = setInterval(() => {
+      if (motion.advance(Date.now())) pushPosition();
+      if (!motion.moving()) { clearInterval(moveTimer); moveTimer = null; posSentAt = 0; pushPosition(); }
+    }, 50);
+  }
+}
+
+// The game's own control settings: which keys move the character and whether sprint is tap or hold.
+function gameControls() {
+  if (TEST) return { keyBindings: [{ keyName: 'Sprint', pressType: args['test-sprint-toggle'] ? 'Press' : 'Continuous' }, { keyName: 'Duck', pressType: 'Release' }, { keyName: 'Prone', pressType: 'Release' }, { keyName: 'Walk', pressType: 'Press' }] };
+  try {
+    return JSON.parse(fs.readFileSync(path.join(app.getPath('appData'), 'Battlestate Games', 'Escape from Tarkov', 'Settings', 'Control.ini'), 'utf8').replace(/^\uFEFF/, ''));
+  } catch (e) { return {}; /* defaults: W S A D, hold left Shift */ }
+}
+// in the helper's --keys form
+// The keys the helper is asked to watch: the nine movement keys (only with position estimation
+// on) and, tenth, the key that drops the backpack (only with the backpack mark on).
+function keyArg() {
+  const control = gameControls();
+  let groups = [[], [], [], [], [], [], [], [], []];
+  if (store.data.liveMove) {
+    if (motion) motion.setControls(controlsOf(control));
+    groups = moveKeys(control);
+  }
+  const pack = store.data.packMark !== false ? packKeyOf(control) : null;
+  packTap = new DoubleTap(pack ? pack.timeout * 1000 + 60 : 300, pack ? !pack.double : false);
+  packDown = false;
+  state.packKey = pack ? pack.name : null;
+  groups.push(pack ? [pack.vk] : []);
+  const exitsKey = store.data.exitRead !== false && exitPanel ? exitsKeyOf(control) : null;
+  exitsTap = new DoubleTap(exitsKey ? exitsKey.timeout * 1000 + 60 : 300, exitsKey ? !exitsKey.double : false);
+  exitsDown = false;
+  state.exitsKey = exitsKey ? exitsKey.name : null;
+  groups.push(exitsKey ? [exitsKey.vk] : []);
+  return groups.some((g) => g.length) ? '--keys=' + groups.map((g) => g.join(',')).join(';') : null;
+}
+
+// ---- automatic screenshots ------------------------------------------------------------------------
+// Off unless switched on: the one place where the minimap sends input. bin\shotkey.exe presses the
+// game's screenshot key once (only with the game in front, its pointer hidden and the fire button
+// up); here it is decided when: every so many seconds, while the game's log says a raid is running.
+
+const auto = { timer: null, exe: null, key: null, busy: false, lastAt: 0, press: null, lags: [], info: { state: 'off', taken: 0 } };
+
+// How long before the file appeared (t) the picture was taken. For a picture the minimap asked for
+// that is known from the moment of the key press; the usual value is learned from those.
+function shotLag(t) {
+  const p = auto.press;
+  if (p && !p.used && t - p.t > -100 && t - p.t < 5000) {
+    p.used = true;
+    const ms = Math.max(0, t - p.t - 10); // the game acts on the key within a frame
+    auto.lags.push(ms);
+    if (auto.lags.length > 15) auto.lags.shift();
+    auto.info.taken++;
+    auto.info.lag = Math.round(ms);
+    return { ms, own: true };
+  }
+  auto.lastAt = Math.max(auto.lastAt, t); // one taken by hand counts too: no need for another right away
+  if (auto.lags.length >= 3) return { ms: auto.lags.slice().sort((a, b) => a - b)[auto.lags.length >> 1], own: false };
+  return { ms: SHOT_LAG_MS, own: false };
+}
+
+// Is a picture due? Never more often than the chosen interval. With "only when needed" on, one is
+// taken only once the estimate has drifted: the ring around the position or the doubt about the
+// facing has grown past a threshold, or a minute has passed with any movement at all. Standing
+// still without looking around costs no pictures.
+// Thresholds from replaying the two recorded raids (26 Dec): the same accuracy as a picture every
+// 10 s with 11 % (Ground Zero) to 39 % (Woods) fewer pictures. Looser ones cost accuracy.
+const SMART = { ring: 8, doubt: 12, max: 60, idle: 0.5, idleDoubt: 4.2 }; // metres, degrees, seconds; moved / turned less than this: idle
+function shotDue(now) {
+  const since = now - auto.lastAt;
+  if (since < (store.data.autoShotSeconds || 10) * 1000) return false;
+  if (store.data.autoShotSmart === false) return true;
+  const est = state.player && motion && store.data.liveMove && keysWatched() ? motion.estimate() : null;
+  if (!est) return true; // no position yet, or nothing to judge the drift by: keep the rhythm
+  const doubt = facing && store.data.liveFacing ? facing.doubt() : 0;
+  auto.info.ring = Math.round(est.r * 10) / 10;
+  auto.info.doubt = Math.round(doubt);
+  if (est.r >= SMART.ring || doubt >= SMART.doubt) return true;
+  // while the estimate still looks good, wait up to twice the chosen interval (never less than a minute)
+  const max = Math.max(SMART.max, 2 * (store.data.autoShotSeconds || 10));
+  return since >= max * 1000 && (est.moved > SMART.idle || doubt > SMART.idleDoubt);
+}
+
+// One press of the game's screenshot key (the helper itself refuses unless the game is in front,
+// its pointer hidden and the fire button up). done(true) when the key was pressed.
+function pressShot(done) {
+  if (auto.busy || !auto.exe || !auto.key) { if (done) done(false); return; }
+  auto.busy = true;
+  execFile(auto.exe, ['--vk=' + auto.key.vk], { windowsHide: true, timeout: 4000 }, (err, out) => {
+    auto.busy = false;
+    const said = String(out || '').trim();
+    const m = /^ok (\d+)/.exec(said);
+    const before = auto.info.state;
+    if (m) { auto.lastAt = Date.now(); auto.press = { t: +m[1], used: false }; auto.info.state = 'pressing'; }
+    else auto.info.state = said.startsWith('skip ') ? said.slice(5) : 'failed'; // not now: the next tick tries again
+    if (auto.info.state !== before) send('status', { status: statusInfo() });
+    if (done) done(!!m);
+  });
+}
+function autoShotTick() {
+  const r = state.raid, now = Date.now();
+  if (auto.busy || !auto.exe || !auto.key) return;
+  if (!r.startT || r.endT || now - r.startT > 75 * 60000) { if (auto.info.state !== 'waiting') { auto.info.state = 'waiting'; send('status', { status: statusInfo() }); } return; }
+  if (!shotDue(now)) return;
+  pressShot();
+}
+
+async function startAutoShot() {
+  if (auto.timer) { clearInterval(auto.timer); auto.timer = null; }
+  auto.info = { state: 'off', taken: 0 };
+  if (store.data.autoShot && !TEST) {
+    auto.key = shotKeyOf(gameControls());
+    auto.exe = auto.key ? await ensureHelper(__dirname, 'shotkey') : null;
+    auto.info.key = auto.key ? auto.key.name : null;
+    auto.info.state = !auto.key ? 'no key' : !auto.exe ? 'failed' : 'waiting';
+    if (auto.key && auto.exe && store.data.autoShot) auto.timer = setInterval(autoShotTick, 1000);
+  }
+  send('status', { status: statusInfo() });
+}
+
+function setupFacing() {
+  const saved = store.data.facing || {};
+  motion = new MotionModel(store.data.motion, { yaw: () => facing.heading(), doubt: () => facing.doubt() });
+  motion.on('measured', (speeds) => {
+    store.data.motion = Object.assign({}, speeds, { ring: motion.ratios.slice() });
+    store.save();
+    send('status', { status: statusInfo() });
+  });
+  motion.on('ring', (ratios) => {
+    store.data.motion = Object.assign({}, store.data.motion, { ring: ratios });
+    store.save();
+  });
+  facing = new FacingModel(saved.k);
+  const ctl = gameControls();
+  if (ctl && ctl.MouseSensitivity > 0) facing.setAim(ctl.MouseAimingSensitivity / ctl.MouseSensitivity);
+  facing.on('yaw', pushYaw);
+  facing.on('calibrated', (k) => {
+    store.data.facing = { k, sens: state.sens };
+    store.save();
+    send('status', { status: statusInfo() });
+  });
+}
+
+async function startFacing() {
+  if (mouse) { mouse.removeAllListeners(); mouse.stop(); mouse = null; }
+  state.turning = false;
+  // tests: --test-mouse=<script.js> stands in for the helper, --test-mouse alone runs the real one
+  const fake = TEST && typeof args['test-mouse'] === 'string' ? path.resolve(args['test-mouse']) : null;
+  if (moveTimer) { clearInterval(moveTimer); moveTimer = null; }
+  if (motion) motion.setKeys(0, Date.now());
+  const want = store.data.liveFacing || store.data.liveMove || store.data.packMark !== false || (store.data.exitRead !== false && !!exitPanel);
+  if (!want || (TEST && !args['test-mouse'])) { state.mouseState = 'off'; send('status', { status: statusInfo() }); return; }
+  const exe = fake ? 'node' : await ensureHelper(__dirname);
+  if (!exe) { state.mouseState = 'failed'; send('status', { status: statusInfo() }); return; }
+  // the helper is only told about the keys of the features that are switched on
+  const keys = keyArg();
+  mouse = new MouseWatch(exe, (fake ? [fake] : []).concat(keys ? [keys] : []));
+  mouse.on('move', (n, t) => { if (store.data.liveFacing) facing.move(n, t, store.data.liveMove && motion.sprinting() ? SPRINT_TURN : 1); });
+  // keys that come and go with the game window or its pointer (inventory, menus) were not pressed
+  let gateAt = 0;
+  mouse.on('keys', (mask, t) => {
+    onPackKey(!!(mask & PACK_BIT), t);
+    onExitsKey(!!(mask & EXITS_BIT), t);
+    if (store.data.liveMove) onMoveKeys(mask & (PACK_BIT - 1), t, t - gateAt < 80);
+  });
+  mouse.on('turning', (on) => { state.turning = on; gateAt = Date.now(); send('look', { on: !!on }); });
+  mouse.on('state', (s) => { state.mouseState = s; send('status', { status: statusInfo() }); });
+  mouse.start();
+}
+
+// ---- map tiles kept on disk --------------------------------------------------------------------
+
+const TILE_HOSTS = new Set(['assets.tarkov.dev', 'maps.tarkov.dev']);
+const TILE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const TILE_MISS_MS = 7 * 24 * 60 * 60 * 1000;
+const ONE_PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+function tilePlace(host, pathname) {
+  if (!TILE_HOSTS.has(host) || !/^\/[\w\-./]+\.(png|jpe?g|webp)$/i.test(pathname) || pathname.includes('..')) return null;
+  return path.join(data.cacheDir, 'tiles', host, ...pathname.split('/').filter(Boolean));
+}
+
+// -> { status, body?, type? }; reads the saved copy, otherwise downloads and saves it
+async function getTile(host, pathname) {
+  const file = tilePlace(host, pathname);
+  if (!file) return { status: 400 };
+  const type = TILE_TYPES[path.extname(file).slice(1).toLowerCase()];
+  try { return { status: 200, type, body: await fs.promises.readFile(file) }; } catch (e) { /* not saved yet */ }
+  try { if (Date.now() - (await fs.promises.stat(file + '.none')).mtimeMs < TILE_MISS_MS) return { status: 404 }; } catch (e) { /* not known missing */ }
+  let res;
+  try { res = await net.fetch('https://' + host + pathname, { cache: 'no-store' }); } catch (e) { return { status: 504 }; } // no connection; kept on disk by the minimap itself, not a second time by the browser cache
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  if (!res.ok) {
+    if (res.status === 404 || res.status === 403) await fs.promises.writeFile(file + '.none', '').catch(() => null); // no such tile
+    return { status: res.status >= 500 ? 504 : 404 }; // server trouble is "not available right now", not "no such tile"
+  }
+  const body = Buffer.from(await res.arrayBuffer());
+  const tmp = file + '.' + process.pid + '.tmp';
+  try { await fs.promises.writeFile(tmp, body); await fs.promises.rename(tmp, file); } catch (e) { fs.promises.unlink(tmp).catch(() => null); }
+  return { status: 200, type, body, fetched: true };
+}
+
+function registerTileProtocol() {
+  protocol.handle('mmtile', async (request) => {
+    let u;
+    try { u = new URL(request.url); } catch (e) { return new Response(null, { status: 400 }); }
+    const t = await getTile(u.hostname, u.pathname).catch(() => ({ status: 500 }));
+    // No connection and not saved yet: answer with a 1x1 picture, which the map view reads as
+    // "fall back to the coarser tiles that are saved".
+    if (t.status === 504 || t.status === 500) return new Response(ONE_PIXEL, { status: 200, headers: { 'content-type': 'image/png', 'cache-control': 'no-store' } });
+    if (t.status !== 200) return new Response(null, { status: t.status });
+    return new Response(t.body, { status: 200, headers: { 'content-type': t.type, 'cache-control': 'max-age=86400' } });
+  });
+}
+
+// Maps that only exist as picture tiles (no drawn version) are fetched up front so that every map
+// opens without a connection. Drawn maps are saved whole by prefetchSvgs().
+async function saveTileMapsForOffline() {
+  const marker = path.join(data.cacheDir, 'tiles', 'offline.json');
+  let done = {};
+  try { done = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e) { /* first time */ }
+  const jobs = [];
+  for (const def of data.mapDefs) {
+    if (def.svgPath || !def.tilePath || !def.bounds) continue;
+    const rect = Geo.createProjection(def).rectOf(def.bounds);
+    const T = def.tileSize || 256;
+    for (const tpl of [def.tilePath].concat((def.layers || []).map((l) => l.tilePath).filter(Boolean))) {
+      if (done[tpl]) continue;
+      const list = [];
+      for (let z = def.minZoom || 0; z <= (def.maxZoom || 5); z++) {
+        const span = T / Math.pow(2, z);
+        const x0 = Math.floor(rect.u0 / span), x1 = Math.floor((rect.u0 + rect.w - 1e-9) / span);
+        const y0 = Math.floor(rect.v0 / span), y1 = Math.floor((rect.v0 + rect.h - 1e-9) / span);
+        if (list.length + (x1 - x0 + 1) * (y1 - y0 + 1) > 350) break; // deeper zoom levels are saved as they are viewed
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) list.push(tpl.replace('{z}', z).replace('{x}', x).replace('{y}', y));
+      }
+      jobs.push({ tpl, list });
+    }
+  }
+  for (const job of jobs) {
+    let failed = false, i = 0;
+    const worker = async () => {
+      while (i < job.list.length && !failed) {
+        let u;
+        try { u = new URL(job.list[i++]); } catch (e) { continue; }
+        const t = await getTile(u.hostname, u.pathname).catch(() => ({ status: 500 }));
+        if (t.status === 200) state.offline.tiles++;
+        else if (t.status !== 404) failed = true; // offline or server trouble: try again next start
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    if (failed) return;
+    done[job.tpl] = job.list.length;
+    try { fs.mkdirSync(path.dirname(marker), { recursive: true }); fs.writeFileSync(marker, JSON.stringify(done)); } catch (e) { /* retried next start */ }
+  }
+  state.offline.done = true;
+}
+
+// ---- IPC --------------------------------------------------------------------------------------
+
+function registerIpc() {
+  ipcMain.handle('mm:init', () => ({
+    settings: store.data,
+    maps: data.mapList(),
+    map: mapInfo(),
+    player: state.player,
+    trail: state.trail,
+    status: statusInfo(),
+    raid: raidInfo(),
+    pack: state.pack,
+    friends: party ? party.peers() : [],
+    look: !!state.turning,
+    ready: state.ready,
+  }));
+
+  // Before a raid: every map with open quests, ranked by what they pay.
+  ipcMain.handle('mm:plan', () => {
+    if (typeof data.planFor !== 'function') return [];
+    const mode = currentMode();
+    const dm = dataMode(mode);
+    const active = tracker.activeIds(mode, userBucket('manual', mode), data.knownTaskIds(dm));
+    const done = new Set(Object.keys(userBucket('done', mode)).concat(Object.keys(userBucket('auto', mode))));
+    return data.planFor(dm, active, done);
+  });
+  ipcMain.handle('mm:party', (e, action, arg) => partyAction(String(action), arg));
+  ipcMain.handle('mm:exit-number', (e, id, n) => setExitNumber(String(id), n));
+  ipcMain.handle('mm:exit-not-mine', (e, id) => exitNotMine(String(id)));
+  ipcMain.handle('mm:exit-side', () => cycleSide());
+  ipcMain.handle('mm:pack-clear', () => clearPack());
+
+  ipcMain.handle('mm:raid', () => raidInfo());
+
+  ipcMain.handle('mm:facing-reset', () => {
+    store.data.facing = { k: null, sens: null };
+    store.save();
+    if (facing) { facing.k = null; facing.obs = []; }
+    send('status', { status: statusInfo() });
+  });
+
+  ipcMain.handle('mm:map', async (e, key) => {
+    const mode = dataMode(currentMode());
+    const apiMapId = state.detected && state.detected.key === key ? state.detected.apiMapId : null;
+    const bundle = await data.mapBundle(String(key), mode, apiMapId);
+    if (bundle) {
+      const v = data.mapVariant(String(key), mode, apiMapId);
+      bundle.spawns = spawnPlaces(v ? exitRules.forMap(v.nameId) : null); // where PMCs can start on this map
+      bundle.bosses = v && bossData ? bossPlaces(bossData, v.nameId) : [];   // where bosses can start
+    }
+    return bundle;
+  });
+
+  ipcMain.handle('mm:quests', () => questsPayload());
+  ipcMain.handle('mm:quest-index', () => data.questIndex(dataMode(currentMode())));
+
+  ipcMain.handle('mm:set', (e, key, value) => applySetting(String(key), value));
+
+  ipcMain.handle('mm:select-map', (e, key) => {
+    if (key == null) {
+      store.data.autoMap = true;
+    } else if (data.def(String(key))) {
+      store.data.autoMap = false;
+      store.data.manualMap = String(key);
+    }
+    store.save();
+    send('settings', { settings: store.data });
+    send('map', { map: mapInfo() });
+    return mapInfo();
+  });
+
+  ipcMain.handle('mm:quest-active', (e, id, on) => {
+    userBucket('manual', currentMode())[String(id)] = { on: !!on, t: Date.now() };
+    userFile.save();
+    send('quests');
+  });
+
+  ipcMain.handle('mm:objective-done', (e, id, done) => {
+    const mode = currentMode();
+    id = String(id);
+    const bucket = userBucket('done', mode);
+    if (done) bucket[id] = Date.now();
+    else {
+      // unticked: also what the minimap worked out by itself, and it does not come straight back
+      delete bucket[id];
+      delete userBucket('auto', mode)[id];
+      delete userBucket('checked', mode)[id];
+      progress.forget(id, Date.now());
+    }
+    userFile.save();
+    send('quests');
+  });
+
+  ipcMain.handle('mm:zoom', (e, key, ppm) => {
+    if (data.def(String(key)) && isFinite(ppm) && ppm > 0) { store.data.zoom[String(key)] = Math.round(ppm * 1000) / 1000; store.save(); }
+  });
+
+  ipcMain.handle('mm:window', (e, action) => {
+    if (!win) return;
+    if (action === 'hide') { win.hide(); buildTrayMenu(); }
+    else if (action === 'quit') { quitting = true; app.quit(); }
+    else if (action === 'lock') setLocked(true);
+    else if (action === 'unlock') setLocked(false);
+  });
+
+  ipcMain.handle('mm:choose-dir', async (e, kind) => {
+    if (kind !== 'screens' && kind !== 'logs') return null;
+    const current = kind === 'screens' ? state.paths.screens : state.paths.logs;
+    const res = await dialog.showOpenDialog(win, {
+      title: kind === 'screens' ? 'Choose the Tarkov Screenshots folder' : 'Choose the Tarkov Logs folder',
+      defaultPath: current || undefined,
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    if (kind === 'screens') { store.data.screenshotsDir = res.filePaths[0]; store.save(); startScreens(); }
+    else { store.data.logsDir = res.filePaths[0]; store.save(); await startLogs(true); send('map', { map: mapInfo() }); send('quests'); }
+    send('status', { status: statusInfo() });
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('mm:refresh-data', async () => {
+    const ok = await refreshData();
+    if (ok && !state.detected && state.paths.logsOk) { await startLogs(false); send('map', { map: mapInfo() }); send('raid', { raid: raidInfo() }); send('quests'); send('status', { status: statusInfo() }); }
+    return ok;
+  });
+
+  ipcMain.handle('mm:rescan-logs', async () => {
+    await startLogs(true);
+    send('status', { status: statusInfo() });
+    send('map', { map: mapInfo() });
+    send('quests');
+    return tracker.summary();
+  });
+
+  ipcMain.handle('mm:open', (e, url) => {
+    try {
+      const u = new URL(String(url));
+      if (u.protocol === 'https:' && /(^|\.)(tarkov\.dev|fandom\.com)$/.test(u.hostname)) shell.openExternal(u.toString());
+    } catch (err) { /* not a URL */ }
+  });
+}
+
+// ---- test mode: render off-screen and save a picture of the window ---------------------------
+
+async function runTestShot() {
+  const out = path.resolve(String(args['test-shot']));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 20000);
+    ipcMain.once('mm:test-ready', () => { clearTimeout(timer); resolve(); });
+  });
+  await wait(400);
+  if (args['test-script']) {
+    const code = fs.readFileSync(path.resolve(String(args['test-script'])), 'utf8');
+    try {
+      const res = await win.webContents.executeJavaScript('(async () => {' + code + '\n})()', true);
+      if (res !== undefined) console.log('[test-script]', typeof res === 'string' ? res : JSON.stringify(res));
+    } catch (e) { console.log('[test-script error]', e && e.message); }
+    await wait(+args['test-wait'] || 900);
+  }
+  if (args['test-offline-save'] && offlineJob) await offlineJob;
+  console.log('[main]', JSON.stringify({ motion: motion ? { speed: motion.speed, est: motion.estimate(), check: state.lastCheck || null } : null, raid: raidInfo(), raidStart: state.raid.startT, facing: statusInfo().facing, k: facing ? facing.k : null, sens: state.sens, offline: state.offline, player: state.player }));
+  // A hidden window paints lazily: the first capture wakes it up, the second one is current.
+  await win.webContents.capturePage(undefined, { stayHidden: true });
+  await wait(350);
+  const img = await win.webContents.capturePage(undefined, { stayHidden: true });
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, img.toPNG());
+  const dbg = await win.webContents.executeJavaScript('window.__mmDebug ? JSON.stringify(window.__mmDebug()) : "{}"', true).catch(() => '{}');
+  console.log('[debug]', dbg);
+  console.log('[shot]', out, img.getSize());
+  quitting = true;
+  app.quit();
+}
+
+// ---- startup ----------------------------------------------------------------------------------
+
+async function boot() {
+  const userData = app.getPath('userData');
+  store = new JsonFile(path.join(userData, 'settings.json'), DEFAULTS);
+  // 26 Dec 2026: the raid view became "by map". A stored 160 was the old default, never a choice.
+  if (store.data.raidViewV !== 2) { if (store.data.raidView === 160) store.data.raidView = 'auto'; store.data.raidViewV = 2; store.save(); }
+  userFile = new JsonFile(path.join(userData, 'quests.json'), { manual: {}, done: {} });
+  if (args['screens-dir']) store.data.screenshotsDir = path.resolve(String(args['screens-dir']));
+  if (args['logs-dir']) store.data.logsDir = path.resolve(String(args['logs-dir']));
+  if (args.map) { store.data.autoMap = false; store.data.manualMap = String(args.map); }
+
+  state.gameLang = detectGameLang();
+  data = new DataStore({
+    cacheDir: path.join(userData, 'mapdata'),
+    bundledDir: path.join(__dirname, 'data'),
+    fetch: (url) => net.fetch(url, { cache: 'no-cache' }),
+    lang: resolveLang(),
+  });
+  data.on('status', (s) => {
+    state.dataStatus = { loading: !!s.loading, error: s.error || null };
+    send('status', { status: statusInfo() });
+  });
+  data.on('updated', () => {
+    rebuildQuestState();
+    // before the logs are read the current map is not known yet; boot() sends 'data' once it is
+    if (state.ready) send('data', { maps: data.mapList(), map: mapInfo(), status: statusInfo() });
+  });
+  data.loadCached();
+  try { exitRules = new ExitRules(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'exit-rules.json'), 'utf8'))); } catch (e) { /* every exit stays visible */ }
+  try { progress = new Progress(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'plant-times.json'), 'utf8')).times); } catch (e) { /* planting takes the usual time then */ }
+  try { exitOrder = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'exit-order.json'), 'utf8')); } catch (e) { /* no numbers then */ }
+  try { bossData = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'boss-spawns.json'), 'utf8')); } catch (e) { /* no boss places then */ }
+  applyLoginItem();
+  partyStart();
+  setupFacing();
+  registerTileProtocol();
+
+  registerIpc();
+  createWindow();
+  if (!TEST) {
+    createTray();
+    registerHotkeys();
+  }
+  if (TEST && args['test-friends']) {
+    // made-up friends for a look at how they are drawn
+    setInterval(() => { try { send('friends', { friends: JSON.parse(fs.readFileSync(path.resolve(String(args['test-friends'])), 'utf8')).map((f) => Object.assign({ seen: Date.now() - (f.ago || 0) }, f)) }); } catch (e) { /* no file */ } }, 1500);
+  }
+
+  // First run: nothing cached yet, so the download has to finish before maps can be resolved.
+  if (!data.hasData()) await refreshData();
+  await startLogs(false);
+  startScreens();
+  state.ready = true;
+  send('data', { maps: data.mapList(), map: mapInfo(), status: statusInfo() });
+  send('player', { player: state.player, trail: state.trail });
+  restoreRaidNow();
+  setInterval(saveRaidNow, 2000);
+  setInterval(recheckFolders, 5000);
+  if (exitPanel && !TEST) exitPanel.ensureHelper(__dirname).catch(() => null); // the reader of the exit list, built once if it is not there
+  send('raid', { raid: raidInfo() });
+  if (state.pack) send('pack', { pack: state.pack });
+  if (inRaid()) raidWindow(true); // started in the middle of a raid: the same view as if it had been there from the start
+  startFacing();
+  startAutoShot();
+  if (!TEST || args['test-offline-save']) offlineJob = saveTileMapsForOffline().catch(() => null);
+
+  if (data.hasData() && data.isStale() && !args['no-refresh']) refreshData();
+  else data.prefetchSvgs().catch(() => null);
+
+  // A small record of what this start found, for troubleshooting.
+  if (!TEST) {
+    try {
+      fs.writeFileSync(path.join(userData, 'last-start.json'), JSON.stringify({
+        at: new Date().toISOString(), map: mapInfo(), status: statusInfo(), quests: tracker.summary(),
+        raid: Object.assign({}, raidInfo(), { started: state.raid.startT ? new Date(state.raid.startT).toISOString() : null }),
+      }, null, 2));
+    } catch (e) { /* not important */ }
+  }
+
+  if (TEST) runTestShot();
+}
+
+if (!TEST && !app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showWindow(true));
+  app.whenReady().then(boot);
+  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => { quitting = true; });
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
+    if (logs) logs.stop();
+    if (shots) shots.stop();
+    if (mouse) mouse.stop();
+    if (auto.timer) clearInterval(auto.timer);
+    if (store) store.flush();
+    if (userFile) userFile.flush();
+  });
+}

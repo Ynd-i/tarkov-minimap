@@ -1,0 +1,21 @@
+{
+ "note": "The order in which the game numbers a raid's exits in its own list (EXFIL01, EXFIL02, ...), per map and spawn side (\"*\" = every side). No public data holds it: each entry is copied from the game's list.",
+ "maps": {
+  "sandbox": {
+   "*": [
+    "sandbox_vexit",
+    "unity_free_exit",
+    "nakatani_stairs_free_exit",
+    "sniper_exit"
+   ]
+  },
+  "sandbox_high": {
+   "*": [
+    "sandbox_vexit",
+    "unity_free_exit",
+    "nakatani_stairs_free_exit",
+    "sniper_exit"
+   ]
+  }
+ }
+}

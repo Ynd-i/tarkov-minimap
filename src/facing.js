@@ -1,0 +1,337 @@
+'use strict';
+// Live facing between screenshots.
+//
+// A screenshot gives the true heading. After it, a small helper program reports how far the mouse
+// moved sideways while the game view was being turned, and the heading is advanced by
+// (mouse counts x degrees-per-count). Degrees-per-count depends on the game's sensitivity, the
+// mouse DPI and the gear worn, so it is not configured but measured: every pair of screenshots with
+// a turn in between shows how many counts that turn took.
+
+const fs = require('fs');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
+const { EventEmitter } = require('events');
+
+const wrap180 = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
+const median = (a) => {
+  const s = a.slice().sort((x, y) => x - y);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+// Unity quaternion [x, y, z, w] -> compass-style yaw in degrees (0 = +Z, clockwise seen from above)
+function yawOf(q) {
+  if (!q || q.length !== 4) return null;
+  const fx = 2 * (q[3] * q[1] + q[0] * q[2]);
+  const fz = 1 - 2 * (q[0] * q[0] + q[1] * q[1]);
+  if (Math.hypot(fx, fz) < 0.02) return null; // looking straight up or down: no compass direction
+  return (Math.atan2(fx, fz) * 180) / Math.PI;
+}
+function quatOfYaw(deg) {
+  const h = (deg * Math.PI) / 360;
+  return [0, Math.sin(h), 0, Math.cos(h)];
+}
+
+const HISTORY_MS = 6000;   // how far back mouse movement can be re-assigned to "after the screenshot"
+const SHOT_LAG_MS = 300;   // the picture is taken about this long before its file appears (measured in a recorded raid)
+const SPRINT_TURN = 0.5;   // while sprinting the game turns the view half as far per mouse count (same recording)
+const KEEP = 7;            // measurements the estimate is the median of
+const SETTLED = 5;         // with this many that agree the value stands: single pairs no longer move it
+const AGREE = 0.04;        // how closely a new measurement has to match the ones before it
+const STILL = 40;          // mouse counts that do not yet turn the view noticeably
+const PAIRS = 24;          // pairs of screenshots kept for working out the turning speed together
+const K_RANGE = [0.004, 0.8]; // degrees per mouse count that make sense at all
+// how far the heading may be off: a base, a part of the net turn and a part of all the turning done
+// since the screenshot (sized on a recorded raid, see README)
+const DOUBT = { base: 3, net: 0.04, travel: 0.012 };
+const BIG = 25;            // degrees: a miss at a screenshot that is worth explaining
+const SHOT_JITTER_S = 0.06; // how exactly the moment of a picture is known, seconds
+
+class FacingModel extends EventEmitter {
+  // k: degrees of turn per mouse count, or null while unknown
+  constructor(k) {
+    super();
+    this.k = k > 0 ? k : null;
+    // a stored value was settled before: it stands until the pairs together say otherwise
+    this.obs = this.k ? new Array(SETTLED).fill(this.k) : [];
+    this.C = 0;        // counted sideways movement so far (signed)
+    this.A = 0;        // same, direction ignored
+    this.hist = [];    // recent [t, counts]
+    this.base = null;  // last screenshot: { yaw, C, A, t }
+    this.pairs = [];   // recent pairs of screenshots: [counts, travel, turned]
+    this.turning = false;
+    this.P = 0;        // mouse counts as they came, made while not sprinting...
+    this.S = 0;        // ...and while sprinting (for telling afterwards what went wrong)
+    this.aim = null;   // how much slower the view turns while aiming (the game's two sensitivity settings)
+  }
+
+  // ratio: aiming sensitivity / plain sensitivity as set in the game, e.g. 0.5 / 0.7
+  setAim(ratio) { this.aim = ratio > 0 && ratio < 1 ? ratio : null; }
+
+  reset() { this.base = null; } // new raid: nothing is known until the next screenshot
+
+  // counts: sideways mouse movement; scale: how much of it turns the view (less while sprinting)
+  move(counts, t, scale) {
+    const sprint = scale > 0 && scale !== 1, raw = counts;
+    if (sprint) { counts *= scale; this.S += raw; } else this.P += raw;
+    this.C += counts;
+    this.A += Math.abs(counts);
+    this.hist.push([t, counts, raw, sprint]);
+    while (this.hist.length && this.hist[0][0] < t - HISTORY_MS) this.hist.shift();
+    const y = this.yaw();
+    if (y != null) this.emit('yaw', y);
+  }
+
+  // The heading right now, or null when it cannot be told (no screenshot yet or not calibrated).
+  yaw() {
+    if (!this.base || !this.k) return null;
+    return wrap180(this.base.yaw + this.k * (this.C - this.base.C));
+  }
+
+  // The heading to move along: yaw(), and before the turning speed is measured the heading of the
+  // last screenshot for as long as the mouse has not turned the view since.
+  heading() {
+    if (!this.base) return null;
+    if (this.k) return this.yaw();
+    return this.A - this.base.A <= STILL ? this.base.yaw : null;
+  }
+
+  // How many degrees heading() may be off by: a little always, more the further the view was
+  // turned since the screenshot (the measured turning speed is only so exact).
+  doubt() {
+    if (!this.base) return 180;
+    if (!this.k) return 5;
+    const net = Math.abs(this.k * (this.C - this.base.C)), travel = this.k * (this.A - this.base.A);
+    return Math.min(180, DOUBT.base + (this.obs.length >= 3 ? DOUBT.net : 2 * DOUBT.net) * net + DOUBT.travel * travel);
+  }
+
+  // A screenshot taken at time t (ms) shows the true heading. Returns how the heading shown just
+  // before compared with it: { turned, off } in degrees, or null when there was nothing to compare.
+  // A miss of more than 25 degrees also carries why: see explain().
+  // lag: how long before t the picture was really taken, when that is known.
+  shot(yawDeg, t, lag) {
+    if (yawDeg == null) return null;
+    const known = lag >= 0;
+    const at = t - (known ? lag : SHOT_LAG_MS);
+    // the stretch in which the picture was taken: narrow when the minimap pressed the key itself,
+    // otherwise anywhere in the third of a second before the file appeared
+    const from = known ? at - 50 : t - 320, to = known ? at + 50 : t + 30;
+    let c = this.C, a = this.A, p = this.P, s = this.S, busy = 0, near = 0;
+    for (const [ht, n, raw, sprint] of this.hist) {
+      if (ht > at) { c -= n; a -= Math.abs(n); if (sprint) s -= raw; else p -= raw; } // moved after the picture was taken
+      if (ht > from && ht <= to) busy += Math.abs(n);           // moving while the picture was taken
+      if (ht > at - 150 && ht <= at + 150) near += Math.abs(n); // how fast the view was turning around that moment
+    }
+    const prev = this.base;
+    const rate = this.k ? (this.k * near) / 0.3 : 0;            // degrees per second
+    let check = null;
+    if (prev && this.k) {
+      check = { turned: this.k * (c - prev.C), off: wrap180(yawDeg - (prev.yaw + this.k * (c - prev.C))) };
+      if (Math.abs(check.off) > BIG) check.why = this.explain(check.off, yawDeg - prev.yaw, p - prev.P, s - prev.S, Math.max(rate, prev.rate || 0), t - prev.t);
+    }
+    this.base = { yaw: yawDeg, C: c, A: a, P: p, S: s, t, busy, rate };
+    // When exactly the game took the picture is not known to the millisecond, so a pair teaches
+    // something only if the mouse was nearly still while each of the two was taken.
+    if (prev && busy + (prev.busy || 0) <= 0.06 * Math.abs(c - prev.C)) this.learn(c - prev.C, a - prev.A, wrap180(yawDeg - prev.yaw), t - prev.t);
+    const y = this.yaw();
+    if (y != null) this.emit('yaw', y);
+    return check;
+  }
+
+  // Why the heading was far off at a screenshot: the one other reading of the same mouse movement
+  // that would have put it right, if there is one.
+  //   'sprint-off'  the keys said sprinting, the view turned as if not (out of breath, held up)
+  //   'sprint-on'   the view turned at half speed throughout, as when sprinting, unseen by the keys
+  //   'aim'         the view turned at the aiming sensitivity
+  //   'gap'         more than half a minute without a screenshot
+  //   'timing'      the view was turning fast while one of the two pictures was taken
+  //   'unknown'     none of these
+  // off: the miss; turned: the true turn; plain, sprint: mouse counts made while not sprinting and
+  // while sprinting; rate: degrees per second around the pictures; ms: time between them.
+  explain(off, turned, plain, sprint, rate, ms) {
+    const k = this.k, all = plain + sprint;
+    const tries = [];
+    if (sprint) tries.push(['sprint-off', k * all]);
+    if (plain) tries.push(['sprint-on', k * SPRINT_TURN * all]);
+    if (this.aim && plain) tries.push(['aim', k * (this.aim * plain + SPRINT_TURN * sprint)]);
+    let best = null;
+    for (const [name, pred] of tries) {
+      const left = Math.abs(wrap180(turned - pred));
+      if (left <= Math.max(8, 0.25 * Math.abs(off)) && (!best || left < best.left)) best = { name, left };
+    }
+    if (best) return best.name;
+    if (ms > 30000) return 'gap';
+    if (rate * SHOT_JITTER_S >= 0.5 * Math.abs(off)) return 'timing';
+    return 'unknown';
+  }
+
+  // counts: net sideways movement between two screenshots, travel: the same with direction ignored,
+  // turned: heading change (-180..180), ms: time between them.
+  learn(counts, travel, turned, ms) {
+    if (Math.abs(counts) < 150 || ms > 180000) return false;
+    if (ms <= 60000) { this.pairs.push([counts, travel, turned]); if (this.pairs.length > PAIRS) this.pairs.shift(); }
+    let seen = null;
+    if (this.obs.length < SETTLED) {
+      const oneWay = Math.abs(counts) >= 0.8 * travel;
+      if (ms <= 30000 && oneWay && Math.abs(turned) >= 20 && Math.abs(turned) <= 160 && Math.sign(counts) === Math.sign(turned)) {
+        // one steady turn of less than half a circle, a few seconds apart: no guessing needed
+        seen = turned / counts;
+      } else if (this.k) {
+        // anything else only counts when it closely agrees with what is already known
+        const expected = this.k * counts;
+        const off = wrap180(turned - expected);
+        if (Math.abs(expected) >= 25 && this.k * travel <= 1440 && Math.abs(off) <= Math.max(3, 0.03 * Math.abs(expected))) seen = (expected + off) / counts;
+      }
+      // a value that disagrees with what there is so far settles nothing by itself
+      if (seen > 0 && this.k && Math.abs(seen / this.k - 1) > AGREE) seen = null;
+    }
+    if (seen > 0) {
+      this.obs.push(seen);
+    } else {
+      // No single pair tells, or the value is settled: only the recent pairs together can change it,
+      // when several agree among themselves on a clearly different turning speed. Aiming and scopes
+      // make the view turn less per count and nothing makes it turn more, so a lower value has to
+      // be beyond doubt: many pairs for it and none left that fits the value in use.
+      const together = this.solve(this.k ? 4 : 3);
+      if (!together) return false;
+      if (this.k) {
+        const change = median(together) / this.k;
+        if (Math.abs(change - 1) <= 0.15) return false;
+        if (change < 1 && (together.length < 8 || this.agreeing(this.k) > 0)) return false;
+      }
+      this.obs = together.slice(-KEEP);
+    }
+    this.k = median(this.obs);
+    this.emit('calibrated', this.k);
+    return true;
+  }
+
+  // How many of the recent pairs fit a turning speed of k.
+  agreeing(k) {
+    let n = 0;
+    for (const [c, a, d] of this.pairs) {
+      const expected = k * c;
+      if (Math.abs(expected) < 15 || k * a > 1440) continue;
+      if (Math.abs(wrap180(d - expected)) <= Math.max(3, 0.04 * Math.abs(expected))) n++;
+    }
+    return n;
+  }
+
+  // The turning speed most of the recent pairs agree on: each pair says "this many counts turned
+  // the view by this much, give or take whole circles". Returns the values of the pairs that agree
+  // (at least `min` of them, and clearly more than for any other speed), or null.
+  solve(min) {
+    const P = this.pairs;
+    let best = null;
+    const scored = [];
+    for (const [c0, , d0] of P) {
+      for (const n of [0, -1, 1]) {
+        const k = (d0 + 360 * n) / c0;
+        if (!(k >= K_RANGE[0] && k <= K_RANGE[1])) continue;
+        const ks = [];
+        for (const [c, a, d] of P) {
+          const expected = k * c;
+          if (Math.abs(expected) < 15 || k * a > 1440) continue; // too small a turn to tell, or too much back and forth
+          const off = wrap180(d - expected);
+          if (Math.abs(off) <= Math.max(3, 0.04 * Math.abs(expected))) ks.push((expected + off) / c);
+        }
+        scored.push({ k, ks });
+        if (!best || ks.length > best.ks.length) best = { k, ks };
+      }
+    }
+    if (!best || best.ks.length < min) return null;
+    let other = 0;
+    for (const s of scored) if (Math.abs(s.k / best.k - 1) > 0.06 && s.ks.length > other) other = s.ks.length;
+    return best.ks.length >= other + 2 ? best.ks : null;
+  }
+
+  // The game's sensitivity setting changed: turning speed scales with it.
+  rescale(factor) {
+    if (!(factor > 0) || !this.k) return;
+    this.k *= factor;
+    this.obs = this.obs.map((o) => o * factor);
+    this.emit('calibrated', this.k);
+  }
+}
+
+// ---- the helper program ---------------------------------------------------------------------
+
+const CSC = ['Framework64', 'Framework'].map((f) => path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', f, 'v4.0.30319', 'csc.exe'));
+
+// Builds bin/mousewatch.exe from native/mousewatch.cs when it is missing or older than its source.
+// name: 'mousewatch' (listens) or 'shotkey' (presses the screenshot key; only built when asked for)
+function ensureHelper(root, name) {
+  name = name || 'mousewatch';
+  const exe = path.join(root, 'bin', name + '.exe');
+  const src = path.join(root, 'native', name + '.cs');
+  return new Promise((resolve) => {
+    let fresh = false;
+    try { fresh = fs.statSync(exe).mtimeMs >= fs.statSync(src).mtimeMs; } catch (e) { fresh = fs.existsSync(exe) && !fs.existsSync(src); }
+    if (fresh) return resolve(exe);
+    const csc = CSC.find((c) => fs.existsSync(c));
+    if (!csc || !fs.existsSync(src)) return resolve(fs.existsSync(exe) ? exe : null);
+    fs.mkdirSync(path.dirname(exe), { recursive: true });
+    execFile(csc, ['-nologo', '-optimize+', '-platform:anycpu', '-out:' + exe, src], { windowsHide: true }, (err) => resolve(err && !fs.existsSync(exe) ? null : exe));
+  });
+}
+
+class MouseWatch extends EventEmitter {
+  constructor(exe, args) {
+    super();
+    this.exe = exe;
+    this.args = args || [];
+    this.child = null;
+    this.stopped = true;
+    this.restarts = 0;
+  }
+
+  start() {
+    if (this.child || !this.exe) return;
+    this.stopped = false;
+    let child;
+    try {
+      child = spawn(this.exe, this.args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    } catch (e) {
+      this.emit('state', 'failed');
+      return;
+    }
+    this.child = child;
+    let buf = '';
+    child.stdout.setEncoding('ascii');
+    child.stdout.on('data', (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (line === 'ready') { this.restarts = 0; this.emit('state', 'listening'); }
+        else if (line[0] === 'd') { const n = parseInt(line.slice(2), 10); if (n) this.emit('move', n, Date.now()); }
+        else if (line[0] === 's') this.emit('turning', line.slice(2) === '1');
+        else if (line[0] === 'k') this.emit('keys', parseInt(line.slice(2), 10) || 0, Date.now());
+      }
+    });
+    child.on('error', () => {
+      if (this.child !== child || child.pid) return; // a running helper reports problems through 'exit'
+      this.child = null;                            // could not be started at all: no 'exit' follows
+      if (!this.stopped) this.emit('state', 'failed');
+    });
+    child.on('exit', () => {
+      this.child = null;
+      if (this.stopped) return;
+      this.emit('state', 'stopped');
+      if (this.restarts++ < 3) setTimeout(() => { if (!this.stopped) this.start(); }, 2000 * this.restarts);
+      else this.emit('state', 'failed');
+    });
+  }
+
+  stop() {
+    this.stopped = true;
+    const c = this.child;
+    this.child = null;
+    if (!c) return;
+    try { c.stdin.end(); } catch (e) { /* already gone */ }  // the helper leaves when its input closes
+    setTimeout(() => { try { c.kill(); } catch (e) { /* already gone */ } }, 500);
+  }
+}
+
+module.exports = { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, wrap180, SHOT_LAG_MS, SPRINT_TURN, DOUBT, BIG };

@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: mmtile:">
+<title>Tarkov Minimap</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" class="app">
+
+  <header id="bar" class="bar">
+    <button id="btn-map" class="pill" title="Choose map">
+      <span id="map-name">Loading</span>
+      <svg viewBox="0 0 10 10" class="caret"><path d="M2 3.5 5 6.5 8 3.5"/></svg>
+    </button>
+    <div class="grip"></div>
+    <button id="btn-quests" class="ib" title="Quests">
+      <svg viewBox="0 0 16 16" class="ic"><path d="M2.5 4.2 3.7 5.4 5.8 3.2"/><path d="M2.5 9.4 3.7 10.6 5.8 8.4"/><path d="M8.2 4.4h5.3M8.2 9.6h5.3M8.2 13h5.3"/></svg>
+      <span id="quest-count" class="badge" hidden></span>
+    </button>
+    <button id="btn-follow" class="ib" title="Keep the map centred on me">
+      <svg viewBox="0 0 16 16" class="ic"><circle cx="8" cy="8" r="4.2"/><path d="M8 1.5v2.3M8 12.2v2.3M1.5 8h2.3M12.2 8h2.3"/><circle cx="8" cy="8" r="1" class="fill"/></svg>
+    </button>
+    <button id="btn-rotate" class="ib" title="Turn the map so the way I face is up">
+      <svg viewBox="0 0 16 16" class="ic"><path d="M8 2.2 12.2 13 8 10.6 3.8 13Z"/></svg>
+    </button>
+    <button id="btn-lock" class="ib" title="Lock: mouse clicks pass through to the game">
+      <svg viewBox="0 0 16 16" class="ic"><rect x="3.5" y="7.2" width="9" height="6.3" rx="1.2"/><path d="M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9"/></svg>
+    </button>
+    <button id="btn-settings" class="ib" title="Settings">
+      <svg viewBox="0 0 16 16" class="ic"><path d="M2 4.5h6.4M11.6 4.5H14M2 11.5h2.4M7.6 11.5H14"/><circle cx="10" cy="4.5" r="1.6"/><circle cx="6" cy="11.5" r="1.6"/></svg>
+    </button>
+    <button id="btn-hide" class="ib" title="Hide the minimap">
+      <svg viewBox="0 0 16 16" class="ic"><path d="M3.5 11.5h9"/></svg>
+    </button>
+    <button id="btn-close" class="ib danger" title="Quit Tarkov Minimap">
+      <svg viewBox="0 0 16 16" class="ic"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+    </button>
+  </header>
+
+  <div id="stage" class="stage">
+    <div id="map" class="map"></div>
+    <button id="target" class="target" hidden>
+      <i class="t-ico"></i>
+      <span class="t-main"><b id="t-name"></b><span id="t-dist"></span></span>
+      <span id="t-text" class="t-text"></span>
+    </button>
+    <button id="btn-floor" class="pill floor-chip" hidden title="Floor">
+      <svg viewBox="0 0 16 16" class="ic"><path d="M8 2 14 5.2 8 8.4 2 5.2Z"/><path d="M2.6 8.2 8 11.1l5.4-2.9"/><path d="M2.6 11 8 13.9l5.4-2.9"/></svg>
+      <span id="floor-name">Ground</span>
+    </button>
+    <div id="raid-clock" class="raid-clock" hidden title="Time left in this raid (from the game's log)"></div>
+    <div id="hint" class="hint" hidden></div>
+    <div id="exit-list" class="exit-list" hidden></div>
+    <div id="exit-strip" class="exit-strip" hidden></div>
+    <div id="lock-badge" class="lock-badge" hidden>
+      <svg viewBox="0 0 16 16" class="ic"><rect x="3.5" y="7.2" width="9" height="6.3" rx="1.2"/><path d="M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9"/></svg>
+      <span id="lock-key"></span>
+    </div>
+  </div>
+
+  <footer id="status" class="status">
+    <span id="st-mode" class="st-mode"></span>
+    <span id="st-exits" class="st-pos"></span>
+    <span id="st-friends" class="st-friends"></span>
+    <span id="st-age" class="st-age"></span>
+  </footer>
+
+  <section id="panel-quests" class="panel" hidden>
+    <div class="p-head">
+      <div class="tabs">
+        <button class="tab on" data-tab="map">This map <b id="tab-map-n"></b></button>
+        <button class="tab" data-tab="all">All quests</button>
+        <button class="tab" data-tab="plan">Plan</button>
+        <button class="tab" data-tab="exits">Exits</button>
+      </div>
+      <button class="ib p-close" title="Close"><svg viewBox="0 0 16 16" class="ic"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div id="q-map" class="p-body"></div>
+    <div id="q-plan" class="p-body" hidden></div>
+    <div id="q-exits" class="p-body" hidden></div>
+    <div id="q-all" class="p-body" hidden>
+      <div class="q-tools">
+        <input id="q-search" type="search" placeholder="Search quests or traders" spellcheck="false" autocomplete="off">
+        <label class="chip"><input type="checkbox" id="q-only-active"><span>Active</span></label>
+        <label class="chip"><input type="checkbox" id="q-only-map"><span>This map</span></label>
+      </div>
+      <div id="q-list" class="q-list"></div>
+    </div>
+  </section>
+
+  <section id="panel-settings" class="panel" hidden>
+    <div class="p-head">
+      <div class="p-title">Settings</div>
+      <button class="ib p-close" title="Close"><svg viewBox="0 0 16 16" class="ic"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="p-body" id="s-body">
+
+      <h3>Overlay</h3>
+      <label class="row"><span>Opacity</span><input type="range" id="s-opacity" min="30" max="100" step="1"><output id="s-opacity-out"></output></label>
+      <label class="row"><span>Always on top</span><input type="checkbox" class="sw" data-set="alwaysOnTop"></label>
+      <label class="row"><span>Show and lock when a raid starts, unlock when it is over</span><input type="checkbox" class="sw" data-set="raidShow"></label>
+      <label class="row"><span>Locked: map only (no bars)</span><input type="checkbox" class="sw" data-set="compact"></label>
+      <label class="row"><span>Start with Windows, hidden in the tray</span><input type="checkbox" class="sw" data-set="startWithWindows"></label>
+      <div class="row"><span>Click-through lock</span><button class="btn" id="s-lock">Lock now</button></div>
+      <p class="note" id="s-lock-note"></p>
+
+      <h3>Map</h3>
+      <label class="row"><span>Follow the map the game loads</span><input type="checkbox" class="sw" id="s-automap"></label>
+      <label class="row"><span>Map style</span>
+        <select data-set="style"><option value="svg">Drawn</option><option value="tile">Satellite</option></select>
+      </label>
+      <label class="row"><span>Keep the map centred on me</span><input type="checkbox" class="sw" data-set="follow"></label>
+      <label class="row"><span>In a raid the window shows</span>
+        <select data-set="raidView"><option value="auto">Auto: close on small maps, wider on big ones</option><option value="80">80 m across</option><option value="120">120 m across</option><option value="160">160 m across</option><option value="240">240 m across</option><option value="400">400 m across</option><option value="0">my own zoom</option></select></label>
+      <label class="row"><span>Time left in the raid, in the top right corner</span><input type="checkbox" class="sw" data-set="show.clock"></label>
+      <label class="row"><span>Move closer while I am inside a building</span><input type="checkbox" class="sw" data-set="indoorZoom"></label>
+      <label class="row"><span>Me on the map</span>
+        <select data-set="marker"><option value="dot">Dot with view cone</option><option value="arrow">Arrow</option></select></label>
+      <label class="row"><span>Turn the map with my view</span><input type="checkbox" class="sw" data-set="rotate"></label>
+
+      <h3>Facing</h3>
+      <label class="row"><span>Turn my marker with the mouse between screenshots</span><input type="checkbox" class="sw" data-set="liveFacing"></label>
+      <div class="row"><span class="state" id="s-facing-state"></span><button class="btn" id="s-facing-reset">Measure again</button></div>
+      <label class="row"><span>Move my marker with the movement keys between screenshots</span><input type="checkbox" class="sw" data-set="liveMove"></label>
+      <div class="row"><span class="state" id="s-motion-state"></span></div>
+      <div class="row"><span class="state" id="s-why-state"></span></div>
+      <label class="row"><span>Take the screenshots for me while in a raid</span><input type="checkbox" class="sw" data-set="autoShot"></label>
+      <label class="row"><span>Only when my position or facing has become uncertain</span><input type="checkbox" class="sw" data-set="autoShotSmart"></label>
+      <label class="row"><span>At most</span>
+        <select data-set="autoShotSeconds"><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="15">every 15 s</option><option value="30">every 30 s</option><option value="60">every minute</option><option value="120">every 2 minutes</option></select></label>
+      <label class="row"><span>Move the pictures it takes to the Recycle Bin once read</span><input type="checkbox" class="sw" data-set="autoShotTrash"></label>
+      <div class="row"><span class="state" id="s-auto-state"></span></div>
+      <p class="note warn">Taking the screenshots for you means pressing the game's screenshot key with simulated key presses. Anti-cheat can see that a key press was simulated and the game's rules forbid macros: this is at your own risk, and it is the only part of the minimap that sends anything to the game. It presses only in a raid, with the game in front, the pointer hidden and the fire button up. Each picture is 8-13 MB and can make the game hitch for a moment.</p>
+      <p class="note">Every screenshot gives your exact facing. In between, the arrow follows how far your mouse moves sideways while you look around in raid. How far one mouse step turns you is measured by itself from the screenshots (half as far while you sprint, as the game does it). It drifts when you aim, most of all through a scope, and snaps back at the next screenshot. The position is advanced the same way from how long the game's movement keys are held (forward, back, left, right, sprint, crouch, prone, slow walk, jump). The dashed ring is sized from how the recent estimates turned out: the real position was inside it about three times out of four. Whenever a screenshot shows the arrow was far off (more than 25 degrees, or outside the ring), the line above says when and, as far as it can be told, why. A small helper listens to mouse movement and, only while the game is the window in front, to those nine keys and (if the backpack mark is on) the game's "drop backpack" key; it sees no other keys and never touches the game. In the two recorded raids, taking a picture only once the estimate has drifted gave the same accuracy as one every 10 s with 11 to 39 % fewer pictures; a minute without a picture typically leaves the position 20 m off. If sprint is "press" (toggle) in the game, a quick double tap can be read the wrong way round, which caused the largest misses so far; with sprint on "hold" the key shows the truth.</p>
+
+      <h3>Shown on the map</h3>
+      <label class="row"><span><i class="dot pmc"></i>PMC exits</span><input type="checkbox" class="sw" data-set="show.pmc"></label>
+      <label class="row"><span><i class="dot scav"></i>Scav exits</span><input type="checkbox" class="sw" data-set="show.scav"></label>
+      <label class="row"><span><i class="dot shared"></i>Exits for both PMCs and Scavs, co-op exits</span><input type="checkbox" class="sw" data-set="show.shared"></label>
+      <label class="row"><span>Only the exits I can use this raid</span><input type="checkbox" class="sw" data-set="myExits"></label>
+      <label class="row"><span>Exits that ask for something (flare, a Scav, money, a switch, secret)</span><input type="checkbox" class="sw" data-set="show.exitsExtra"></label>
+      <label class="row"><span>Read my exits from the game's own list: press its exit key (O twice), the list is read from the screenshot file taken then</span><input type="checkbox" class="sw" data-set="exitRead"></label>
+      <label class="row"><span>Exits the game's own list leaves out (co-op, secret), on maps with EX numbers</span><input type="checkbox" class="sw" data-set="show.exitsUnlisted"></label>
+      <label class="row"><span>Exits without a number from the game's list: one line at the bottom with arrow, short name and metres</span><input type="checkbox" class="sw" data-set="exitList"></label>
+      <p class="note">The game writes no list of your exits anywhere the minimap may read, so they are worked out: as a PMC they depend on the side of the map you spawn on, and your first position of the raid is compared with the known spawn points. Next to a known spawn point the side is certain; otherwise the clearly nearer side is taken and marked "likely"; if neither is clearly nearer, all sides stay. If an exit is shown that the game does not list, right-click it and choose "I do not have this exit" (or click "Exits: …" in the bottom line, or press the hotkey): the side is switched and the spawn place is remembered for next time. Exits that need something (a flare, money, a Scav partner, power, no backpack) are drawn hollow. In a Scav raid the PMC exits go and every Scav exit stays, because the game picks yours at random.</p>
+      <label class="row"><span><i class="dot transit"></i>Transits to other maps</span><input type="checkbox" class="sw" data-set="show.transits"></label>
+      <label class="row"><span><i class="dot spawn"></i>Places where PMCs can spawn</span><input type="checkbox" class="sw" data-set="show.spawns"></label>
+      <label class="row"><span>… hidden again after</span>
+        <select data-set="spawnSeconds"><option value="60">1 minute of raid</option><option value="120">2 minutes</option><option value="180">3 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="0">never</option></select></label>
+      <label class="row"><span><i class="dot boss"></i>Places where bosses can spawn</span><input type="checkbox" class="sw" data-set="show.bosses"></label>
+      <label class="row"><span>Mark where I drop my backpack</span><input type="checkbox" class="sw" data-set="packMark"></label>
+      <div class="row"><span class="state" id="s-pack-state"></span></div>
+      <label class="row"><span>Tick quest requirements off by itself</span><input type="checkbox" class="sw" data-set="autoQuests"></label>
+      <label class="row"><span>Exit names</span><input type="checkbox" class="sw" data-set="show.extractLabels"></label>
+      <label class="row"><span>Quest names</span><input type="checkbox" class="sw" data-set="show.questLabels"></label>
+      <label class="row"><span>Place names</span><input type="checkbox" class="sw" data-set="show.labels"></label>
+      <label class="row"><span>… only when zoomed in</span><input type="checkbox" class="sw" data-set="placeZoom"></label>
+      <label class="row"><span>My trail</span><input type="checkbox" class="sw" data-set="show.trail"></label>
+      <label class="row"><span>Edge arrows to quest places</span><input type="checkbox" class="sw" data-set="show.edges"></label>
+
+      <h3>Friends</h3>
+      <label class="row"><span>My name for the others</span><input type="text" class="txt" id="s-party-name" maxlength="16" spellcheck="false" autocomplete="off"></label>
+      <div class="row" id="s-party-off"><span class="btns"><button class="btn" id="s-party-new">Create invitation</button></span><span class="btns"><input type="text" class="txt" id="s-party-code" placeholder="code from a friend" spellcheck="false" autocomplete="off"><button class="btn" id="s-party-join">Join</button></span></div>
+      <div class="row" id="s-party-on" hidden><span class="party-code" id="s-party-show"></span><span class="btns"><button class="btn" id="s-party-copy">Copy</button><button class="btn" id="s-party-leave">Leave</button></span></div>
+      <div class="row"><span class="state" id="s-party-state"></span></div>
+      <p class="note">To see each other on the map, everyone in the group runs the minimap and enters the same code. Each minimap sends only its own position, as it works it out from its own screenshots and keys (so it is exact to a few metres, not to the step: look before you shoot), and only while in a raid. It travels through three public relay servers (broker.emqx.io, broker.hivemq.com, test.mosquitto.org), encrypted with the code, so only people who have the code can read it; the relays see that this PC is connected (its internet address), not what is sent. Nothing is read from the game, and nothing is sent until you create or join an invitation. Leave ends it.</p>
+
+      <h3>Character</h3>
+      <label class="row"><span>Quest progress for</span>
+        <select data-set="modeOverride" id="s-mode">
+          <option value="auto">Auto</option><option value="Regular">PvP</option><option value="Pve">PvE</option><option value="PvpSeason">PvP season</option>
+        </select>
+      </label>
+      <label class="row"><span>Quest and map names</span>
+        <select data-set="language" id="s-lang"></select>
+      </label>
+
+      <h3>Screenshots</h3>
+      <div class="path" id="s-screens"></div>
+      <div class="row"><span class="state" id="s-screens-state"></span><button class="btn" data-dir="screens">Change folder</button></div>
+      <label class="row"><span>Move position screenshots to the Recycle Bin once read</span><input type="checkbox" class="sw" data-set="trashScreenshots"></label>
+
+      <h3>Game logs</h3>
+      <div class="path" id="s-logs"></div>
+      <div class="row"><span class="state" id="s-logs-state"></span><span class="btns"><button class="btn" id="s-rescan">Rescan</button><button class="btn" data-dir="logs">Change folder</button></span></div>
+
+      <h3>Hotkeys</h3>
+      <label class="row"><span>Show / hide</span><input type="text" class="hk" data-hk="toggle" spellcheck="false"></label>
+      <label class="row"><span>Lock / unlock</span><input type="text" class="hk" data-hk="lock" spellcheck="false"></label>
+      <label class="row"><span>Zoom in</span><input type="text" class="hk" data-hk="zoomIn" spellcheck="false"></label>
+      <label class="row"><span>Zoom out</span><input type="text" class="hk" data-hk="zoomOut" spellcheck="false"></label>
+      <label class="row"><span>Next quest place</span><input type="text" class="hk" data-hk="nextTarget" spellcheck="false"></label>
+      <label class="row"><span>Exits: switch spawn side</span><input type="text" class="hk" data-hk="side" spellcheck="false"></label>
+      <p class="note">Click a box and press the keys you want. Backspace turns a hotkey off.</p>
+
+      <h3>Data</h3>
+      <div class="row"><span class="state" id="s-data-state"></span><button class="btn" id="s-refresh">Update now</button></div>
+      <div class="path" id="s-storage"></div>
+      <p class="note">Maps, exits and quest locations are downloaded from tarkov.dev and kept in the folder above, so the minimap also works without a connection; they are refreshed in the background. Your position comes from the names of the screenshots the game saves; the current map, your quests and the kind of raid come from the game's log files. Nothing reads or changes the game itself.</p>
+    </div>
+  </section>
+
+  <div id="menu" class="menu" hidden></div>
+  <div id="tip" class="tip" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+</div>
+<script src="geo.js"></script>
+<script src="mapview.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

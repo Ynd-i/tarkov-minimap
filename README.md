@@ -1,0 +1,262 @@
+# Tarkov Minimap
+
+A small always-on-top map for Escape from Tarkov. It shows where you are, which way you face,
+which exits you can use this raid, where your active quests want you to go, where bosses and other
+PMCs can spawn, where you dropped your backpack, and (if you share an invitation code) where your
+friends are.
+
+## How it knows things
+
+- **Your position**: the game puts your coordinates and facing into the *file name* of every
+  screenshot it saves. The minimap watches the Screenshots folder for new file names. Press your
+  in-game screenshot key (PrtScn by default) whenever you want the true position. Now and then the
+  game also writes your position into its own log (when the server corrects your movement); those
+  lines are picked up too. Optionally the minimap presses the screenshot key for you while a raid
+  runs (see "Automatic screenshots" below; off unless you switch it on).
+- **Your facing between screenshots**: a small helper (`bin\mousewatch.exe`, source in
+  `native\mousewatch.cs`) reports how far the mouse moves sideways while you look around in raid,
+  and the arrow turns by that much. How far one mouse step turns you is measured, not configured:
+  take two screenshots a few seconds apart with about a quarter turn in between, or just let a few
+  screenshots accumulate; the pairs that agree with each other settle it. While you sprint the game
+  turns you half as far per mouse step, which is taken into account. It is an estimate (aiming and
+  scopes change your turning speed) and snaps back to the truth at every screenshot.
+- **Your position between screenshots**: the same helper reports which of the game's movement
+  keys are held (forward, back, left, right, sprint, crouch, prone, slow walk, jump, taken from the
+  game's control settings, including whether sprint is tap or hold), and the arrow is moved along
+  your facing at running or sprinting speed. The two speeds are measured: from a pair of
+  screenshots with a fairly straight run in between, or, once fifteen stretches between screenshots
+  have been seen, from all of them together (only if that clearly beats the speeds in use). The
+  dashed ring around the arrow is how far off the estimate is likely to be by now; it grows as you
+  move and closes at the next screenshot. Its size is not fixed: it is scaled so that the real
+  position fell inside it in about three of the last four checks.
+- **When and why it was wrong**: whenever a screenshot shows the arrow was far off (facing by more
+  than 25 degrees, or the position outside the ring), the minimap works out which other reading of
+  the same mouse and key activity would have been right (not sprinting after all, turning at half
+  speed, aiming, turning fast while the picture was taken, a long gap) and notes it. Settings >
+  Facing shows the last one and how many there were; all of them are in `accuracy.jsonl`.
+- **Current map, PvP / PvE / season, PMC or Scav raid, raid start and end, your quests**: read from the
+  game's own text logs (`<game folder>\Logs`). Quests you accept or finish in game appear and
+  disappear by themselves; no account or tracker website is needed.
+- **Exits you can use**: the game writes no list of a raid's exits to any file, so they are worked
+  out. As a PMC your exits depend on the side of the map you spawned on. Your first position of the
+  raid is compared with the spawn points of each side (`data\exit-rules.json`):
+  next to a known spawn point the side is certain; otherwise, if one side's nearest spawn point is
+  at least twice as near and 60 m nearer than the other's, that side is taken and labelled
+  "likely" (right 98 times in 100 when tested by hiding known spawn points); otherwise all sides
+  stay. The spawn-point data is incomplete for the current game version, which is why "likely"
+  exists. A side you correct, or that the exit you leave through proves, is remembered for that
+  spawn place (`quests.json`). Exits that need something (flare, money, a Scav partner, power, no
+  backpack, the train) are drawn hollow and say what they need. In a Scav raid the PMC exits are
+  hidden and all Scav exits stay, because the game gives every Scav a random set that no file
+  records. Each raid's decision is appended to `raids.jsonl`. Ground Zero is an exception found in
+  the game itself: it lists the same exits on every spawn side, so nothing is hidden by side there.
+- **The game's numbers for your exits (EX1, EX2, ...)**: in a raid the game lists your exits as
+  EXFIL01, EXFIL02, ... (press O twice). The minimap shows the same numbers, so "EX3" on the
+  minimap is EXFIL03 in the game. The game writes that list to no log and no public data holds
+  its order, so the minimap reads it from the game's own picture: press the game's "time and
+  exits" key (O twice) in a raid; if the minimap takes the screenshots for you it asks the game for
+  one picture right then, otherwise press your screenshot key while the list is up. The picture
+  **file** the game saved is read with Windows' built-in text recognition (`bin\ocrpanel.exe`,
+  `src\exitpanel.js`); the screen is never captured and the game is not touched. What was read
+  counts for this raid (also as a Scav, whose exits differ every raid) and is kept as that map's
+  table for the next PMC raid on the same spawn side (`quests.json`). A list that could not be
+  read for certain changes nothing. Ground Zero's table comes filled in (`data\exit-order.json`);
+  numbers can also be typed in under Quests > Exits. On a map with numbers, only the numbered
+  exits are drawn: the game's list leaves out co-op and secret exits, and so does the minimap
+  unless Settings > Map says otherwise. Reading the list can be switched off there too.
+- **Quest requirements done during the raid**: the game logs when a whole quest is finished, not
+  when one requirement is. The minimap ticks a requirement itself when a screenshot shows you
+  inside a "go there" zone, when the corrected path between two screenshots clearly crossed it, or
+  when you stood still inside a "plant / mark / stash" zone for as long as the planting takes
+  (`data\plant-times.json`). Stopping at the place of a quest item only fades the marker
+  ("probably"), because picking it up cannot be seen. Kills, hand-overs and found-in-raid items
+  are never guessed. A wrong tick is undone by clicking it under Quests.
+- **Backpack**: a double press of the game's "drop backpack" key (read from the game's control
+  settings) while in a raid marks the place; the ring around the mark is how uncertain the place
+  was and closes at the next screenshot. The key is seen, not the backpack: right-click the mark to
+  remove it after picking the pack up again. It is cleared when the raid ends.
+- **Boss and PMC spawn points**: from the public location data of the SPT server project
+  (`data\boss-spawns.json`, `data\exit-rules.json`). PMC spawn points disappear a chosen time
+  after the raid starts (3 minutes by default).
+- **Maps, exits and quest locations**: downloaded from [tarkov.dev](https://tarkov.dev) and saved
+  on this PC (`%APPDATA%\Tarkov Minimap\mapdata`), including the map pictures. After the first
+  start the minimap works without a connection; the data is refreshed in the background.
+
+It only reads those files and listens: to sideways mouse movement, to whether those nine movement
+keys are held, and to presses of the "drop backpack" key, all only while the game is the window in
+front. It sees no other keys. It does not read the game's memory, inject anything or capture the
+screen, and it sends no input unless automatic screenshots are switched on. Each kind of listening
+can be switched off under Settings.
+
+### Automatic screenshots
+
+Settings > Facing > "Take the screenshots for me while in a raid" makes the minimap press the
+game's screenshot key, at most every 5 seconds to 2 minutes (your choice, a minute by default).
+With "Only when my position or facing has become uncertain" on (the default), it presses only once
+the ring around your position has grown to 8 m or the doubt about your facing to 12 degrees; while
+the estimate still looks good it waits up to twice the chosen interval, and it does not press at
+all while you stand still. Fewer pictures cost accuracy: in the two recorded raids a picture every
+10 s left the position typically 6 m off, one every 30 s about 10 m, one every minute about 20 m
+(and the facing wrong by more than 25 degrees in about half the checks). That is done with
+simulated key presses
+(`bin\shotkey.exe`, source in `native\shotkey.cs`): anti-cheat can see that a key press was
+simulated and the game's rules forbid macros, so this is at your own risk. It is the only part of
+the minimap that sends anything to the game. It presses only while the game's log says a raid is
+running, the game is the window in front, its pointer is hidden and the fire button is up. The
+pictures it takes itself are moved to the Recycle Bin once read (each is 8-13 MB).
+
+## Start
+
+- **Packaged copy** (the zip): unzip it anywhere you can write (Desktop, a tools folder; not
+  Program Files) and start `Tarkov Minimap.exe`. No installer, nothing else to set up.
+- **From source**: `npm install`, then `npm start` (Windows, Node 20 or newer).
+  `node scripts/package.js` builds the packaged copy and its zip into `dist\`.
+
+The game must run in **Borderless** mode for a window to sit on top of it.
+
+### First start on a new PC
+
+1. The first start needs internet: the map and quest data (about 2 MB) arrive within a second or
+   two, then about 60 MB of map pictures load in the background. After that it works offline.
+   Everything is kept in `%APPDATA%\Tarkov Minimap`.
+2. The game folder is found by itself (from the game's own Unity log and from Windows' list of
+   installed programs). If it is not, the window says "Game folder not found": open Settings (the
+   sliders icon) > Game logs > Change folder and pick `<game folder>\Logs` (Steam:
+   `...\Escape from Tarkov\build\Logs`).
+3. The game creates its Screenshots folder with the first screenshot. Until then the window says
+   so; take one screenshot in the game and the minimap picks the folder up within a few seconds.
+4. In a raid, press the game's screenshot key (PrtScn unless changed) right after you spawn: your
+   dot appears and only your exits stay. Press it again whenever you want your true position; a
+   second one after a quarter turn lets the marker follow your mouse between screenshots.
+5. Automatic screenshots are **off** unless you switch them on (see above for what that means).
+
+### Friends
+
+Settings > Friends: one person presses "Create invitation" and gives the 12-character code to the
+others, who enter it under "Join". From then on every minimap in the group sends its own position
+(as it works it out from its own screenshots and keys), map, facing and how uncertain it is, once a
+second at most and only while in a raid, plus the name you typed. Friends appear as coloured dots
+with their view cone, name and distance; within 40 m the name becomes a solid tag. A friend's dot
+is as exact as that friend's minimap, typically a few metres, sometimes more: it tells you a friend
+is near, not which of two figures he is.
+
+The messages go through three public relay servers (`broker.emqx.io`, `broker.hivemq.com`,
+`test.mosquitto.org`) and are encrypted with a key made from the code, so the relays and anyone
+without the code see only that this PC is connected (its internet address), not names or
+positions. Nothing is sent before you create or join an invitation; "Leave" stops it.
+
+## Use
+
+| Action | How |
+| --- | --- |
+| Update my position | take a screenshot in raid |
+| Keep only my exits | done by itself from your first position; if an exit is shown that the game does not list, right-click it > "I do not have this exit", or click "Exits: ..." in the bottom line, or `Ctrl+Alt+E` |
+| See where other PMCs can have started | the red diamonds, for the first minutes of a raid; Settings > Shown on the map |
+| See where bosses can be | the light-violet markers with the boss's name; the tooltip says in about how many raids of 100 |
+| Find my backpack again | double-press the drop key as usual; the orange mark and an edge arrow lead back; right-click it to remove |
+| Decide which map to play | Quests > Plan: maps ranked S to C by the trader standing (then experience) your open quests on them pay |
+| Show only one trader's quests, or only those that pay standing | Quests > This map: the trader list and "Pays loyalty" |
+| See my friends | Settings > Friends: create an invitation or join one |
+| Have it there when a raid starts | Settings > "Show and lock when a raid starts, unlock when it is over" (on); "Start with Windows, hidden in the tray" (off until you tick it: it adds a Windows sign-in entry) |
+| Make the arrow follow the mouse | once: two screenshots a few seconds apart with a quarter turn in between |
+| Make the arrow move with me | a screenshot before and after a straight run of 3 seconds or more (once sprinting, once running) |
+| Have the screenshots taken for me | Settings > Facing > "Take the screenshots for me while in a raid" (read the warning there) |
+| Show / hide the minimap | `Ctrl+Alt+M` or the tray icon (`Ctrl+Alt+H` if another program already owns `Ctrl+Alt+M`) |
+| Lock (clicks pass through to the game) / unlock | `Ctrl+Alt+L` or the tray icon |
+| Zoom | mouse wheel, or `Ctrl+Alt+Up` / `Ctrl+Alt+Down` |
+| Next quest place as destination | `Ctrl+Alt+N`, or click a yellow marker |
+| Mark a quest place as done | right-click its marker, or tick it under Quests |
+| Move / resize | drag the top bar or the bottom line / drag the window edges |
+
+You are the cyan dot with the view cone (an arrow can be chosen instead). Every raid starts
+centred on you and zoomed in: by default between 80 m across the window's shorter side on the
+smallest maps (95 m Factory, 145 m Ground Zero) and 295 m on Woods; a fixed width can be chosen
+under Settings > Map. Dragging the map in a raid only looks away for 8 seconds, then it is centred
+on you again. Inside a building (standing on a shape the map draws as a building, or on an upper
+floor or in a basement) the view moves closer: 60 % of the outdoor width, at most 110 m; maps that
+are one building anyway keep their view. It changes after a second and a half, so a doorway does
+not pump the zoom, and can be switched off under Settings > Map.
+While locked in a raid the window shows only the map. Your exits are green arrows on the window
+edge with the game's number and the metres ("EX2 242"), and "EX2" next to the dot once the exit is
+in view; a hollow arrow is an exit that asks for something (money, a flare). On a map whose
+numbers are not typed in yet, the exits are one thin line at the bottom instead (arrow, short
+name, metres; usable exits first). The quest you are heading for is one slim line in the top left
+corner (name, metres, up or down) instead of a banner. Place names appear one zoom step closer
+than the raid view. The time left in the raid is in the top right corner (yellow under ten
+minutes, red under five); it comes from the raid clock the game writes to its log when the raid
+starts.
+The mouse wheel zooms only when the pointer was really moved over the window, never while the game
+has the mouse (otherwise wheel turns meant for the game zoom the map out).
+Yellow diamonds are quest places, green dots your exits as a PMC, orange Scav exits, blue co-op
+exits, violet squares transits; a hollow dot is an exit that needs something. Arrows on the window edge point to quest places outside the view, with the
+distance in metres. A small triangle next to a marker means it is on a floor above or below you.
+The bottom line says which exits are shown ("Exits: Boiler Tanks spawn", "Exits: all sides" while
+the spawn side is unknown, "Scav raid: Scav exits").
+
+If a default hotkey is taken by another program, the next free alternative is picked and shown in
+Settings. Hotkeys, opacity, what is drawn, live facing, the exit filter, folders and the screenshot
+clean-up option are under Settings (the sliders icon). Quests can also be ticked by hand under
+Quests > All quests.
+
+## Limits worth knowing
+
+- An exit that the rules do not know (new or renamed by a game update) is always shown, never hidden.
+- Arrows on the window edge never cover each other: one that would is moved along the edge to the
+  nearest free place (it still points the true way). In a very small window the less important
+  quest arrows are left out first; exits, friends, the backpack and the destination always stay.
+- The EX numbers are certain only in a raid where the game's list was read (Quests > Exits says
+  so). Before that they come from the last raid on that map and spawn side, or, for Ground Zero,
+  from one PMC raid on game 1.4.0.0.49581; whether the game keeps the same order every raid is not
+  known. All other maps start without numbers.
+- Text recognition needs a Windows language pack with OCR (English Windows has one) and was tuned
+  on the English game. It was tested on made-up pictures of the list, not yet on a real one.
+- "Inside a building" comes from the map drawing, not from the game: a position estimate that is a
+  few metres off near a wall can zoom in or out a moment early or late. The satellite style has no
+  building shapes, so only upper floors and basements count there.
+- The downloaded map data sometimes lists an exit under the wrong map; anything far outside the
+  map's own area is left out.
+- When you die or extract, the server's "match over" notice in the game's backend log ends the raid
+  for the minimap, although the game keeps it open while you watch your group. No pictures are
+  taken after that.
+- The spawn side, exits taken off by hand and the backpack mark of the running raid are kept in
+  `raid-now.json`, so restarting the minimap in the middle of a raid does not lose them.
+- Pictures cannot be dropped altogether: a minute without one typically leaves the position 20 m
+  off (and 40 to 70 m in one case of five). What the keys cannot show is listed below.
+- With sprint set to "press" (toggle) in the game, two quick taps can be read the wrong way round;
+  that caused the largest miss in each recorded raid (39 m and 55 m). With sprint on "hold" the key
+  itself shows whether you sprint.
+- Sprinting halves how far the mouse turns you; that is applied. A fixed limit on turning speed
+  while sprinting was tested on both recordings and did not explain the misses, so none is applied.
+- Some exits are not open in every raid (their tooltip says so); the files cannot tell which raid.
+- Live facing ignores mouse movement while the pointer is visible (inventory, menus, map) and while
+  the middle mouse button is held (free look). `bin\mousewatch.exe --probe=10` prints what the
+  helper sees for ten seconds.
+- The position between screenshots is an estimate. The keys do not show stamina running out,
+  carried weight, a stance set with the mouse wheel, slopes, or a wall in the way; crouch, prone and
+  slow walk use guessed speeds; aiming down sights (slower turning and walking) is not followed.
+  In the two raids recorded so far (Ground Zero and Woods, a screenshot every 11 s, 76 checks)
+  the estimate was typically 6 m off when the next screenshot came (30 to 50 m further on) and 12 m
+  or less four times out of five; the ring, typically 10 m by then, held the real position three
+  times out of four. The heading was typically 13 degrees off, and off by more than 25 degrees in
+  about three checks out of ten, mostly while fighting; for most of those no cause could be found
+  from mouse and keys alone (aiming and scopes change how far the mouse turns the view, and
+  whether you are aiming cannot be seen from outside the game). A shorter interval between
+  screenshots is what reduces both.
+  Settings shows how the last estimate compared with the next true position, and every such
+  comparison is appended to `%APPDATA%\Tarkov Minimap\accuracy.jsonl`.
+- Until the turning speed is measured, the arrow only moves while you have not turned since the
+  last screenshot; after that the ring grows without the arrow moving.
+- When a raid ends the arrow stops following mouse and keys until the next raid's first screenshot.
+
+## Files
+
+Settings and saved data live in `%APPDATA%\Tarkov Minimap` (`settings.json`, `quests.json`,
+`accuracy.jsonl`, `raids.jsonl`, `raid-now.json`, `mapdata`). Nothing from there is part of the
+packaged copy. `npm test` runs the checks in `test/`.
+The three helpers in `bin\` are small C# programs built from `native\` with the compiler that
+comes with Windows: `mousewatch` (listens to sideways mouse movement and the watched keys),
+`shotkey` (presses the screenshot key, only for automatic screenshots) and `ocrpanel` (reads text
+from one picture file). The packaged copy ships them built, with their sources in
+`helper-sources\` for reading.
+`scripts/build-exit-rules.js`, `build-boss-spawns.js` and `build-plant-times.js` rebuild the files
+in `data\` from the public location and quest data of the SPT server project.
