@@ -6,7 +6,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { listFolders, tsOf } = require('../src/logs.js');
 
-const usage = 'Usage: node scripts/activity.js [Logs-directory] [--once] [--logs-only]';
+const usage = 'Usage: node scripts/activity.js [Logs-directory] [--once] [--logs-only]\n       node scripts/activity.js --packets';
 
 function directory(dir) {
   try { return fs.statSync(dir).isDirectory(); } catch { return false; }
@@ -173,6 +173,7 @@ function watchSockets(once) {
 
 function main(args) {
   if (args.includes('--help')) return console.log(usage);
+  if (args.length === 1 && args[0] === '--packets') return require('./packet-capture.js').watchPackets();
   const once = args.includes('--once');
   const sockets = process.platform === 'win32' && !args.includes('--logs-only');
   const paths = args.filter(a => a !== '--once' && a !== '--logs-only');

@@ -57,10 +57,44 @@ npm run activity -- "D:\Games\EFT\Logs" --once --logs-only
   The monitor waits five seconds between checks. Short connections can be
   missed. An open socket does not prove a request or a reply occurred.
 
-The monitor reads local files and Windows socket information. It does not
-access game memory, capture packets or decrypt traffic. It prints no raw
-messages, URLs, IP addresses, chat or tracking IDs. A quiet log does not
-mean the game is offline.
+The default monitor reads local files and Windows socket information. It leaves
+packet capture off. A quiet log does not mean the game is offline.
+
+#### Check packets independently of the game logs
+
+On the Windows gaming PC, install [Wireshark 5](https://www.wireshark.org/download.html)
+in its default folder with TShark and Npcap. Start Tarkov, then double-click
+`Packets.cmd` in the portable activity tool or run `npm run activity -- --packets`
+from source. Press Ctrl+C to stop. You can run the log monitor in a second window.
+
+The monitor looks up sockets owned by `EscapeFromTarkov.exe`. It filters TCP
+by both endpoints and UDP by local address and port, skipping shared UDP ports.
+It streams packets from Dumpcap into TShark and requires a matching process ID
+before showing a summary. It saves no packet files and uses no game memory,
+proxy or decryption keys.
+
+| Label | What you can tell |
+|---|---|
+| `PLAINTEXT` | HTTP methods, filtered paths and response codes. A response can name the request frame. Small JSON objects in HTTP, WebSocket and UDP messages can show selected fields such as `ok`, `status`, `action` and `count`. |
+| `ENCRYPTED` | TShark recognized TLS or DTLS application records or selected protected QUIC v1 packets. The method, URL, body and individual request boundaries remain hidden. |
+| `HANDSHAKE` | A TLS or DTLS handshake record. |
+| `UNKNOWN` | The monitor cannot classify the data. Binary, fragmented, compressed or combined messages can appear here. |
+
+For example, these **synthetic** lines show a matched request and response.
+
+```text
+14:05:10 #1 TCP 0 OUT PLAINTEXT HTTP POST /api/status {"action":"ping"}
+14:05:10 #2 TCP 0 IN PLAINTEXT HTTP 200 reply to #1 {"ok":true,"status":"ready"}
+```
+
+The monitor hides query strings, replaces unfamiliar path segments with `*`
+and omits arbitrary text and headers. It groups other packets by stream and
+direction every two seconds. Counts refer to frames, not requests. A `?`
+means the direction is ambiguous.
+
+Capture restarts when the socket filter changes or after two minutes. Frame
+and stream numbers restart too. Short connections, traffic before the first
+socket check and packets without process attribution can be missed.
 
 ### Test tracking without the game
 
