@@ -51,7 +51,8 @@
     planOpen: null,
     index: null,
     player: null,
-    trail: [],
+    trail: [],         // the path up to the last true position, corrected
+    live: [],          // the estimated path since then
     status: null,
     pin: null,          // objective id chosen as destination (null = nearest)
     target: null,
@@ -218,7 +219,7 @@
     view.setOptions(viewOptions());
     // in a raid the window opens at the chosen raid view; the zoom set by hand is for browsing
     view.setMap(bundle, raidHere() && raidSpan() > 0 ? null : S.settings.zoom[key]);
-    view.setPlayer(playerHere(), playerHere() ? S.trail : []);
+    view.setPlayer(playerHere(), playerHere() ? S.trail : [], S.live);
     rebuildItems();
     raidViewCheck();
     updateFriends();
@@ -364,7 +365,7 @@
       if (!f.inRaid || f.x == null || f.map !== S.map.key || !S.bundle) return;
       const d = p ? Math.hypot(f.x - p.x, f.z - p.z) : null;
       here.push({
-        id: f.id, x: f.x, y: f.y, z: f.z, yaw: f.yaw, r: f.r, colour: FRIEND_COLOURS[i % FRIEND_COLOURS.length],
+        id: f.id, x: f.x, y: f.y, z: f.z, yaw: f.yaw, vx: f.vx, vz: f.vz, at: f.at, r: f.r, colour: FRIEND_COLOURS[i % FRIEND_COLOURS.length],
         stale: now - f.seen > 12000, close: d != null && d <= CLOSE_M,
         label: f.name + (d != null ? ' ' + Math.round(d) + ' m' : ''),
       });
@@ -504,9 +505,18 @@
   }
 
   // The minimap takes the screenshots itself: nothing to ask of the player.
+  const shotErrors = {
+    missing: 'Control.ini not found. Save your controls in Tarkov.',
+    invalid: 'Cannot parse Control.ini. Save your controls again in Tarkov.',
+    unreadable: 'Cannot read Tarkov Control.ini. Check file access.',
+    'no key': 'Bind Screenshot to one keyboard key in Tarkov.',
+    failed: 'Could not run the screenshot helper.',
+    key: 'Could not press the screenshot key.',
+    unconfirmed: 'No position received. Check the Screenshots folder and take one manual screenshot in raid to resume.',
+  };
   function autoShots() {
     const a = (S.status || {}).autoShot;
-    return !!(a && a.on && a.state !== 'no key' && a.state !== 'failed');
+    return !!(a && a.on && !shotErrors[a.state]);
   }
 
   // ---- status line, hints ----
@@ -553,10 +563,8 @@
       text = 'No Screenshots folder yet: take one screenshot in the game (the game makes the folder then), or set it in Settings'; bad = true;
     } else if (S.bundle && S.map.detectedKey && S.map.key !== S.map.detectedKey) {
       text = 'Browsing ' + S.bundle.name + '. Your position shows on ' + mapName(S.map.detectedKey) + '.';
-    } else if (st.autoShot && st.autoShot.on && (st.autoShot.state === 'no key' || st.autoShot.state === 'failed')) {
-      text = st.autoShot.state === 'no key'
-        ? 'Cannot take screenshots for you: the game\'s screenshot key must be one plain key'
-        : 'Cannot take screenshots for you: the key could not be pressed';
+    } else if (st.autoShot && st.autoShot.on && shotErrors[st.autoShot.state]) {
+      text = shotErrors[st.autoShot.state];
       bad = true;
     } else if (autoShots()) {
       text = ''; // the first screenshot is taken as soon as the raid starts, the rest follow by themselves
@@ -971,7 +979,8 @@
       const WHY = {
         'sprint-off': 'the keys said sprinting but the view turned as if you were not (out of breath or held up)',
         'sprint-on': 'the view turned at half speed, as when sprinting, though the keys did not show it',
-        aim: 'you were aiming, which turns the view slower',
+        aim: 'the view turned slowly, as when aiming, though the keys did not show it',
+        'aim-off': 'the keys said aiming but the view turned as if you were not',
         timing: 'you were turning fast while the picture was taken',
         gap: 'too long without a screenshot',
         direction: 'the facing was off, so the steps went the wrong way',
@@ -1002,7 +1011,7 @@
       const n = (S.friends || []).length;
       setState($('s-party-state'), pt.on ? (pt.open > 0 ? true : null) : null,
         !pt.on ? (pt.available === false ? 'Not available in this build' : 'Not in a group')
-          : pt.open > 0 ? 'Connected (' + pt.open + ' of ' + pt.relays + ' relays) \u00b7 ' + (n ? n + (n === 1 ? ' friend online: ' : ' friends online: ') + S.friends.map((f) => f.name).join(', ') : 'nobody else online yet') +
+          : pt.open > 0 ? 'Connected (' + pt.open + ' of ' + pt.relays + ' relays' + (pt.delay != null ? ', ' + pt.delay + ' ms' : '') + ') \u00b7 ' + (n ? n + (n === 1 ? ' friend online: ' : ' friends online: ') + S.friends.map((f) => f.name).join(', ') : 'nobody else online yet') +
             (pt.clock ? ' \u00b7 a friend\'s PC clock is far off: their position is not shown' : '')
           : 'Connecting\u2026');
     }
@@ -1012,11 +1021,13 @@
         : 'Listening for ' + st.pack.key + (st.pack.double ? ' pressed twice' : '') + ' while you are in a raid');
     }
     if (st.autoShot) {
+      $('s-controls-path').textContent = 'Control.ini' + (st.customControls ? ' (custom)' : '');
+      $('s-controls-path').title = st.controlsPath || '';
       const a = st.autoShot;
-      const why = { waiting: 'Waiting for a raid', pressing: 'Pressing ' + (a.key || 'the key') + (a.smart ? ' when the estimate has drifted, at most every ' : ' every ') + a.seconds + ' s', front: 'Paused: the game is not in front', pointer: 'Paused: inventory or menu open', firing: 'Paused: firing',
-        'no key': 'The game\'s screenshot key must be one plain key', failed: 'Could not press the key', key: 'Could not press the key' };
-      setState($('s-auto-state'), a.on && (a.state === 'no key' || a.state === 'failed' || a.state === 'key') ? false : null,
-        !a.on ? 'Off' : (why[a.state] || a.state) + (a.taken ? ' \u00b7 ' + a.taken + ' taken' : ''));
+      const why = { waiting: 'Ready for a raid', pressing: 'Waiting for a screenshot', confirmed: 'Position received',
+        front: 'Paused: the game is not in front', pointer: 'Paused: inventory or menu open', firing: 'Paused: firing' };
+      setState($('s-auto-state'), a.on && shotErrors[a.state] ? false : null,
+        !a.on ? 'Off' : (a.key ? a.key + ' - ' : '') + (shotErrors[a.state] || why[a.state] || a.state) + (a.taken ? ' \u00b7 ' + a.taken + ' taken' : ''));
     }
     if (st.data) {
       let text = 'Not downloaded yet';
@@ -1071,7 +1082,10 @@
     });
     $('s-automap').addEventListener('change', (e) => mm.selectMap(e.target.checked ? null : S.map.key));
     $('s-lock').addEventListener('click', () => { closePanels(); mm.windowAction('lock'); });
-    document.querySelectorAll('#s-body [data-dir]').forEach((b) => b.addEventListener('click', () => mm.chooseDir(b.dataset.dir)));
+    document.querySelectorAll('#s-body [data-dir]').forEach((b) => b.addEventListener('click', async () => {
+      const result = await mm.chooseDir(b.dataset.dir);
+      if (result === false) toast('Choose a folder containing a readable Tarkov Control.ini', 6000);
+    }));
     $('s-rescan').addEventListener('click', async (e) => {
       e.target.disabled = true;
       const sum = await mm.rescanLogs();
@@ -1202,7 +1216,8 @@
       case 'player':
         S.player = msg.player;
         S.trail = msg.trail || [];
-        view.setPlayer(playerHere(), playerHere() ? S.trail : []);
+        S.live = [];
+        view.setPlayer(playerHere(), playerHere() ? S.trail : [], S.live);
         updateTarget();
         updateStatus();
         if (!$('panel-quests').hidden && S.tab === 'map') renderMapQuests();
@@ -1216,6 +1231,8 @@
       case 'pos':
         if (S.player) {
           S.player = Object.assign({}, S.player, { x: msg.x, z: msg.z, r: msg.r });
+          const end = S.live[S.live.length - 1];
+          if (!end || Math.hypot(msg.x - end[0], msg.z - end[1]) >= 1) S.live.push([msg.x, msg.z]); // view draws this same list
           if (playerHere()) {
             view.setLivePosition(msg.x, msg.z, msg.r);
             const now = Date.now();

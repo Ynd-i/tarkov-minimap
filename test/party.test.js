@@ -4,9 +4,12 @@
 // (made-up coordinates under a code generated for the occasion; PARTY_RELAYS=url,url tries others).
 const assert = require('assert');
 const {
-  Party, newCode, normalizeCode, RELAYS, mqtt, PacketReader, keyOf, topicOf, seal, unseal, clean, differs,
-  SEND_MIN_MS, HEARTBEAT_MS, PEER_GONE_MS, STALE_MS, CLOCK_MS,
+  Party, newCode, normalizeCode, RELAYS, mqtt, PacketReader, keyOf, topicOf, seal, unseal, clean, differs, urgent,
+  SEND_MIN_MS, SEND_MOVING_MS, HOLD_MS, HEARTBEAT_MS, PEER_GONE_MS, STALE_MS, CLOCK_MS,
 } = require('../src/party.js');
+const { velocityOf } = require('../src/velocity.js');
+const { MotionModel, KEY } = require('../src/motion.js');
+const glide = require('../renderer/glide.js');
 
 const tests = [];
 function test(name, fn) { tests.push([name, fn]); }
@@ -185,9 +188,10 @@ test('mqtt: a packet split over two frames, two packets in one frame, a byte at 
 // ---- two players ----------------------------------------------------------------------------------
 
 test('own situation: rounded, and only a real change counts as one', () => {
-  assert.deepStrictEqual(clean(HERE), { map: 'woods', x: 10, y: 1.3, z: -20.5, yaw: 10, r: 3, inRaid: true });
-  assert.deepStrictEqual(clean({ map: 'woods', inRaid: false }), { map: 'woods', x: null, y: null, z: null, yaw: null, r: null, inRaid: false });
-  assert.deepStrictEqual(clean(null), { map: null, x: null, y: null, z: null, yaw: null, r: null, inRaid: false });
+  assert.deepStrictEqual(clean(HERE), { map: 'woods', x: 10, y: 1.3, z: -20.5, yaw: 10, vx: null, vz: null, r: 3, inRaid: true });
+  assert.deepStrictEqual(clean(Object.assign({}, HERE, { vx: 1.234, vz: -5.06 })).vx, 1.2);
+  assert.deepStrictEqual(clean({ map: 'woods', inRaid: false }), { map: 'woods', x: null, y: null, z: null, yaw: null, vx: null, vz: null, r: null, inRaid: false });
+  assert.deepStrictEqual(clean(null), { map: null, x: null, y: null, z: null, yaw: null, vx: null, vz: null, r: null, inRaid: false });
   const a = clean(HERE);
   assert.strictEqual(differs(a, null), true);
   assert.strictEqual(differs(a, clean(Object.assign({}, HERE, { x: 10.3 }))), false, '30 cm is not news');
@@ -266,29 +270,122 @@ test('one relay down does not matter, and the state says which', () => {
   a.stop(); b.stop();
 });
 
-test('at most one message a second while moving, a heartbeat every five seconds when not', () => {
+test('diagonal movement counts the distance travelled', () => {
+  const { differs, clean } = require('../src/party.js');
+  const at = (x, z) => clean({ x, z, inRaid: true });
+  assert(differs(at(0, 0), at(0.4, 0.4)));
+  assert(!differs(at(0, 0), at(0.3, 0.3)));
+});
+
+// Ann moves for ms milliseconds, her minimap reporting every 50 ms: at(t) is what it says.
+function during(net, clock, a, ms, at) { const br = net.broker('wss://one'), from = br.published, t0 = clock.t; while (clock.t - t0 < ms) { clock.t += 50; a.update(at(clock.t - t0)); net.flush(); } return br.published - from; }
+
+test('walking straight on: two messages a second, because the others work out the rest', () => {
   const { net, clock, code, a, b, got } = pair();
-  a.join(code, 'Ann'); b.join(code, 'Bob');
-  net.flush();
-  const br = net.broker('wss://one');
+  a.join(code, 'Ann'); b.join(code, 'Bob'); net.flush();
   clock.t += SEND_MIN_MS;
-  a.update(HERE); net.flush();
-  const base = br.published;
-  for (let i = 1; i <= 9; i++) { clock.t += 100; a.update(Object.assign({}, HERE, { x: 10 + i })); }  // 0.9 s of running
-  net.flush();
-  assert.strictEqual(br.published - base, 0);
-  clock.t += 100; a.update(Object.assign({}, HERE, { x: 20 })); net.flush();
-  assert.strictEqual(br.published - base, 1);
-  assert.strictEqual(b.peers()[0].x, 20, 'the newest position, not the first of the second');
-  // standing still
-  const shown = got.b.length;
-  clock.t += HEARTBEAT_MS - 1; a.tick(); net.flush();
-  assert.strictEqual(br.published - base, 1);
-  clock.t += 1; a.tick(); net.flush();
-  assert.strictEqual(br.published - base, 2, 'heartbeat');
+  const run = Object.assign({}, HERE, { x: 10, vx: 6.5, vz: 0 });
+  a.update(run); net.flush();
+  const n = during(net, clock, a, 5000, (t) => Object.assign({}, run, { x: 10 + 6.5 * t / 1000 }));
+  assert.ok(n >= 9 && n <= 11, n + ' messages in 5 s');
+  // standing still: a heartbeat every five seconds, and nothing to redraw
+  const still = Object.assign({}, run, { x: 42.5, vx: 0 });
+  clock.t += 50; a.update(still); clock.t += SEND_MIN_MS; a.update(still); net.flush();
+  const base = net.broker('wss://one').published, shown = got.b.length;
+  clock.t += HEARTBEAT_MS - SEND_MIN_MS; a.update(still); net.flush();
+  assert.strictEqual(net.broker('wss://one').published - base, 0);
+  clock.t += SEND_MIN_MS; a.tick(); net.flush();
+  assert.strictEqual(net.broker('wss://one').published - base, 1, 'heartbeat');
   assert.strictEqual(got.b.length, shown, 'nothing changed, nothing to redraw');
   assert.strictEqual(b.peers()[0].age, 0, 'but it was heard');
   a.stop(); b.stop();
+});
+
+test('a stop, a turn, a change of pace or a corrected position goes out within a tenth of a second', () => {
+  const run = Object.assign({}, HERE, { x: 0, z: 0, yaw: 90, vx: 6.5, vz: 0 });
+  for (const [what, next] of [['stop', { vx: 0 }], ['walk', { vx: 3 }], ['turn', { yaw: 100 }], ['other way', { vx: 0, vz: 6.5 }], ['corrected', { x: 12 }], ['out of the raid', { inRaid: false }]]) {
+    const { net, clock, code, a, b } = pair();
+    a.join(code, 'Ann'); b.join(code, 'Bob'); net.flush();
+    clock.t += SEND_MIN_MS; a.update(run); net.flush();
+    const sent = clock.t, br = net.broker('wss://one'), base = br.published;
+    clock.t += 50; a.update(Object.assign({}, run, { x: 0.3 }, next)); net.flush();
+    assert.strictEqual(br.published - base, 0, what + ': not more than ten a second');
+    clock.t += 50; a.update(Object.assign({}, run, { x: 0.3 }, next)); net.flush();
+    assert.strictEqual(br.published - base, 1, what);
+    assert.strictEqual(clock.t - sent, 100);
+    a.stop(); b.stop();
+  }
+  // however wild it gets: never more than ten a second
+  const { net, clock, code, a, b } = pair();
+  a.join(code, 'Ann'); b.join(code, 'Bob'); net.flush();
+  assert.ok(during(net, clock, a, 10000, (t) => Object.assign({}, run, { x: (t * 7) % 90, yaw: t % 360 })) <= 100);
+  a.stop(); b.stop();
+  // what the receiver goes on with is what the sender reckons with
+  assert.strictEqual(HOLD_MS, glide.HOLD_MS);
+  assert.ok(SEND_MOVING_MS < HOLD_MS);
+  assert.strictEqual(urgent(clean(Object.assign({}, run, { x: 3.2 })), clean(run), 500), false, 'just where the others have it');
+});
+
+test('speed, time and delay come along; versions with and without them understand each other', () => {
+  const { net, clock, code, a, b } = pair();
+  a.join(code, 'Ann'); b.join(code, 'Bob'); net.flush();
+  clock.t += SEND_MIN_MS; a.update(Object.assign({}, HERE, { vx: 3, vz: -1.5 })); net.flush();
+  let p = b.peers()[0];
+  assert.deepStrictEqual([p.vx, p.vz], [3, -1.5]);
+  assert.strictEqual(b.delay(), 0, 'own messages come back at once here');
+  assert.strictEqual(p.at, clock.t, 'true at this moment');
+  // a message that took 300 ms longer than the fastest one says where she was 300 ms ago
+  const say = (over) => seal(keyOf(code.replace(/-/g, '')), Object.assign({ v: 1, i: a.id, n: 100, t: clock.t, a: 'Ann', g: 1, m: 'woods', p: [5, 0, 5], h: 0, r: 2 }, over));
+  const t = clock.t; clock.t += 300;
+  b.receive(say({ n: 101, t, s: [1, 0] })); p = b.peers()[0];
+  assert.deepStrictEqual([p.x, p.vx, clock.t - p.at], [5, 1, 300]);
+  // the version before this one: no speed. Nonsense is no speed either.
+  b.receive(say({ n: 102 })); assert.deepStrictEqual([b.peers()[0].vx, b.peers()[0].x], [null, 5]);
+  b.receive(say({ n: 103, s: [900, 0] })); assert.strictEqual(b.peers()[0].vx, null);
+  b.receive(say({ n: 104, s: 'fast' })); assert.strictEqual(b.peers()[0].vx, null);
+  // and what is sent now still has everything the version before reads
+  const m = unseal(a.key, net.broker('wss://one').seen.filter((x) => x.topic === a.topic).pop().payload);
+  assert.strictEqual(m.v, 1);
+  a.stop(); b.stop();
+});
+
+test('speed from the keys and the facing', () => {
+  let yaw = 90;
+  const m = new MotionModel(null, { yaw: () => yaw, doubt: () => 0 }, { sprintToggle: false });
+  const v = (keys) => { m.setKeys(keys, (m.last || 0) + 100); return velocityOf(m, yaw).map((n) => Math.round(n * 100) / 100 + 0); };
+  assert.deepStrictEqual(v(0), [0, 0]);
+  assert.deepStrictEqual(v(KEY.forward), [3, 0], 'facing +X');
+  assert.deepStrictEqual(v(KEY.forward | KEY.sprint), [6.5, 0]);
+  assert.deepStrictEqual(v(KEY.right), [0, -3], 'right of +X is -Z');
+  assert.deepStrictEqual(v(KEY.forward | KEY.back), [0, 0]);
+  yaw = 0; assert.deepStrictEqual(v(KEY.forward | KEY.left), [-2.12, 2.12]);
+  // the same as the position estimate itself does
+  m.fix(0, 0, m.last, false); const t = m.last; for (let i = 1; i <= 20; i++) m.advance(t + i * 50);
+  assert.ok(Math.hypot(m.pos.x + 2.12, m.pos.z - 2.12) < 0.02);
+  assert.deepStrictEqual(velocityOf(m, null), [0, 0], 'facing not known: the estimate stands still too');
+});
+
+test('gliding: on in the same direction, eased over to a correction, and never off on its own', () => {
+  const near = (a, b, e, what) => assert.ok(Math.abs(a - b) <= e, (what || '') + ' ' + a + ' is not ' + b);
+  const g = new glide.Glide();
+  assert.strictEqual(g.at(0), null); assert.strictEqual(g.moving(0), false);
+  g.set({ x: 0, z: 0, yaw: 350, vx: 6, vz: 0, at: 1000 }, 1000);
+  near(g.at(1250).x, 1.5, 1e-9); assert.strictEqual(g.moving(1250), true);
+  // she stopped at 1.2: no jump, there within a third of a second, then at rest
+  g.set({ x: 1.2, z: 0, yaw: 10, vx: 0, vz: 0, at: 1250 }, 1250);
+  near(g.at(1250).x, 1.5, 1e-9); near(((g.at(1250).yaw % 360) + 360) % 360, 350, 1e-9);
+  near(g.at(1550).x, 1.2, 0.01); near(g.at(1550).yaw, 10, 0.5, 'the short way round, through north');
+  assert.strictEqual(g.moving(2000), false);
+  // the same message again changes nothing
+  g.set({ x: 1.2, z: 0, yaw: 10, vx: 0, vz: 0, at: 1250 }, 2000); assert.strictEqual(g.moving(2000), false);
+  // no more messages: it stops after a second instead of wandering off
+  g.set({ x: 0, z: 0, yaw: 0, vx: 0, vz: 6, at: 3000 }, 3000);
+  near(g.at(9000).z, 6, 1e-6); assert.strictEqual(g.moving(9000), false);
+  // far away is no walk
+  g.set({ x: 500, z: 0, yaw: 0, vx: 0, vz: 0, at: 9000 }, 9000); assert.strictEqual(g.at(9000).x, 500);
+  // a friend with the version before: no speed, so it eases from place to place and never overshoots
+  const o = new glide.Glide(); o.set({ x: 0, z: 0, yaw: 0, vx: null, vz: null, at: 0 }, 0); o.set({ x: 3, z: 0, yaw: 0, vx: null, vz: null, at: 500 }, 500);
+  let last = -1; for (let t = 500; t < 2000; t += 20) { const x = o.at(t).x; assert.ok(x >= last && x <= 3); last = x; } near(last, 3, 0.01);
 });
 
 test('a friend who falls silent is taken off after a minute; one who leaves, at once', () => {

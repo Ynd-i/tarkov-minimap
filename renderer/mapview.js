@@ -135,7 +135,7 @@
       this.zonesG = svgEl('g');
       this.trailLine = svgEl('polyline', 'mm-trail');
       this.targetLine = svgEl('line', 'mm-tline');
-      this.estLine = svgEl('line', 'mm-est-line');   // from the last screenshot to the estimated position
+      this.estLine = svgEl('polyline', 'mm-est-line'); // the estimated path since the last true position
       this.estRing = svgEl('circle', 'mm-est-ring'); // how far off the estimate may be
       this.friendRings = svgEl('g');
       this.vec.append(this.zonesG, this.friendRings, this.trailLine, this.estLine, this.estRing, this.targetLine);
@@ -160,7 +160,7 @@
       this.bundle = null; this.def = null; this.proj = null;
       this.cu = 0; this.cv = 0; this.s = 1; this.theta = 0;
       this.floor = -1; this.floorAuto = true;
-      this.player = null; this.trail = [];
+      this.player = null; this.trail = []; this.live = [];
       this.items = [];
       this.target = null;
       this.opts = { follow: true, rotate: false, style: 'svg', show: {} };
@@ -246,6 +246,8 @@
       this.target = null;
       this.player = null;
       this.trail = [];
+      this.live = [];
+      this.setFriends([]); // positions on another map
       this.floor = -1;
       this.floorAuto = true;
       this.heading = null;
@@ -382,44 +384,66 @@
 
     // The others in the group: [{ id, name, x, y, z, yaw (degrees or null), r, stale, colour }]
     setFriends(list) {
-      this.friends = list || [];
-      this.friendsEl.textContent = '';
-      if (!this.proj) return;
+      const now = Date.now();
+      const old = new Map(this.friends.map((f) => [f.id, f]));
+      this.friends = (list || []).map((f) => Object.assign({}, f));
+      if (!this.proj) { this.friendsEl.textContent = ''; return; }
+      let others = false; // somebody came or went
       for (const f of this.friends) {
-        const p = this.proj.project(f.x, f.z);
-        f.u = p[0]; f.v = p[1];
-        const e = el('div', 'mm-friend' + (f.stale ? ' stale' : '') + (f.close ? ' close' : ''));
-        e.style.setProperty('--fc', f.colour);
-        let deg = null;
-        if (f.yaw != null) {
-          const a = (f.yaw * Math.PI) / 180;
-          const q = this.proj.project(f.x + Math.sin(a) * 10, f.z + Math.cos(a) * 10);
-          deg = (Math.atan2(q[1] - p[1], q[0] - p[0]) * 180) / Math.PI + 90;
+        const o = old.get(f.id);
+        old.delete(f.id);
+        if (o && o.el) { f.el = o.el; f.glide = o.glide; f.svg = o.svg; f.fov = o.fov; f.name = o.name; f.ring = o.ring; } else {
+          others = true;
+          f.glide = new MMGlide.Glide();
+          f.el = el('div', 'mm-friend');
+          f.el.innerHTML = '<svg viewBox="-12 -12 24 24" width="26" height="26"><path class="mm-ffov" d="M0 0 L-17 -22 A28 28 0 0 1 17 -22 Z"/><circle class="mm-fdot" r="5.2"/></svg>';
+          f.svg = f.el.firstChild; f.fov = f.svg.firstChild;
+          f.name = el('span', 'mm-fname', '');
+          f.el.appendChild(f.name);
+          this.friendsEl.appendChild(f.el);
         }
-        e.innerHTML = '<svg viewBox="-12 -12 24 24" width="26" height="26"' + (deg == null ? '' : ' style="transform: rotate(' + deg.toFixed(1) + 'deg)"') + '>' +
-          (deg == null ? '' : '<path class="mm-ffov" d="M0 0 L-17 -22 A28 28 0 0 1 17 -22 Z"/>') + '<circle class="mm-fdot" r="5.2"/></svg>';
-        e.appendChild(el('span', 'mm-fname', f.label));
-        f.el = e;
-        this.friendsEl.appendChild(e);
+        f.glide.set(f, now);
+        f.el.className = 'mm-friend' + (f.stale ? ' stale' : '') + (f.close ? ' close' : '');
+        f.el.style.setProperty('--fc', f.colour);
+        if (f.name.textContent !== f.label) f.name.textContent = f.label;
+        f.fov.style.display = f.yaw == null ? 'none' : '';
         if (f.r > 3) {
-          const ring = svgEl('circle', 'mm-friend-ring');
-          ring.setAttribute('cx', f.u); ring.setAttribute('cy', f.v); ring.setAttribute('r', f.r * this.proj.unitsPerMeter);
-          ring.style.stroke = f.colour;
-          f.ring = ring;
-        }
+          if (!f.ring) { f.ring = svgEl('circle', 'mm-friend-ring'); this.friendRings.appendChild(f.ring); }
+          f.ring.setAttribute('r', f.r * this.proj.unitsPerMeter);
+          f.ring.style.stroke = f.colour;
+        } else if (f.ring) { f.ring.remove(); f.ring = null; }
       }
+      for (const o of old.values()) { if (o.el) o.el.remove(); if (o.ring) o.ring.remove(); others = true; }
       this.placeFriends();
-      this.drawEdges();
+      this.runFriends();
+      // messages can come ten times a second, the arrows at the window edge need not
+      if (others || now - (this.friendEdgesAt || 0) > 250) { this.friendEdgesAt = now; this.drawEdges(); }
     }
 
+    // Puts every friend where they are taken to be right now.
     placeFriends() {
-      this.friendRings.textContent = '';
+      if (!this.proj) return;
+      const now = Date.now();
       for (const f of this.friends) {
-        if (!f.el) continue;
+        const at = f.glide && f.glide.at(now);
+        if (!at) continue;
+        const p = this.proj.project(at.x, at.z);
+        f.u = p[0]; f.v = p[1];
         f.el.style.left = f.u * this.s + 'px';
         f.el.style.top = f.v * this.s + 'px';
-        if (f.ring) this.friendRings.appendChild(f.ring);
+        if (at.yaw != null) {
+          const a = (at.yaw * Math.PI) / 180;
+          const q = this.proj.project(at.x + Math.sin(a) * 10, at.z + Math.cos(a) * 10);
+          f.svg.style.transform = 'rotate(' + ((Math.atan2(q[1] - p[1], q[0] - p[0]) * 180) / Math.PI + 90).toFixed(1) + 'deg)';
+        }
+        if (f.ring) { f.ring.setAttribute('cx', f.u); f.ring.setAttribute('cy', f.v); }
       }
+    }
+
+    // Keeps them moving, thirty times a second, for as long as one of them is.
+    runFriends() {
+      if (this.friendTimer || !this.friends.some((f) => f.glide && f.glide.moving(Date.now()))) return;
+      this.friendTimer = setTimeout(() => { this.friendTimer = 0; this.placeFriends(); this.runFriends(); }, 33);
     }
 
     setTarget(item) {
@@ -433,10 +457,13 @@
       this.layout();
     }
 
-    setPlayer(player, trail) {
+    // trail: the corrected path up to the last true position; live: the estimated points since (the
+    // caller goes on adding to that list)
+    setPlayer(player, trail, live) {
       const first = !this.player && !!player;
       this.player = player || null;
       this.trail = trail || [];
+      this.live = live || [];
       if (this.floorAuto) {
         const f = this.player && this.def ? Geo.floorForPoint(this.def, this.player) : -1;
         if (f !== this.floor) { this.floor = f; this.applyFloor(); }
@@ -468,12 +495,8 @@
         this.estRing.setAttribute('cx', p[0]); this.estRing.setAttribute('cy', p[1]);
         this.estRing.setAttribute('r', pl.r * this.proj.unitsPerMeter);
         this.estRing.style.display = '';
-        const last = this.trail.length ? this.trail[this.trail.length - 1] : null;
-        if (last) {
-          const a = this.proj.project(last[0], last[1]);
-          this.estLine.setAttribute('x1', a[0]); this.estLine.setAttribute('y1', a[1]);
-          this.estLine.setAttribute('x2', p[0]); this.estLine.setAttribute('y2', p[1]);
-        }
+        const last = this.opts.show.trail !== false && this.trail.length ? this.trail[this.trail.length - 1] : null;
+        if (last) this.estLine.setAttribute('points', [last].concat(this.live, [[pl.x, pl.z]]).map((q) => this.proj.project(q[0], q[1]).join(',')).join(' '));
         this.estLine.style.display = last ? '' : 'none';
       } else {
         this.estRing.style.display = 'none'; this.estLine.style.display = 'none';

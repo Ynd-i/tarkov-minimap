@@ -14,11 +14,12 @@ const { LogWatcher } = require('./src/logs.js');
 const { QuestTracker } = require('./src/quests.js');
 const { ScreenshotWatcher } = require('./src/screens.js');
 const { ExitRules, spawnGuess, spawnPlaces, sidesWithout, exitNeeds, exitUsable, exitChance, isScavProfile, insideOutline } = require('./src/exits.js');
-const { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, SPRINT_TURN, BIG } = require('./src/facing.js');
-const { MotionModel, moveKeys, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf } = require('./src/motion.js');
+const { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, SPRINT_TURN, SPRINT_MAX, BIG } = require('./src/facing.js');
+const { MotionModel, moveKeys, aimKeysOf, controlsOf, packKeyOf, exitsKeyOf, KEY } = require('./src/motion.js');
 let exitPanel = null;              // src/exitpanel.js: reads the game's exit list from a screenshot file
 try { exitPanel = require('./src/exitpanel.js'); } catch (e) { /* not there: the list is typed in instead */ }
-const { Track, DoubleTap, legAt } = require('./src/track.js');
+const { Track, DoubleTap, legAt, thin } = require('./src/track.js');
+const { velocityOf } = require('./src/velocity.js');
 const { Progress } = require('./src/progress.js');
 const Geo = require('./renderer/geo.js');
 
@@ -32,7 +33,8 @@ const TEST = !!args['test-shot'];
 if (args['user-data']) app.setPath('userData', path.resolve(String(args['user-data'])));
 
 const LOG_CACHE_VERSION = 4;
-const TRAIL_MAX = 300;
+const TRAIL_MAX = 6000;           // points of the trail kept, more than a whole raid takes
+const TRAIL_TOL = 0.4;            // metres the drawn trail may differ from the worked out path
 const GAME_LANG = { ch: 'zh', cz: 'cs', ge: 'de', jp: 'ja', kr: 'ko', po: 'pt', tu: 'tr', 'es-mx': 'es' };
 const API_LANGS = ['cs', 'de', 'en', 'es', 'fr', 'hu', 'it', 'ja', 'ko', 'pl', 'pt', 'ro', 'ru', 'sk', 'tr', 'zh'];
 
@@ -131,7 +133,7 @@ function mapInfo() {
 function statusInfo() {
   return {
     mode: currentMode(), detectedMode: state.mode, modeOverride: store.data.modeOverride,
-    paths: state.paths, logFolders: state.logFolders,
+    paths: state.paths, controlsPath: controlFile(), customControls: !!store.data.controlsDir, logFolders: state.logFolders,
     gameLang: state.gameLang, lang: data ? data.lang : 'en',
     data: { fetchedAt: data ? data.meta.fetchedAt : 0, loading: state.dataStatus.loading, error: state.dataStatus.error, has: data ? data.hasData() : false },
     hotkeys: state.hotkeys,
@@ -139,7 +141,7 @@ function statusInfo() {
     facing: { on: !!store.data.liveFacing, helper: state.mouseState, calibrated: !!(facing && facing.k), turning: state.turning },
     pack: { on: store.data.packMark !== false, key: state.packKey || null, double: !packTap.single },
     exitRead: { on: store.data.exitRead !== false && !!exitPanel, key: state.exitsKey || null, double: !exitsTap.single, shots: !!store.data.autoShot, last: panel.info || null },
-    party: state.party ? { on: !!state.party.on, code: state.party.code, name: state.party.name, open: state.party.open, relays: (state.party.relays || []).length, clock: !!state.party.clock }
+    party: state.party ? { on: !!state.party.on, code: state.party.code, name: state.party.name, open: state.party.open, relays: (state.party.relays || []).length, clock: !!state.party.clock, delay: party ? party.delay() : null }
       : { on: false, code: '', available: !!partyLib },
     motion: { on: !!store.data.liveMove, speeds: motion ? motion.measured() : null, check: state.lastCheck || null, ring: motion ? motion.scale : 1 },
     corrections: { last: state.big, causes: state.whys, checks: state.checks },
@@ -364,11 +366,24 @@ function onLeg(leg) {
   if (notes.length) send('note', { text: notes.join('\n'), ms: 6000 });
 }
 
-// A true position: closes the leg walked since the last one.
-function truePosition(x, y, z, t) {
+// The path shown on the map goes on along these points (up to a true position).
+function extendTrail(points) {
+  for (const p of thin(points, TRAIL_TOL)) {
+    const x = Math.round(p.x * 100) / 100, z = Math.round(p.z * 100) / 100;
+    const last = state.trail[state.trail.length - 1];
+    if (!last || last[0] !== x || last[1] !== z) state.trail.push([x, z]);
+  }
+  if (state.trail.length > TRAIL_MAX) state.trail.splice(0, state.trail.length - TRAIL_MAX);
+}
+
+// A true position: closes the leg walked since the last one, now corrected with it.
+// look: how far the facing was off, see Track.close
+function truePosition(x, y, z, t, look) {
   state.lastFix = { x, y, z, t };
-  if (!inRaid()) { track.start(x, z, t, y); return; }
-  onLeg(track.close(x, z, t, y, keysWatched()));
+  if (!inRaid()) { track.start(x, z, t, y); extendTrail([{ x, z }]); return; }
+  const leg = track.close(x, z, t, y, keysWatched(), look);
+  extendTrail(state.trail.length ? leg.path : leg.path.slice(-1)); // an emptied trail starts afresh
+  onLeg(leg);
 }
 
 // ---- friends: everyone in a group sends its own position ---------------------------------------
@@ -377,10 +392,12 @@ function truePosition(x, y, z, t) {
 function partySelf() {
   const p = state.player;
   if (!inRaid() || !p) return { map: null, x: null, y: null, z: null, yaw: null, r: null, inRaid: false };
-  const live = store.data.liveMove && keysWatched();
+  const live = keysWatched() && p.r != null;
   // without the keys the position is as old as the last screenshot: say how far off that can be
-  const r = live ? p.r || 0 : Math.min(150, 2 + 3 * Math.max(0, (Date.now() - p.t) / 1000));
-  return { map: state.detected.key, x: p.x, y: p.y, z: p.z, yaw: p.q ? yawOf(p.q) : null, r, inRaid: true };
+  const r = live ? p.r : Math.min(150, 2 + 3 * Math.max(0, (Date.now() - p.t) / 1000));
+  // how it is moving, so that the others can carry the marker on until the next message
+  const v = keysWatched() ? velocityOf(motion, facing ? facing.heading() : null) : null;
+  return { map: state.detected.key, x: p.x, y: p.y, z: p.z, yaw: p.q ? yawOf(p.q) : null, vx: v ? v[0] : null, vz: v ? v[1] : null, r, inRaid: true };
 }
 
 let partyTimer = null;
@@ -399,11 +416,13 @@ function partyStart() {
     party = new partyLib.Party({ WebSocket: globalThis.WebSocket });
     party.on('state', (s) => { state.party = s; send('status', { status: statusInfo() }); });
     party.on('peers', (list) => send('friends', { friends: list }));
+    let n = 0;
     partyTimer = setInterval(() => {
       if (!state.party || !state.party.on) return;
-      party.update(partySelf());
-      send('friends', { friends: party.peers() }); // also keeps "last heard" fresh in the window
-    }, 1000);
+      const slow = n++ % 10 === 0;
+      if (slow || inRaid()) party.update(partySelf()); // it decides itself whether that is worth a message
+      if (slow) send('friends', { friends: party.peers() }); // also keeps "last heard" fresh in the window
+    }, 50);
   }
   if (!party.join(cfg.code, cfg.name || 'Player')) { cfg.code = ''; store.save(); }
 }
@@ -859,9 +878,6 @@ function gamePosition(ev) {
   } else if (Date.now() - ev.t > 5000) return;
   truePosition(ev.x, ev.y, ev.z, ev.t);
   state.player = { x: ev.x, y: ev.y, z: ev.z, q: state.player ? state.player.q : null, t: ev.t, file: null };
-  const last = state.trail[state.trail.length - 1];
-  if (!last || last[0] !== ev.x || last[1] !== ev.z) state.trail.push([ev.x, ev.z]);
-  if (state.trail.length > TRAIL_MAX) state.trail.splice(0, state.trail.length - TRAIL_MAX);
   const est = check ? motion.estimate() : null;
   if (est) { state.player.x = est.x; state.player.z = est.z; state.player.r = est.r; } // moved on since the line was written
   send('player', { player: state.player, trail: state.trail });
@@ -878,7 +894,13 @@ function handleLogEvent(ev, live) {
     setGameSensitivity(ev.value);
   } else if (ev.kind === 'start') {
     state.raid.startT = ev.t;
-    if (live) { send('raid', { raid: raidInfo() }); raidWindow(true); }
+    if (live) {
+      auto.lastAt = 0;
+      auto.unsureAt = 0;
+      auto.press = null;
+      if (auto.info.state === 'unconfirmed') auto.info.state = 'waiting';
+      send('raid', { raid: raidInfo() }); raidWindow(true);
+    }
   } else if (ev.kind === 'end') {
     // the raid is over: what the mouse and the keys do from here on is the menu or the hideout
     if (state.raid.startT && !state.raid.endT && ev.t >= state.raid.startT) {
@@ -945,20 +967,25 @@ function startScreens() {
   shots = new ScreenshotWatcher(dir);
   shots.on('position', (pos, info) => {
     // a screenshot from before the current raid loaded says nothing about where we are now
-    if (info.initial && state.detected && pos.t < state.detected.t) return;
+    if (state.detected && pos.t < state.detected.t) return;
+    if (state.player && pos.t < state.player.t) return;
+    const pending = auto.press && !auto.press.used && pos.t >= auto.press.t;
     state.player = { x: pos.x, y: pos.y, z: pos.z, q: pos.q, t: pos.t, file: pos.file };
-    const last = state.trail[state.trail.length - 1];
-    if (!last || last[0] !== pos.x || last[1] !== pos.z) state.trail.push([pos.x, pos.z]);
-    if (state.trail.length > TRAIL_MAX) state.trail.splice(0, state.trail.length - TRAIL_MAX);
+    const fresh = (!info.initial || pending) && !state.raid.endT;
+    let lag = null, moved = null;
+    if (fresh) {
+      // a fresh screenshot: the true heading and position, from a moment before the file appeared
+      lag = shotLag(pos.t);
+      const before = facing ? facing.base : null;
+      const turn = facing ? facing.shot(yawOf(pos.q), pos.t, lag.ms) : null;
+      moved = motion ? motion.fix(pos.x, pos.z, pos.t - lag.ms, true) : null;
+      recordCheck(lag.own ? 'own screenshot' : 'screenshot', moved, turn);
+      truePosition(pos.x, pos.y, pos.z, pos.t - lag.ms, turn && before ? { off: turn.off, a0: before.A, a1: facing.base.A } : null);
+    } else extendTrail([pos]);
     send('player', { player: state.player, trail: state.trail });
     if (settleSpawnSide(pos)) send('raid', { raid: raidInfo() });
-    if (!info.initial && !state.raid.endT) {
-      // a fresh screenshot: the true heading and position, from a moment before the file appeared
-      const lag = shotLag(pos.t);
-      const turn = facing ? facing.shot(yawOf(pos.q), pos.t, lag.ms) : null;
-      const moved = motion ? motion.fix(pos.x, pos.z, pos.t - lag.ms, true) : null;
-      recordCheck(lag.own ? 'own screenshot' : 'screenshot', moved, turn);
-      truePosition(pos.x, pos.y, pos.z, pos.t - lag.ms);
+    if (fresh) {
+      if (moved && keysWatched()) pushPosition();
       const file = path.join(dir, pos.file);
       const reading = wantsExitRead(pos.t, lag.own) ? readExitList(file) : null; // the game's exit list may be in this picture
       const bin = () => { if (!TEST && (store.data.trashScreenshots || (lag.own && store.data.autoShotTrash !== false))) trashLater(file, 4, true); };
@@ -1295,7 +1322,7 @@ function pushPosition() {
   if (!est || !state.player) return;
   state.player.x = est.x; state.player.z = est.z; state.player.r = est.r;
   const now = Date.now();
-  track.add(est.x, est.z, now);
+  track.add(est.x, est.z, now, facing ? facing.A : null);
   if (now - posSentAt < 60) return;
   posSentAt = now;
   send('pos', { x: est.x, z: est.z, r: est.r });
@@ -1311,15 +1338,18 @@ function onMoveKeys(mask, t, quiet) {
 }
 
 // The game's own control settings: which keys move the character and whether sprint is tap or hold.
+const { readControls, syncBinding } = require('./src/controls.js');
+function controlFile() {
+  return path.join(store.data.controlsDir || path.join(app.getPath('appData'), 'Battlestate Games', 'Escape from Tarkov', 'Settings'), 'Control.ini');
+}
 function gameControls() {
-  if (TEST) return { keyBindings: [{ keyName: 'Sprint', pressType: args['test-sprint-toggle'] ? 'Press' : 'Continuous' }, { keyName: 'Duck', pressType: 'Release' }, { keyName: 'Prone', pressType: 'Release' }, { keyName: 'Walk', pressType: 'Press' }] };
-  try {
-    return JSON.parse(fs.readFileSync(path.join(app.getPath('appData'), 'Battlestate Games', 'Escape from Tarkov', 'Settings', 'Control.ini'), 'utf8').replace(/^\uFEFF/, ''));
-  } catch (e) { return {}; /* defaults: W S A D, hold left Shift */ }
+  if (TEST) return { MouseSensitivity: 0.7, MouseAimingSensitivity: 0.5, keyBindings: [{ keyName: 'Sprint', pressType: args['test-sprint-toggle'] ? 'Press' : 'Continuous' }, { keyName: 'Duck', pressType: 'Release' }, { keyName: 'Prone', pressType: 'Release' }, { keyName: 'Walk', pressType: 'Press' }, { keyName: 'Aim', pressType: 'Press', variants: [{ keyCode: ['Mouse1'] }] }] };
+  return readControls(controlFile()).control || {};
 }
 // in the helper's --keys form
 // The keys the helper is asked to watch: the nine movement keys (only with position estimation
-// on) and, tenth, the key that drops the backpack (only with the backpack mark on).
+// on), tenth the key that drops the backpack (only with the backpack mark on), then the key for the
+// exit list and, twelfth, the aim button (with position estimation on).
 function keyArg() {
   const control = gameControls();
   let groups = [[], [], [], [], [], [], [], [], []];
@@ -1337,6 +1367,7 @@ function keyArg() {
   exitsDown = false;
   state.exitsKey = exitsKey ? exitsKey.name : null;
   groups.push(exitsKey ? [exitsKey.vk] : []);
+  groups.push(store.data.liveMove ? aimKeysOf(control) : []);
   return groups.some((g) => g.length) ? '--keys=' + groups.map((g) => g.join(',')).join(';') : null;
 }
 
@@ -1345,7 +1376,7 @@ function keyArg() {
 // game's screenshot key once (only with the game in front, its pointer hidden and the fire button
 // up); here it is decided when: every so many seconds, while the game's log says a raid is running.
 
-const auto = { timer: null, exe: null, key: null, busy: false, lastAt: 0, press: null, lags: [], info: { state: 'off', taken: 0 } };
+const auto = { timer: null, exe: null, key: null, busy: false, lastAt: 0, unsureAt: 0, press: null, lags: [], info: { state: 'off', taken: 0 } };
 
 // How long before the file appeared (t) the picture was taken. For a picture the minimap asked for
 // that is known from the moment of the key press; the usual value is learned from those.
@@ -1358,7 +1389,13 @@ function shotLag(t) {
     if (auto.lags.length > 15) auto.lags.shift();
     auto.info.taken++;
     auto.info.lag = Math.round(ms);
+    auto.info.state = 'confirmed';
+    send('status', { status: statusInfo() });
     return { ms, own: true };
+  }
+  if (auto.info.state === 'unconfirmed') {
+    auto.info.state = 'confirmed';
+    send('status', { status: statusInfo() });
   }
   auto.lastAt = Math.max(auto.lastAt, t); // one taken by hand counts too: no need for another right away
   if (auto.lags.length >= 3) return { ms: auto.lags.slice().sort((a, b) => a - b)[auto.lags.length >> 1], own: false };
@@ -1372,16 +1409,26 @@ function shotLag(t) {
 // Thresholds from replaying the two recorded raids (26 Dec): the same accuracy as a picture every
 // 10 s with 11 % (Ground Zero) to 39 % (Woods) fewer pictures. Looser ones cost accuracy.
 const SMART = { ring: 8, doubt: 12, max: 60, idle: 0.5, idleDoubt: 4.2 }; // metres, degrees, seconds; moved / turned less than this: idle
+// After a jump or climb, or a second tap of sprint, the estimate may be wrong without knowing it:
+// over the two recorded raids of 26 Dec the facing was more than 25 degrees off after 5 of 14
+// stretches with a jump and after 21 of 90 without. A picture follows this long after it, so that
+// the climb is over, and never sooner than the chosen interval allows.
+const UNSURE_MS = 1500;
+function unsure(t) { if (!(auto.unsureAt > auto.lastAt)) auto.unsureAt = t + UNSURE_MS; }
 function shotDue(now) {
   const since = now - auto.lastAt;
   if (since < (store.data.autoShotSeconds || 10) * 1000) return false;
   if (store.data.autoShotSmart === false) return true;
+  if (auto.unsureAt > auto.lastAt && now >= auto.unsureAt) return true; // see UNSURE_MS
   const est = state.player && motion && store.data.liveMove && keysWatched() ? motion.estimate() : null;
   if (!est) return true; // no position yet, or nothing to judge the drift by: keep the rhythm
   const doubt = facing && store.data.liveFacing ? facing.doubt() : 0;
   auto.info.ring = Math.round(est.r * 10) / 10;
   auto.info.doubt = Math.round(doubt);
   if (est.r >= SMART.ring || doubt >= SMART.doubt) return true;
+  // With a friend on this map, correct smaller errors at the chosen interval.
+  if (party && party.peers().some(f => f.inRaid && f.map === state.detected?.key && f.age < 12000)
+      && (est.r >= 4 || est.moved >= 5 || doubt >= 8)) return true;
   // while the estimate still looks good, wait up to twice the chosen interval (never less than a minute)
   const max = Math.max(SMART.max, 2 * (store.data.autoShotSeconds || 10));
   return since >= max * 1000 && (est.moved > SMART.idle || doubt > SMART.idleDoubt);
@@ -1389,11 +1436,20 @@ function shotDue(now) {
 
 // One press of the game's screenshot key (the helper itself refuses unless the game is in front,
 // its pointer hidden and the fire button up). done(true) when the key was pressed.
+function refreshBinding() {
+  auto.checked = Date.now();
+  if (syncBinding(auto, readControls(controlFile()))) send('status', { status: statusInfo() });
+  return auto.key;
+}
 function pressShot(done) {
-  if (auto.busy || !auto.exe || !auto.key) { if (done) done(false); return; }
+  const generation = auto.generation;
+  if (!store.data.autoShot || TEST || auto.busy || !auto.exe || !inRaid() ||
+      Date.now() - state.raid.startT > 75 * 60000 || !refreshBinding() ||
+      auto.info.state === 'unconfirmed' || (auto.press && !auto.press.used)) { if (done) done(false); return; }
   auto.busy = true;
   execFile(auto.exe, ['--vk=' + auto.key.vk], { windowsHide: true, timeout: 4000 }, (err, out) => {
     auto.busy = false;
+    if (generation !== auto.generation || !store.data.autoShot) return;
     const said = String(out || '').trim();
     const m = /^ok (\d+)/.exec(said);
     const before = auto.info.state;
@@ -1405,21 +1461,33 @@ function pressShot(done) {
 }
 function autoShotTick() {
   const r = state.raid, now = Date.now();
-  if (auto.busy || !auto.exe || !auto.key) return;
-  if (!r.startT || r.endT || now - r.startT > 75 * 60000) { if (auto.info.state !== 'waiting') { auto.info.state = 'waiting'; send('status', { status: statusInfo() }); } return; }
+  if (auto.busy || !auto.exe) return;
+  if (now - auto.checked >= 5000) refreshBinding();
+  if (auto.press && !auto.press.used && !state.paths.screensOk && dirOk(state.paths.screens)) startScreens();
+  if (auto.press && !auto.press.used && now - auto.press.t >= 5000) {
+    auto.press = null;
+    if (auto.key) {
+      auto.info.state = 'unconfirmed';
+      send('status', { status: statusInfo() });
+    }
+  }
+  if (!auto.key || auto.info.state === 'unconfirmed') return;
+  if (!inRaid() || now - r.startT > 75 * 60000) { if (auto.info.state !== 'waiting') { auto.info.state = 'waiting'; send('status', { status: statusInfo() }); } return; }
   if (!shotDue(now)) return;
   pressShot();
 }
 
 async function startAutoShot() {
   if (auto.timer) { clearInterval(auto.timer); auto.timer = null; }
+  const generation = auto.generation = (auto.generation || 0) + 1;
+  auto.key = auto.exe = auto.press = null;
   auto.info = { state: 'off', taken: 0 };
   if (store.data.autoShot && !TEST) {
-    auto.key = shotKeyOf(gameControls());
-    auto.exe = auto.key ? await ensureHelper(__dirname, 'shotkey') : null;
-    auto.info.key = auto.key ? auto.key.name : null;
-    auto.info.state = !auto.key ? 'no key' : !auto.exe ? 'failed' : 'waiting';
-    if (auto.key && auto.exe && store.data.autoShot) auto.timer = setInterval(autoShotTick, 1000);
+    const exe = await ensureHelper(__dirname, 'shotkey');
+    if (generation !== auto.generation || !store.data.autoShot) return;
+    auto.exe = exe;
+    refreshBinding();
+    if (exe) auto.timer = setInterval(autoShotTick, 1000);
   }
   send('status', { status: statusInfo() });
 }
@@ -1436,6 +1504,7 @@ function setupFacing() {
     store.data.motion = Object.assign({}, store.data.motion, { ring: ratios });
     store.save();
   });
+  motion.on('unsure', (why, t) => unsure(t));
   facing = new FacingModel(saved.k);
   const ctl = gameControls();
   if (ctl && ctl.MouseSensitivity > 0) facing.setAim(ctl.MouseAimingSensitivity / ctl.MouseSensitivity);
@@ -1461,15 +1530,20 @@ async function startFacing() {
   // the helper is only told about the keys of the features that are switched on
   const keys = keyArg();
   mouse = new MouseWatch(exe, (fake ? [fake] : []).concat(keys ? [keys] : []));
-  mouse.on('move', (n, t) => { if (store.data.liveFacing) facing.move(n, t, store.data.liveMove && motion.sprinting() ? SPRINT_TURN : 1); });
+  mouse.on('move', (n, t) => {
+    if (!store.data.liveFacing) return;
+    if (store.data.liveMove && motion.sprinting()) facing.move(n, t, SPRINT_TURN, { max: SPRINT_MAX });
+    else if (store.data.liveMove && facing.aim && motion.aiming()) facing.move(n, t, facing.aim, { aimed: true });
+    else facing.move(n, t);
+  });
   // keys that come and go with the game window or its pointer (inventory, menus) were not pressed
   let gateAt = 0;
   mouse.on('keys', (mask, t) => {
     onPackKey(!!(mask & PACK_BIT), t);
     onExitsKey(!!(mask & EXITS_BIT), t);
-    if (store.data.liveMove) onMoveKeys(mask & (PACK_BIT - 1), t, t - gateAt < 80);
+    if (store.data.liveMove) onMoveKeys(mask & (PACK_BIT - 1 | KEY.aim), t, t - gateAt < 80);
   });
-  mouse.on('turning', (on) => { state.turning = on; gateAt = Date.now(); send('look', { on: !!on }); });
+  mouse.on('turning', (on) => { state.turning = on; gateAt = Date.now(); if (!on) motion.lower(gateAt); send('look', { on: !!on }); });
   mouse.on('state', (s) => { state.mouseState = s; send('status', { status: statusInfo() }); });
   mouse.start();
 }
@@ -1668,6 +1742,25 @@ function registerIpc() {
   });
 
   ipcMain.handle('mm:choose-dir', async (e, kind) => {
+    if (kind === 'controls' || kind === 'controls-default') {
+      let dir = null;
+      if (kind === 'controls') {
+        const res = await dialog.showOpenDialog(win, {
+          title: 'Choose the Tarkov Settings folder containing Control.ini',
+          defaultPath: path.dirname(controlFile()), properties: ['openDirectory'],
+        });
+        if (res.canceled || !res.filePaths[0]) return null;
+        dir = res.filePaths[0];
+        if (!readControls(path.join(dir, 'Control.ini')).control) return false;
+      }
+      store.data.controlsDir = dir;
+      store.save();
+      const ctl = gameControls();
+      if (ctl.MouseSensitivity > 0) facing.setAim(ctl.MouseAimingSensitivity / ctl.MouseSensitivity);
+      await startAutoShot();
+      await startFacing();
+      return true;
+    }
     if (kind !== 'screens' && kind !== 'logs') return null;
     const current = kind === 'screens' ? state.paths.screens : state.paths.logs;
     const res = await dialog.showOpenDialog(win, {

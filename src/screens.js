@@ -83,7 +83,7 @@ class ScreenshotWatcher extends EventEmitter {
     }
     for (const name of Array.from(this.known)) if (!present.has(name)) this.known.delete(name);
     // several at once: the game numbers them, the last name sorts last
-    fresh.sort((a, b) => a.file.localeCompare(b.file));
+    fresh.sort((a, b) => a.t - b.t || a.file.localeCompare(b.file, undefined, { numeric: true }));
     for (const pos of fresh) this.emit('position', pos, { initial: false });
   }
 }

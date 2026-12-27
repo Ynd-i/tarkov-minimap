@@ -121,6 +121,7 @@
       <label class="row"><span>Turn the map with my view</span><input type="checkbox" class="sw" data-set="rotate"></label>
 
       <h3>Facing</h3>
+      <div class="row"><span id="s-controls-path"></span><span class="btns"><button class="btn" data-dir="controls">Choose folder</button><button class="btn" data-dir="controls-default">Default</button></span></div>
       <label class="row"><span>Turn my marker with the mouse between screenshots</span><input type="checkbox" class="sw" data-set="liveFacing"></label>
       <div class="row"><span class="state" id="s-facing-state"></span><button class="btn" id="s-facing-reset">Measure again</button></div>
       <label class="row"><span>Move my marker with the movement keys between screenshots</span><input type="checkbox" class="sw" data-set="liveMove"></label>
@@ -133,7 +134,7 @@
       <label class="row"><span>Move the pictures it takes to the Recycle Bin once read</span><input type="checkbox" class="sw" data-set="autoShotTrash"></label>
       <div class="row"><span class="state" id="s-auto-state"></span></div>
       <p class="note warn">Taking the screenshots for you means pressing the game's screenshot key with simulated key presses. Anti-cheat can see that a key press was simulated and the game's rules forbid macros: this is at your own risk, and it is the only part of the minimap that sends anything to the game. It presses only in a raid, with the game in front, the pointer hidden and the fire button up. Each picture is 8-13 MB and can make the game hitch for a moment.</p>
-      <p class="note">Every screenshot gives your exact facing. In between, the arrow follows how far your mouse moves sideways while you look around in raid. How far one mouse step turns you is measured by itself from the screenshots (half as far while you sprint, as the game does it). It drifts when you aim, most of all through a scope, and snaps back at the next screenshot. The position is advanced the same way from how long the game's movement keys are held (forward, back, left, right, sprint, crouch, prone, slow walk, jump). The dashed ring is sized from how the recent estimates turned out: the real position was inside it about three times out of four. Whenever a screenshot shows the arrow was far off (more than 25 degrees, or outside the ring), the line above says when and, as far as it can be told, why. A small helper listens to mouse movement and, only while the game is the window in front, to those nine keys and (if the backpack mark is on) the game's "drop backpack" key; it sees no other keys and never touches the game. In the two recorded raids, taking a picture only once the estimate has drifted gave the same accuracy as one every 10 s with 11 to 39 % fewer pictures; a minute without a picture typically leaves the position 20 m off. If sprint is "press" (toggle) in the game, a quick double tap can be read the wrong way round, which caused the largest misses so far; with sprint on "hold" the key shows the truth.</p>
+      <p class="note">Every screenshot gives your exact facing. In between, the arrow follows how far your mouse moves sideways while you look around in raid. How far one mouse step turns you is measured by itself from the screenshots (half as far while you sprint and a little less than half while you aim, as the game does it). It drifts when you aim through a magnifying scope or when something stops your sprint, and snaps back at the next screenshot. The position is advanced the same way from how long the game's movement keys are held (forward, back, left, right, sprint, crouch, prone, slow walk, jump) and whether you aim. The dashed ring is sized from how the recent estimates turned out: the real position was inside it about three times out of four. Whenever a screenshot shows the arrow was far off (more than 25 degrees, or outside the ring), the line above says when and, as far as it can be told, why. A small helper listens to mouse movement and, only while the game is the window in front, to those nine keys, the aim button and (if the backpack mark is on) the game's "drop backpack" key; it sees no other keys and never touches the game. In the two recorded raids, taking a picture only once the estimate has drifted gave the same accuracy as one every 10 s with 11 to 39 % fewer pictures; a minute without a picture typically leaves the position 20 m off. If sprint is "press" (toggle) in the game, a quick double tap can be read the wrong way round, which caused the largest misses so far; with sprint on "hold" the key shows the truth.</p>
 
       <h3>Shown on the map</h3>
       <label class="row"><span><i class="dot pmc"></i>PMC exits</span><input type="checkbox" class="sw" data-set="show.pmc"></label>
@@ -161,6 +162,7 @@
       <label class="row"><span>Edge arrows to quest places</span><input type="checkbox" class="sw" data-set="show.edges"></label>
 
       <h3>Friends</h3>
+      <p class="note">Friends' markers move live: position, speed and direction are sent up to ten times a second and the marker goes on moving in between. For more frequent corrections, enable automatic screenshots under Facing and choose 10 seconds. Screenshots stay on your PC.</p>
       <label class="row"><span>My name for the others</span><input type="text" class="txt" id="s-party-name" maxlength="16" spellcheck="false" autocomplete="off"></label>
       <div class="row" id="s-party-off"><span class="btns"><button class="btn" id="s-party-new">Create invitation</button></span><span class="btns"><input type="text" class="txt" id="s-party-code" placeholder="code from a friend" spellcheck="false" autocomplete="off"><button class="btn" id="s-party-join">Join</button></span></div>
       <div class="row" id="s-party-on" hidden><span class="party-code" id="s-party-show"></span><span class="btns"><button class="btn" id="s-party-copy">Copy</button><button class="btn" id="s-party-leave">Leave</button></span></div>
@@ -207,6 +209,7 @@
   <div id="toast" class="toast" hidden></div>
 </div>
 <script src="geo.js"></script>
+<script src="glide.js"></script>
 <script src="mapview.js"></script>
 <script src="app.js"></script>
 </body>

@@ -35,6 +35,17 @@ function quatOfYaw(deg) {
 const HISTORY_MS = 6000;   // how far back mouse movement can be re-assigned to "after the screenshot"
 const SHOT_LAG_MS = 300;   // the picture is taken about this long before its file appears (measured in a recorded raid)
 const SPRINT_TURN = 0.5;   // while sprinting the game turns the view half as far per mouse count (same recording)
+// Aiming turns the view by the game's aiming sensitivity and, on top of that, by this much less.
+// Measured on 27 Dec 2026 with full circles between two pictures (six of them, standing and
+// crouched, all within 0.1 %): 0.478 of the plain turning speed at sensitivities 0.7 / 0.5, with a
+// sight that does not magnify and a field of view of 75. Magnifying scopes were not measured.
+const AIM_VIEW = 0.669;
+// While sprinting the game turns the view no faster than this, in degrees per second, however fast
+// the mouse goes (same test, three quick circles, so a rough value; walking and standing showed no
+// limit). Lying down has a limit too, but none that was tried fitted: it made a recorded raid
+// worse, so it is not applied.
+const SPRINT_MAX = 420;
+const TURN_SLACK_S = 0.1;  // mouse reports arrive in lumps: this much of the limit may be used at once
 const KEEP = 7;            // measurements the estimate is the median of
 const SETTLED = 5;         // with this many that agree the value stands: single pairs no longer move it
 const AGREE = 0.04;        // how closely a new measurement has to match the ones before it
@@ -61,25 +72,45 @@ class FacingModel extends EventEmitter {
     this.pairs = [];   // recent pairs of screenshots: [counts, travel, turned]
     this.turning = false;
     this.P = 0;        // mouse counts as they came, made while not sprinting...
-    this.S = 0;        // ...and while sprinting (for telling afterwards what went wrong)
-    this.aim = null;   // how much slower the view turns while aiming (the game's two sensitivity settings)
+    this.S = 0;        // ...while sprinting...
+    this.M = 0;        // ...and while aiming (for telling afterwards what went wrong)
+    this.aim = null;   // how far the view turns per count while aiming, next to not aiming
+    this.max = 0;      // the limit in force (degrees per second), 0 = none
+    this.room = 0;     // degrees the view may turn right now under that limit
+    this.roomAt = 0;
   }
 
   // ratio: aiming sensitivity / plain sensitivity as set in the game, e.g. 0.5 / 0.7
-  setAim(ratio) { this.aim = ratio > 0 && ratio < 1 ? ratio : null; }
+  setAim(ratio) { this.aim = ratio > 0 && ratio < 10 ? ratio * AIM_VIEW : null; }
 
   reset() { this.base = null; } // new raid: nothing is known until the next screenshot
 
-  // counts: sideways mouse movement; scale: how much of it turns the view (less while sprinting)
-  move(counts, t, scale) {
-    const sprint = scale > 0 && scale !== 1, raw = counts;
-    if (sprint) { counts *= scale; this.S += raw; } else this.P += raw;
+  // counts: sideways mouse movement; scale: how much of it turns the view (less while sprinting or
+  // aiming); as: { aimed: it is less because of aiming, max: the fastest the view turns, degrees
+  // per second }
+  move(counts, t, scale, as) {
+    const raw = counts, less = scale > 0 && scale !== 1;
+    const kind = !less ? 'P' : as && as.aimed ? 'M' : 'S';
+    if (less) counts *= scale;
+    this[kind] += raw;
+    counts = this.limited(counts, t, (as && as.max) || 0);
     this.C += counts;
     this.A += Math.abs(counts);
-    this.hist.push([t, counts, raw, sprint]);
+    this.hist.push([t, counts, raw, kind]);
     while (this.hist.length && this.hist[0][0] < t - HISTORY_MS) this.hist.shift();
     const y = this.yaw();
     if (y != null) this.emit('yaw', y);
+  }
+
+  // What is left of this movement under a limit of max degrees per second.
+  limited(counts, t, max) {
+    if (max !== this.max) { this.max = max; this.room = max * TURN_SLACK_S; this.roomAt = t; }
+    if (!max || !this.k) return counts;
+    this.room = Math.min(max * TURN_SLACK_S, this.room + (max * Math.max(0, t - this.roomAt)) / 1000);
+    this.roomAt = t;
+    const turn = Math.min(Math.abs(counts) * this.k, this.room);
+    this.room -= turn;
+    return (Math.sign(counts) * turn) / this.k;
   }
 
   // The heading right now, or null when it cannot be told (no screenshot yet or not calibrated).
@@ -116,9 +147,10 @@ class FacingModel extends EventEmitter {
     // the stretch in which the picture was taken: narrow when the minimap pressed the key itself,
     // otherwise anywhere in the third of a second before the file appeared
     const from = known ? at - 50 : t - 320, to = known ? at + 50 : t + 30;
-    let c = this.C, a = this.A, p = this.P, s = this.S, busy = 0, near = 0;
-    for (const [ht, n, raw, sprint] of this.hist) {
-      if (ht > at) { c -= n; a -= Math.abs(n); if (sprint) s -= raw; else p -= raw; } // moved after the picture was taken
+    let c = this.C, a = this.A, busy = 0, near = 0;
+    const by = { P: this.P, S: this.S, M: this.M };
+    for (const [ht, n, raw, kind] of this.hist) {
+      if (ht > at) { c -= n; a -= Math.abs(n); by[kind] -= raw; } // moved after the picture was taken
       if (ht > from && ht <= to) busy += Math.abs(n);           // moving while the picture was taken
       if (ht > at - 150 && ht <= at + 150) near += Math.abs(n); // how fast the view was turning around that moment
     }
@@ -127,9 +159,9 @@ class FacingModel extends EventEmitter {
     let check = null;
     if (prev && this.k) {
       check = { turned: this.k * (c - prev.C), off: wrap180(yawDeg - (prev.yaw + this.k * (c - prev.C))) };
-      if (Math.abs(check.off) > BIG) check.why = this.explain(check.off, yawDeg - prev.yaw, p - prev.P, s - prev.S, Math.max(rate, prev.rate || 0), t - prev.t);
+      if (Math.abs(check.off) > BIG) check.why = this.explain(check.off, yawDeg - prev.yaw, by.P - prev.P, by.S - prev.S, Math.max(rate, prev.rate || 0), t - prev.t, by.M - prev.M);
     }
-    this.base = { yaw: yawDeg, C: c, A: a, P: p, S: s, t, busy, rate };
+    this.base = { yaw: yawDeg, C: c, A: a, P: by.P, S: by.S, M: by.M, t, busy, rate };
     // When exactly the game took the picture is not known to the millisecond, so a pair teaches
     // something only if the mouse was nearly still while each of the two was taken.
     if (prev && busy + (prev.busy || 0) <= 0.06 * Math.abs(c - prev.C)) this.learn(c - prev.C, a - prev.A, wrap180(yawDeg - prev.yaw), t - prev.t);
@@ -142,18 +174,21 @@ class FacingModel extends EventEmitter {
   // that would have put it right, if there is one.
   //   'sprint-off'  the keys said sprinting, the view turned as if not (out of breath, held up)
   //   'sprint-on'   the view turned at half speed throughout, as when sprinting, unseen by the keys
-  //   'aim'         the view turned at the aiming sensitivity
+  //   'aim'         the view turned as slowly as when aiming, unseen by the keys
+  //   'aim-off'     the keys said aiming, the view turned as if not
   //   'gap'         more than half a minute without a screenshot
   //   'timing'      the view was turning fast while one of the two pictures was taken
   //   'unknown'     none of these
-  // off: the miss; turned: the true turn; plain, sprint: mouse counts made while not sprinting and
-  // while sprinting; rate: degrees per second around the pictures; ms: time between them.
-  explain(off, turned, plain, sprint, rate, ms) {
-    const k = this.k, all = plain + sprint;
+  // off: the miss; turned: the true turn; plain, sprint, aimed: mouse counts made while doing neither,
+  // while sprinting and while aiming; rate: degrees per second around the pictures; ms: time between them.
+  explain(off, turned, plain, sprint, rate, ms, aimed) {
+    aimed = aimed || 0;
+    const k = this.k, aim = this.aim || 1, all = plain + sprint + aim * aimed;
     const tries = [];
     if (sprint) tries.push(['sprint-off', k * all]);
-    if (plain) tries.push(['sprint-on', k * SPRINT_TURN * all]);
-    if (this.aim && plain) tries.push(['aim', k * (this.aim * plain + SPRINT_TURN * sprint)]);
+    if (plain) tries.push(['sprint-on', k * (SPRINT_TURN * (plain + sprint) + aim * aimed)]);
+    if (this.aim && plain) tries.push(['aim', k * (aim * (plain + aimed) + SPRINT_TURN * sprint)]);
+    if (this.aim && aimed) tries.push(['aim-off', k * (plain + aimed + SPRINT_TURN * sprint)]);
     let best = null;
     for (const [name, pred] of tries) {
       const left = Math.abs(wrap180(turned - pred));
@@ -334,4 +369,4 @@ class MouseWatch extends EventEmitter {
   }
 }
 
-module.exports = { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, wrap180, SHOT_LAG_MS, SPRINT_TURN, DOUBT, BIG };
+module.exports = { FacingModel, MouseWatch, ensureHelper, yawOf, quatOfYaw, wrap180, SHOT_LAG_MS, SPRINT_TURN, AIM_VIEW, SPRINT_MAX, DOUBT, BIG };

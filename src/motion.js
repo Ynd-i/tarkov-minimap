@@ -7,7 +7,7 @@
 // faces (src/facing.js). Walking and sprinting speed are not configured but measured: two fixes
 // with a fairly straight run in between show how many metres a second of holding the keys is worth.
 //
-// Crouching, lying down and the slow walk are followed from their own keys, at a guessed pace.
+// Crouching, lying down, the slow walk and aiming are followed from their own keys.
 //
 // It is an estimate. The keys do not tell about stamina running out, carried weight, a stance
 // changed with the mouse wheel, slopes or a wall in the way. estimate().r is the margin: it grows with the distance covered,
@@ -15,10 +15,11 @@
 
 const { EventEmitter } = require('events');
 
-const KEY = { forward: 1, back: 2, left: 4, right: 8, sprint: 16, duck: 32, prone: 64, walk: 128, jump: 256 };
-const ALL_KEYS = 511;
-// pace next to upright running; guesses, so the margin grows by the difference while they apply
-const PACE = { crouch: 0.55, prone: 0.17, slow: 0.5 };
+const KEY = { forward: 1, back: 2, left: 4, right: 8, sprint: 16, duck: 32, prone: 64, walk: 128, jump: 256, aim: 2048 }; // 512 and 1024: see main.js
+const ALL_KEYS = 511 | KEY.aim;
+// Pace next to walking upright. Measured on 27 Dec 2026, one straight line each: crouch, slow, aim.
+// prone is a guess.
+const PACE = { crouch: 0.55, prone: 0.17, slow: 0.3, aim: 0.59 };
 const DEFAULTS = { walk: 3.0, sprint: 6.5 };        // metres per second until measured
 // The ring is sized by what the checks have shown: the margin worked out from the keys is scaled so
 // that the real position fell inside it in about this share of the recent checks (three in four:
@@ -56,7 +57,7 @@ class MotionModel extends EventEmitter {
   // saved: { walk, sprint } measured earlier (either may be missing)
   // heading: { yaw(): degrees (0 = +Z, clockwise) or null when unknown, doubt(): degrees it may be off by }
   //          (a plain function is taken as yaw() with no doubt)
-  // controls: how the game's keys behave, { sprintToggle, duck, prone, walk, jump } with sprintToggle
+  // controls: how the game's keys behave, { sprintToggle, duck, prone, walk, jump, aim } with sprintToggle
   //           true for "tap to sprint" and the others 'press' | 'release' (a tap, acting on the way
   //           down or up) | 'hold' | null (not followed). A plain true/false is sprintToggle alone.
   constructor(saved, heading, controls) {
@@ -71,6 +72,7 @@ class MotionModel extends EventEmitter {
     this.setControls(controls);
     this.stance = 'stand';    // 'stand' | 'crouch' | 'prone', as far as the keys tell
     this.slow = false;        // slow walk switched on
+    this.aimOn = false;       // tap-to-aim: whether a tap has raised the sight
     this.poseSetAt = 0;       // when the keys last changed stance or slow walk
     this.sprintOn = false;    // tap-to-sprint: whether a tap has switched sprinting on
     this.sprintSetAt = 0;     // when the keys last changed that
@@ -102,19 +104,32 @@ class MotionModel extends EventEmitter {
   reset() {
     this.anchor = null; this.pos = null; this.run = emptyRun(); this.steps = [];
     this.sprintOn = false; this.armedAt = null; this.breath = 0;
-    this.stance = 'stand'; this.slow = false; // a raid starts upright
+    this.stance = 'stand'; this.slow = false; this.aimOn = false; // a raid starts upright
   }
 
   setControls(controls) {
     const c = controls && typeof controls === 'object' ? controls : { sprintToggle: !!controls };
     if (this.sprintToggle !== !!c.sprintToggle) { this.sprintToggle = !!c.sprintToggle; this.sprintOn = false; }
-    this.ctl = { duck: c.duck || null, prone: c.prone || null, walk: c.walk || null, jump: c.jump || null };
+    this.ctl = { duck: c.duck || null, prone: c.prone || null, walk: c.walk || null, jump: c.jump || null, aim: c.aim || null };
   }
 
-  // Pace next to upright running, from stance and slow walk (sprinting always gets up).
+  // Pace next to walking upright, from stance, slow walk and aiming (sprinting always gets up).
   pace(sprinting) {
     if (sprinting) return 1;
-    return (this.stance === 'prone' ? PACE.prone : this.stance === 'crouch' ? PACE.crouch : 1) * (this.slow ? PACE.slow : 1);
+    return (this.stance === 'prone' ? PACE.prone : this.stance === 'crouch' ? PACE.crouch : 1) * Math.min(this.slow ? PACE.slow : 1, this.aiming() ? PACE.aim : 1);
+  }
+
+  // Whether the character is taken to be aiming.
+  aiming() {
+    if (this.sprinting()) return false;
+    return this.ctl.aim === 'hold' ? !!(this.keys & KEY.aim) : this.aimOn;
+  }
+
+  // The inventory, a menu or another window came up: that takes the sight down.
+  lower(t) {
+    if (!this.aimOn) return;
+    this.advance(t);
+    this.aimOn = false;
   }
 
   // Whether the key called name did its thing with this change of keys.
@@ -147,11 +162,23 @@ class MotionModel extends EventEmitter {
       if (this.fired('prone', was)) this.stance = this.stance === 'prone' ? 'stand' : 'prone';
       if (this.fired('jump', was)) this.stance = 'stand';
       if (this.fired('walk', was)) this.slow = !this.slow;
+      if (this.fired('aim', was)) {
+        this.aimOn = !this.aimOn;
+        if (this.aimOn) this.sprintOn = false;     // aiming ends a sprint
+      }
+      // Two things the keys do not tell the outcome of: climbing over something (the mouse may not
+      // turn the view meanwhile), and a second tap of sprint, which is also what one does when a
+      // bush or a wall has ended the sprint.
+      if (this.fired('jump', was)) this.emit('unsure', 'jump', t);
+      if (this.sprintToggle && this.sprintOn && this.keys & KEY.forward && this.keys & KEY.sprint && !(was & KEY.sprint)) this.emit('unsure', 'sprint', t);
     }
     if (this.ctl.duck === 'hold' && ((this.keys ^ was) & KEY.duck) && this.stance !== 'prone') this.stance = this.keys & KEY.duck ? 'crouch' : 'stand';
     if (this.ctl.walk === 'hold') this.slow = !!(this.keys & KEY.walk);
     this.sprintKeys(was, t, quiet);
-    if (this.sprinting()) this.stance = 'stand'; // a sprint starts by getting up
+    // A sprint starts by getting up, lowers the sight and ends the slow walk. (Without the last, one
+    // tap of slow walk counted for the next five minutes of a recorded raid; with it the position was
+    // typically 5.4 m off instead of 6.6 m over three recordings.)
+    if (this.sprinting()) { this.stance = 'stand'; this.aimOn = false; this.slow = false; }
     if (this.stance !== stance || this.slow !== slow) this.poseSetAt = t;
   }
 
@@ -416,12 +443,12 @@ function vkOf(name) {
     LeftShift: 160, RightShift: 161, LeftControl: 162, RightControl: 163, LeftAlt: 164, RightAlt: 165,
     Space: 32, CapsLock: 20, Tab: 9, UpArrow: 38, DownArrow: 40, LeftArrow: 37, RightArrow: 39,
     Mouse0: 1, Mouse1: 2, Mouse2: 4, Mouse3: 5, Mouse4: 6,
-    Pause: 19, Print: 44, SysReq: 44, ScrollLock: 145, Numlock: 144, Insert: 45, Delete: 46, Home: 36, End: 35,
+    Pause: 19, Print: 44, PrintScreen: 44, SysReq: 44, ScrollLock: 145, Numlock: 144, Insert: 45, Delete: 46, Home: 36, End: 35,
     PageUp: 33, PageDown: 34, Backspace: 8, Return: 13, BackQuote: 192, Minus: 189, Equals: 187,
     LeftBracket: 219, RightBracket: 221, Backslash: 220, Semicolon: 186, Quote: 222, Comma: 188, Period: 190, Slash: 191,
     KeypadDivide: 111, KeypadMultiply: 106, KeypadMinus: 109, KeypadPlus: 107, KeypadPeriod: 110,
   };
-  return table[n] || 0;
+  return Object.hasOwn(table, n) ? table[n] : 0;
 }
 
 const DEFAULT_KEYS = [[87], [83], [65], [68], [160], [], [], [], []]; // W, S, A, D, left Shift; stance keys only when known
@@ -431,10 +458,12 @@ const PRESS_TYPES = { Press: 'press', Release: 'release', Continuous: 'hold' };
 // The key the game takes a screenshot with: { vk, name }, or null when it is not one plain key.
 function shotKeyOf(control) {
   try {
-    const key = (control.keyBindings || []).find((k) => k.keyName === 'MakeScreenshot');
+    const key = (control.keyBindings || []).find((k) => k && /^(make|take)?screenshot$/i.test(k.keyName));
+    if (!key || /double/i.test(key.pressType)) return null;
     for (const v of (key && key.variants) || []) {
-      const codes = Array.isArray(v.keyCode) ? v.keyCode : [];
-      if (codes.length !== 1 || v.isAxis || /^Mouse/.test(codes[0])) continue;
+      if (!v) continue;
+      const codes = Array.isArray(v.keyCode) ? v.keyCode : [v.keyCode];
+      if (codes.length !== 1 || typeof codes[0] !== 'string' || v.isAxis || /^Mouse/.test(codes[0])) continue;
       const vk = vkOf(codes[0]);
       if (vk) return { vk, name: codes[0] };
     }
@@ -444,11 +473,11 @@ function shotKeyOf(control) {
 
 // How the game's movement keys behave, for MotionModel: tap or hold, acting on the way down or up.
 function controlsOf(control) {
-  const out = { sprintToggle: sprintIsToggle(control), duck: null, prone: null, walk: null, jump: null };
+  const out = { sprintToggle: sprintIsToggle(control), duck: null, prone: null, walk: null, jump: null, aim: null };
   try {
     for (const key of control.keyBindings || []) {
       const name = String(key.keyName || '').toLowerCase();
-      if (name in out && name !== 'sprinttoggle' && KEY_NAMES[key.keyName] != null) out[name] = PRESS_TYPES[key.pressType] || null;
+      if (name in out && name !== 'sprinttoggle' && (KEY_NAMES[key.keyName] != null || key.keyName === 'Aim')) out[name] = PRESS_TYPES[key.pressType] || null;
     }
   } catch (e) { /* nothing followed */ }
   return out;
@@ -490,6 +519,21 @@ function moveKeys(control) {
   return out.map((list, i) => (list.length ? Array.from(new Set(list)) : DEFAULT_KEYS[i]));
 }
 
+// The keys or mouse buttons that aim, as virtual-key codes; those that need two keys at once are left out.
+function aimKeysOf(control) {
+  const out = [];
+  try {
+    const key = (control.keyBindings || []).find((k) => k && k.keyName === 'Aim');
+    if (!key || !PRESS_TYPES[key.pressType]) return out;
+    for (const v of key.variants || []) {
+      const codes = v && !v.isAxis && Array.isArray(v.keyCode) ? v.keyCode : [];
+      const vk = codes.length === 1 ? vkOf(codes[0]) : 0;
+      if (vk && !out.includes(vk)) out.push(vk);
+    }
+  } catch (e) { /* not followed */ }
+  return out;
+}
+
 // The key that drops the backpack, and whether the game wants it pressed twice:
 // { vk, name, double, timeout (seconds between the two presses) } or null.
 function packKeyOf(control) { return tapKeyOf(control, 'DropBackpack'); }
@@ -509,4 +553,4 @@ function tapKeyOf(control, keyName) {
   return null;
 }
 
-module.exports = { MotionModel, moveKeys, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf, sprintIsToggle, vkOf, KEY, DEFAULTS, SHARE, RING, MARGIN, BREATH_S, PACE };
+module.exports = { MotionModel, moveKeys, aimKeysOf, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf, sprintIsToggle, vkOf, KEY, DEFAULTS, SHARE, RING, MARGIN, BREATH_S, PACE };
