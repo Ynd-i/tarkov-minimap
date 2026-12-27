@@ -4,7 +4,7 @@
 const assert = require('assert');
 const path = require('path');
 const { ExitRules, spawnSide, spawnGuess, sidesWithout, exitNeeds, exitUsable, insideOutline } = require('../src/exits.js');
-const { Track, DoubleTap, legAt } = require('../src/track.js');
+const { Track, DoubleTap, legAt, thin } = require('../src/track.js');
 const { Progress, depth } = require('../src/progress.js');
 const { packKeyOf } = require('../src/motion.js');
 
@@ -185,6 +185,48 @@ test('track: a leg that ended far off is not trusted, and points after the true 
   assert.strictEqual(leg.trusted, false);
   assert.strictEqual(leg.points.length, 52);
   assert.strictEqual(new Track().close(1, 2, 3, null, true).points.length, 1, 'no start: just the true position');
+});
+test('trail: a facing that drifted while turning is taken back out of the path', () => {
+  // the real walk: 200 m along a curve; the estimate turned 40 degrees too little by the end of it,
+  // building up with the turning done
+  const N = 400, off = 40, real = [{ x: 0, z: 0 }];
+  const tr = new Track(), plain = new Track();
+  tr.start(0, 0, 0); plain.start(0, 0, 0);
+  let x = 0, z = 0, rx = 0, rz = 0;
+  for (let i = 1; i <= N; i++) {
+    const f = i / N, yaw = (150 * f * Math.PI) / 180, est = yaw - (off * f * Math.PI) / 180;
+    rx += Math.sin(yaw) * 0.5; rz += Math.cos(yaw) * 0.5; real.push({ x: rx, z: rz });
+    x += Math.sin(est) * 0.5; z += Math.cos(est) * 0.5;
+    tr.add(x, z, i * 100, 1000 + 500 * f); plain.add(x, z, i * 100, 1000 + 500 * f);
+  }
+  const leg = tr.close(rx, rz, N * 100, null, true, { off, a0: 1000, a1: 1500 });
+  const old = plain.close(rx, rz, N * 100, null, true);
+  const worst = (path) => Math.max(...real.map((p, i) => Math.hypot(path[i].x - p.x, path[i].z - p.z)));
+  assert.strictEqual(leg.path.length, N + 2);
+  assert.ok(worst(leg.path) < 0.01, 'the real walk again, off by ' + worst(leg.path));
+  assert.ok(worst(old.path) > 5, 'position alone cannot do that: ' + worst(old.path));
+  // what quests and the backpack mark go by does not change with it
+  assert.deepStrictEqual([leg.points, leg.err, leg.trusted], [old.points, old.err, old.trusted]);
+});
+test('trail: without a known facing miss the path is the corrected leg; without steps a straight line', () => {
+  const go = (look, turned) => { const tr = new Track(); tr.start(0, 0, 0); for (let i = 1; i <= 10; i++) tr.add(i * 5, 0, i * 1000, turned); return tr.close(50, 10, 10000, null, true, look); };
+  for (const leg of [go(null, 5), go({ off: 30, a0: 7, a1: 7 }, 7), go({ off: NaN, a0: 0, a1: 9 }, 7)]) assert.strictEqual(leg.path, leg.points);
+  const unseen = new Track(); unseen.start(0, 0, 0);
+  assert.deepStrictEqual(unseen.close(30, 40, 9000, null, false, { off: 20, a0: 0, a1: 100 }).path.map((p) => [p.x, p.z]), [[0, 0], [30, 40]]);
+});
+test('trail: thinned to the points it needs, never further off than asked', () => {
+  const pts = []; for (let i = 0; i <= 2000; i++) pts.push({ x: i * 0.1, z: 20 * Math.sin(i / 150) });
+  const few = thin(pts, 0.4);
+  assert.ok(few.length < 60, few.length + ' points');
+  assert.deepStrictEqual([few[0], few[few.length - 1]], [pts[0], pts[2000]]);
+  for (const p of pts) {
+    let best = Infinity;
+    for (let i = 1; i < few.length; i++) { const a = few[i - 1], b = few[i], dx = b.x - a.x, dz = b.z - a.z, u = Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.z - a.z) * dz) / (dx * dx + dz * dz))); best = Math.min(best, Math.hypot(a.x + u * dx - p.x, a.z + u * dz - p.z)); }
+    assert.ok(best <= 0.4 + 1e-9);
+  }
+  // there and back over the same ground is not cut short
+  assert.strictEqual(thin([{ x: 0, z: 0 }, { x: 50, z: 0 }, { x: 0, z: 0 }], 0.4).length, 3);
+  assert.strictEqual(thin([{ x: 1, z: 1 }], 0.4).length, 1);
 });
 test('track: where the character was at a moment of a finished leg', () => {
   const tr = new Track();

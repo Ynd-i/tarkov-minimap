@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULTS = {
+  controlsDir: null,     // folder containing Control.ini
   screenshotsDir: null,     // null = detect
   logsDir: null,            // null = detect
   language: 'auto',         // 'auto' = same as the game

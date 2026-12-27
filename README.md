@@ -17,12 +17,13 @@ friends are.
   `native\mousewatch.cs`) reports how far the mouse moves sideways while you look around in raid,
   and the arrow turns by that much. How far one mouse step turns you is measured, not configured:
   take two screenshots a few seconds apart with about a quarter turn in between, or just let a few
-  screenshots accumulate; the pairs that agree with each other settle it. While you sprint the game
-  turns you half as far per mouse step, which is taken into account. It is an estimate (aiming and
-  scopes change your turning speed) and snaps back to the truth at every screenshot.
+  screenshots accumulate; the pairs that agree with each other settle it. The game turns you half as
+  far per mouse step while you sprint (and never faster than about 420 degrees per second), and
+  while you aim by its aiming sensitivity times 0.67; both are taken into account. It is an
+  estimate and snaps back to the truth at every screenshot.
 - **Your position between screenshots**: the same helper reports which of the game's movement
-  keys are held (forward, back, left, right, sprint, crouch, prone, slow walk, jump, taken from the
-  game's control settings, including whether sprint is tap or hold), and the arrow is moved along
+  keys are held (forward, back, left, right, sprint, crouch, prone, slow walk, jump) and whether you
+  aim (all taken from the game's control settings, including tap or hold), and the arrow is moved along
   your facing at running or sprinting speed. The two speeds are measured: from a pair of
   screenshots with a fairly straight run in between, or, once fifteen stretches between screenshots
   have been seen, from all of them together (only if that clearly beats the speeds in use). The
@@ -91,8 +92,8 @@ friends are.
   start the minimap works without a connection; the data is refreshed in the background.
 
 It only reads those files and listens: to sideways mouse movement, to whether those nine movement
-keys are held, and to presses of the "drop backpack" key, all only while the game is the window in
-front. It sees no other keys. It does not read the game's memory, inject anything or capture the
+keys and the aim button are held, and to presses of the "drop backpack" key and the key for the
+game's exit list, all only while the game is the window in front. It sees no other keys. It does not read the game's memory, inject anything or capture the
 screen, and it sends no input unless automatic screenshots are switched on. Each kind of listening
 can be switched off under Settings.
 
@@ -100,10 +101,19 @@ can be switched off under Settings.
 
 Settings > Facing > "Take the screenshots for me while in a raid" makes the minimap press the
 game's screenshot key, at most every 5 seconds to 2 minutes (your choice, a minute by default).
+Under Facing, hover over Control.ini to check its path. Choose the folder containing the game's
+Control.ini if it differs. The detected key appears when automatic screenshots are enabled. The app checks Control.ini every five seconds and before
+each press. If no position arrives within five seconds, check the Screenshots folder and take a
+manual screenshot during the raid to resume. Pictures stay local. Friends receive coordinates.
+For closer tracking with friends, try a 10-second interval. With a friend active on this map,
+smart capture also triggers after 5 m of travel, 4 m of uncertainty or 8 degrees of facing doubt,
+always respecting the selected interval for periodic shots.
+
 With "Only when my position or facing has become uncertain" on (the default), it presses only once
 the ring around your position has grown to 8 m or the doubt about your facing to 12 degrees; while
 the estimate still looks good it waits up to twice the chosen interval, and it does not press at
-all while you stand still. Fewer pictures cost accuracy: in the two recorded raids a picture every
+all while you stand still. A jump or climb, or a second tap of sprint, also counts as uncertain: a
+picture follows 1.5 s later, if the chosen interval has passed. Fewer pictures cost accuracy: in the two recorded raids a picture every
 10 s left the position typically 6 m off, one every 30 s about 10 m, one every minute about 20 m
 (and the facing wrong by more than 25 degrees in about half the checks). That is done with
 simulated key presses
@@ -142,8 +152,14 @@ The game must run in **Borderless** mode for a window to sit on top of it.
 
 Settings > Friends: one person presses "Create invitation" and gives the 12-character code to the
 others, who enter it under "Join". From then on every minimap in the group sends its own position
-(as it works it out from its own screenshots and keys), map, facing and how uncertain it is, once a
-second at most and only while in a raid, plus the name you typed. Friends appear as coloured dots
+(as it works it out from its own screenshots and keys), map, facing, speed and direction of movement and
+how uncertain it is, only while in a raid, plus the name you typed. A stop, a turn, a change of pace or a
+corrected position goes out within a tenth of a second (ten messages a second at most, two while
+walking straight on), and between messages the marker goes on moving at the speed last sent. In a
+replay of two recorded raids the marker was typically 0.1 m from where the friend's own minimap had
+them; measured from one PC the relays took about 30 ms, between two homes that will be more
+(Settings > Friends shows it). That is about how live it is, not how exact:
+it follows the friend's own estimate, errors included. Friends appear as coloured dots
 with their view cone, name and distance; within 40 m the name becomes a solid tag. A friend's dot
 is as exact as that friend's minimap, typically a few metres, sometimes more: it tells you a friend
 is near, not which of two figures he is.
@@ -235,25 +251,39 @@ Quests > All quests.
 - With sprint set to "press" (toggle) in the game, two quick taps can be read the wrong way round;
   that caused the largest miss in each recorded raid (39 m and 55 m). With sprint on "hold" the key
   itself shows whether you sprint.
-- Sprinting halves how far the mouse turns you; that is applied. A fixed limit on turning speed
-  while sprinting was tested on both recordings and did not explain the misses, so none is applied.
+- Turning was measured on 27 December 2026 in a practice raid, with a picture at both ends of every
+  turn: the same standing, crouched and walking; 0.478 of that while aiming (sensitivities 0.7 and
+  0.5, field of view 75, a sight that does not magnify); half while sprinting, with a limit of
+  roughly 420 degrees per second. Lying down has a limit as well, but none that was tried fitted, so
+  turning fast while prone is overestimated. Magnifying scopes were not measured.
+- A bush, a wall or running out of breath ends a sprint without any key being pressed. The minimap
+  then still counts you as sprinting (turning you half as far as you really turn) until you let go
+  of forward, tap sprint again or the next picture comes. Mounted guns turn differently too, and
+  climbing over things probably does.
 - Some exits are not open in every raid (their tooltip says so); the files cannot tell which raid.
 - Live facing ignores mouse movement while the pointer is visible (inventory, menus, map) and while
   the middle mouse button is held (free look). `bin\mousewatch.exe --probe=10` prints what the
   helper sees for ten seconds.
 - The position between screenshots is an estimate. The keys do not show stamina running out,
-  carried weight, a stance set with the mouse wheel, slopes, or a wall in the way; crouch, prone and
-  slow walk use guessed speeds; aiming down sights (slower turning and walking) is not followed.
+  carried weight, a stance set with the mouse wheel, slopes, or a wall in the way; the speeds for
+  crouching, slow walk and aiming come from one measured line each, the one for prone is a guess.
   In the two raids recorded so far (Ground Zero and Woods, a screenshot every 11 s, 76 checks)
   the estimate was typically 6 m off when the next screenshot came (30 to 50 m further on) and 12 m
   or less four times out of five; the ring, typically 10 m by then, held the real position three
   times out of four. The heading was typically 13 degrees off, and off by more than 25 degrees in
-  about three checks out of ten, mostly while fighting; for most of those no cause could be found
-  from mouse and keys alone (aiming and scopes change how far the mouse turns the view, and
-  whether you are aiming cannot be seen from outside the game). A shorter interval between
-  screenshots is what reduces both.
+  about three checks out of ten, mostly while fighting. Following the aim button (added on
+  27 December) brought that down from 26 to 19 of 85 checks when the two recordings that include the
+  button were replayed (Woods, and a practice raid in Streets); letting a sprint end the slow walk
+  brought the typical position miss over all three from 6.6 m to 5.4 m.
+  A shorter interval between screenshots is what reduces both.
   Settings shows how the last estimate compared with the next true position, and every such
   comparison is appended to `%APPDATA%\Tarkov Minimap\accuracy.jsonl`.
+- The trail follows the estimated movement. Each new screenshot corrects the stretch before it: the
+  facing error is taken back out along the turning you did, then the rest of the miss is spread over
+  the distance covered. With a screenshot every 55 s, tested on the same two raids against the true
+  positions in between, the trail typically passes 2 m from where you really were (6.8 m with the
+  straight lines used before), but one point in five is still more than 6.6 m off and the worst was
+  23.5 m, so it can cut through a wall. The stretch since the last screenshot is not corrected yet.
 - Until the turning speed is measured, the arrow only moves while you have not turned since the
   last screenshot; after that the ring grows without the arrow moving.
 - When a raid ends the arrow stops following mouse and keys until the next raid's first screenshot.

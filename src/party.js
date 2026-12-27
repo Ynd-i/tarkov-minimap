@@ -9,12 +9,17 @@
 // does not matter. A relay only ever sees noise: the message is encrypted with a key made from the
 // invitation code (scrypt -> AES-256-GCM), and the channel name is a hash of the code, so neither
 // tells the code. What goes out: the name the player chose, a random id made for this run, and
-// map / position / facing / margin / "in a raid". Nothing else, and nothing about the PC or account.
+// map / position / facing / speed and direction / margin / "in a raid". Nothing else, and nothing
+// about the PC or account.
+//
+// How live it is: a message carries how the player is moving, and the receiver goes on with that
+// (renderer/glide.js). The sender knows what the receivers will be drawing, and sends again as soon
+// as that is no longer right - a stop, a turn, a change of pace, a corrected position.
 //
 //   const party = new Party();                 // options: { relays, WebSocket, now, interval, backoff }
 //   party.join('ABCD-EFGH-JKMN', 'Name');      // false when the code is not a valid one
-//   party.update({ map, x, y, z, yaw, r, inRaid });
-//   party.on('peers', (list) => ...);          // [{ id, name, map, x, y, z, yaw, r, inRaid, seen, age }]
+//   party.update({ map, x, y, z, yaw, vx, vz, r, inRaid });   // as often as there is something new
+//   party.on('peers', (list) => ...);          // [{ id, name, map, x, y, z, yaw, vx, vz, at, r, inRaid, seen, age }]
 //   party.on('state', (s) => ...);             // { on, code, name, relays: [{ url, state }], open, clock }
 //   party.leave();
 
@@ -33,7 +38,10 @@ const CODE_LEN = 12;
 const SALT = 'tarkov-minimap party v1';
 const VERSION = 1;
 
-const SEND_MIN_MS = 1000;     // while something changes: one message a second at most
+const SEND_MIN_MS = 100;      // at most ten times a second, when the others would draw something wrong
+const SEND_MOVING_MS = 500;   // twice a second while moving steadily, and for small changes
+const HOLD_MS = 1000;         // the receiver goes on for this long without a new message (renderer/glide.js)
+const BUSY_BYTES = 16384;     // more than this still waiting to go out: the line is slow, do not add to it
 const HEARTBEAT_MS = 5000;    // nothing changes: still here
 const PEER_GONE_MS = 60000;   // a friend not heard from for this long is taken off the map
 const STALE_MS = 20000;       // a message that was held up for longer than this says where they were, not where they are
@@ -216,7 +224,7 @@ class Relay {
   }
 
   // A message for the group. false when this relay is not connected right now.
-  send(payload) { return this.state === 'open' && this.raw(mqtt.publish(this.topic, payload)); }
+  send(payload) { return this.state === 'open' && !(this.ws.bufferedAmount > BUSY_BYTES) && this.raw(mqtt.publish(this.topic, payload)); }
 
   check() {
     const t = Date.now();
@@ -277,6 +285,7 @@ function clean(self) {
     map: s.map ? String(s.map).slice(0, 40) : null,
     x: here ? r1(x) : null, y: here && num(s.y) != null ? r1(s.y) : null, z: here ? r1(z) : null,
     yaw: here && num(s.yaw) != null ? Math.round(((s.yaw % 360) + 360) % 360) : null,
+    vx: here && num(s.vx) != null && num(s.vz) != null ? r1(s.vx) : null, vz: here && num(s.vx) != null && num(s.vz) != null ? r1(s.vz) : null,
     r: here && num(s.r) != null ? Math.max(0, Math.round(s.r)) : null,
     inRaid: !!s.inRaid,
   };
@@ -285,9 +294,20 @@ function clean(self) {
 function differs(a, b) {
   if (!b) return true;
   if (a.map !== b.map || a.inRaid !== b.inRaid || (a.x == null) !== (b.x == null) || a.r !== b.r || (a.yaw == null) !== (b.yaw == null)) return true;
-  if (a.x != null && (Math.abs(a.x - b.x) >= 0.5 || Math.abs(a.z - b.z) >= 0.5 || Math.abs((a.y || 0) - (b.y || 0)) >= 0.5)) return true;
+  if (a.x != null && (Math.hypot(a.x - b.x, a.z - b.z) >= 0.5 || Math.abs((a.y || 0) - (b.y || 0)) >= 0.5)) return true;
   if (a.yaw != null && Math.abs(((a.yaw - b.yaw + 540) % 360) - 180) >= 3) return true;
   return false;
+}
+
+// Whether what the others are drawing, ms after b was sent, is clearly not a any more.
+function urgent(a, b, ms) {
+  if (!b || a.map !== b.map || a.inRaid !== b.inRaid || (a.x == null) !== (b.x == null) || (a.yaw == null) !== (b.yaw == null)) return true;
+  if (a.x == null) return false;
+  const s = Math.min(HOLD_MS, Math.max(0, ms)) / 1000;
+  if (Math.hypot(a.x - b.x - (b.vx || 0) * s, a.z - b.z - (b.vz || 0) * s) >= 0.4) return true;
+  if (Math.hypot((a.vx || 0) - (b.vx || 0), (a.vz || 0) - (b.vz || 0)) >= 0.7) return true;
+  if (Math.abs((a.y || 0) - (b.y || 0)) >= 0.5) return true;
+  return a.yaw != null && Math.abs(((a.yaw - b.yaw + 540) % 360) - 180) >= 4;
 }
 
 class Party extends EventEmitter {
@@ -308,6 +328,7 @@ class Party extends EventEmitter {
     this.gone = new Map(); // id -> { n, t }: left or fell silent; nothing older than n is taken from it again
     this.timer = null;
     this.clockOff = false;
+    this.echo = null; this.echoN = 0; // how long an own message takes to a relay and back, milliseconds
   }
 
   // Starts sharing with everyone who uses the same code. false when the code is not one.
@@ -322,6 +343,7 @@ class Party extends EventEmitter {
     this.topic = topicOf(plain);
     this.id = crypto.randomBytes(8).toString('hex'); // new every time: nothing to follow somebody by
     this.seq = 0; this.sent = null; this.sentAt = 0; this.dirty = true; this.clockOff = false;
+    this.echo = null; this.echoN = 0;
     this.list.clear(); this.gone.clear();
     this.on_ = true;
     this.relays = this.WS ? this.urls.map((url) => new Relay(url, this.WS, this.topic, (payload) => this.receive(payload), (r) => this.relayState(r), this.backoff)) : [];
@@ -352,7 +374,8 @@ class Party extends EventEmitter {
 
   stop() { this.leave(); }
 
-  // The player's own situation: { map, x, y, z, yaw (degrees or null), r (margin in metres), inRaid }.
+  // The player's own situation: { map, x, y, z, yaw (degrees or null), vx, vz (metres a second, when
+  // known), r (margin in metres), inRaid }.
   update(self) {
     this.self = clean(self);
     if (!this.on_) return;
@@ -373,9 +396,13 @@ class Party extends EventEmitter {
   peers() {
     const t = this.now();
     return Array.from(this.list.values()).map((p) => ({
-      id: p.id, name: p.name, map: p.map, x: p.x, y: p.y, z: p.z, yaw: p.yaw, r: p.r, inRaid: p.inRaid, seen: p.seen, age: Math.max(0, t - p.seen),
+      id: p.id, name: p.name, map: p.map, x: p.x, y: p.y, z: p.z, yaw: p.yaw, vx: p.vx, vz: p.vz, at: p.at, r: p.r, inRaid: p.inRaid, seen: p.seen, age: Math.max(0, t - p.seen),
     }));
   }
+
+  // Milliseconds from sending to arriving, or null when not known yet: an own message goes to the
+  // relay and back, a friend's comes up from them and down to here, which is much the same way.
+  delay() { return this.on_ && this.echo != null ? Math.round(this.echo) : null; }
 
   relayState(relay) {
     if (!this.on_) return;
@@ -395,7 +422,9 @@ class Party extends EventEmitter {
     if (changed) this.emit('peers', this.peers());
     if (!this.relays.some((r) => r.state === 'open')) return;
     const waited = t - this.sentAt;
-    if (waited >= HEARTBEAT_MS || (this.dirty && waited >= SEND_MIN_MS) || waited < 0) this.publish(false);
+    const moving = !!(this.self.vx || this.self.vz);
+    if (waited >= HEARTBEAT_MS || waited < 0 || ((this.dirty || moving) && waited >= SEND_MOVING_MS) ||
+        (waited >= SEND_MIN_MS && urgent(this.self, this.sent, waited))) this.publish(false);
   }
 
   publish(bye) {
@@ -405,7 +434,7 @@ class Party extends EventEmitter {
     else {
       msg.g = s.inRaid ? 1 : 0;
       if (s.map) msg.m = s.map;
-      if (s.x != null) { msg.p = [s.x, s.y, s.z]; msg.h = s.yaw; msg.r = s.r; }
+      if (s.x != null) { msg.p = [s.x, s.y, s.z]; msg.h = s.yaw; msg.r = s.r; if (s.vx != null) msg.s = [s.vx, s.vz]; }
     }
     const data = seal(this.key, msg);
     let sent = 0;
@@ -418,7 +447,12 @@ class Party extends EventEmitter {
   receive(payload) {
     if (!this.on_) return;
     const msg = unseal(this.key, payload);
-    if (!msg || msg.v !== VERSION || typeof msg.i !== 'string' || msg.i.length > 32 || msg.i === this.id) return;
+    if (!msg || msg.v !== VERSION || typeof msg.i !== 'string' || msg.i.length > 32) return;
+    if (msg.i === this.id) { // an own message coming back: only good for timing (the first copy of each)
+      const ms = this.now() - msg.t;
+      if (msg.n > this.echoN && ms >= 0 && ms < 5000) { this.echoN = msg.n; this.echo = this.echo == null ? ms : this.echo + (ms - this.echo) * 0.1; }
+      return;
+    }
     if (!(Number.isInteger(msg.n) && msg.n > 0) || num(msg.t) == null) return;
     const t = this.now();
     const gone = this.gone.get(msg.i);
@@ -441,15 +475,19 @@ class Party extends EventEmitter {
       return;
     }
     const pos = Array.isArray(msg.p) && num(msg.p[0]) != null && num(msg.p[2]) != null ? msg.p : null;
+    const way = pos && Array.isArray(msg.s) && num(msg.s[0]) != null && num(msg.s[1]) != null && Math.hypot(msg.s[0], msg.s[1]) < 12 ? msg.s : null;
     const next = {
       id: msg.i, n: msg.n, lag: base, seen: t,
+      // when this was true, by this PC's clock: what it took beyond the fastest message so far, and the usual way here
+      at: t - (lag - base) - Math.min(400, this.echo == null ? 50 : Math.round(this.echo)),
+      vx: way ? way[0] : null, vz: way ? way[1] : null,
       name: String(msg.a == null ? '' : msg.a).trim().slice(0, 16) || 'Friend',
       map: typeof msg.m === 'string' ? msg.m.slice(0, 40) : null,
       x: pos ? pos[0] : null, y: pos ? num(pos[1]) : null, z: pos ? pos[2] : null,
       yaw: pos ? num(msg.h) : null, r: pos ? num(msg.r) : null,
       inRaid: msg.g === 1,
     };
-    const changed = !p || ['name', 'map', 'x', 'y', 'z', 'yaw', 'r', 'inRaid'].some((k) => p[k] !== next[k]);
+    const changed = !p || ['name', 'map', 'x', 'y', 'z', 'yaw', 'vx', 'vz', 'r', 'inRaid'].some((k) => p[k] !== next[k]);
     this.list.set(msg.i, next);
     if (changed) this.emit('peers', this.peers());
   }
@@ -458,6 +496,6 @@ class Party extends EventEmitter {
 module.exports = {
   Party, newCode, normalizeCode, RELAYS,
   // for the tests
-  mqtt, PacketReader, keyOf, topicOf, seal, unseal, clean, differs,
-  SEND_MIN_MS, HEARTBEAT_MS, PEER_GONE_MS, STALE_MS, CLOCK_MS,
+  mqtt, PacketReader, keyOf, topicOf, seal, unseal, clean, differs, urgent,
+  SEND_MIN_MS, SEND_MOVING_MS, HOLD_MS, HEARTBEAT_MS, PEER_GONE_MS, STALE_MS, CLOCK_MS,
 };

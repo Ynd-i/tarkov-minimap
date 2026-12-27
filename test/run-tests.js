@@ -10,7 +10,7 @@ const { LogWatcher } = require('../src/logs.js');
 const { DataStore, clusterPoints } = require('../src/data.js');
 const { ExitRules, spawnSide, spawnPlaces, exitUsable, exitChance, isScavProfile } = require('../src/exits.js');
 const { FacingModel, yawOf, quatOfYaw, wrap180, DOUBT, SPRINT_TURN } = require('../src/facing.js');
-const { MotionModel, moveKeys, controlsOf, shotKeyOf, sprintIsToggle, KEY, PACE, DEFAULTS, SHARE, RING, MARGIN: MG } = require('../src/motion.js');
+const { MotionModel, moveKeys, aimKeysOf, controlsOf, shotKeyOf, sprintIsToggle, KEY, PACE, DEFAULTS, SHARE, RING, MARGIN: MG } = require('../src/motion.js');
 const W = DEFAULTS.walk, S = DEFAULTS.sprint, G = SHARE.guessed, M = SHARE.measured; // speeds and margin shares before / after measuring
 
 let n = 0;
@@ -359,6 +359,40 @@ test('facing: while sprinting the mouse turns the view half as far', () => {
   near(m.yaw(), 60, 1e-9);
   assert.strictEqual(SPRINT_TURN, 0.5);
 });
+test('facing: aiming turns the view by the measured part of the plain speed', () => {
+  const m = new FacingModel(0.085); m.setAim(0.5 / 0.7); m.shot(0, 1000);
+  near(m.aim, 0.478, 0.001);
+  // a full circle while aiming took 8860 counts in the measured test, one while not aiming 4235
+  m.move(8860 / 4, 3000, m.aim, { aimed: true });
+  near(m.yaw(), 90, 1);
+  m.setAim(0); assert.strictEqual(m.aim, null);
+  m.setAim(undefined); assert.strictEqual(m.aim, null);
+});
+
+test('facing: a sprint turns the view no faster than the limit, however the mouse reports arrive', () => {
+  const K = 0.08, max = 400;
+  const spin = (each, gap, lumps) => {
+    const m = new FacingModel(K); m.shot(0, 0);
+    let sum = 0, last = 0;
+    m.on('yaw', (y) => { sum += wrap180(y - last); last = y; });
+    for (let i = 1; i <= 40; i++) m.move(each, 1000 + Math.ceil(i / lumps) * lumps * gap, 0.5, { max });
+    return { sum, A: m.A * K };
+  };
+  // 40 reports 25 ms apart = one second; 500 counts each would be 800 degrees: only the limit goes through
+  const fast = spin(500, 25, 1);
+  assert.ok(fast.sum >= 390 && fast.sum <= 441, 'turned ' + fast.sum);
+  near(fast.A, fast.sum, 1e-6);                                   // what did not turn the view is not counted as turning either
+  // the same mouse, but the reports come three at a time
+  const lumpy = spin(500, 25, 3);
+  assert.ok(Math.abs(lumpy.sum - fast.sum) <= 45, 'lumps ' + lumpy.sum);
+  // below the limit nothing is lost, also not in lumps
+  near(spin(100, 25, 1).sum, 160, 1e-6);
+  near(spin(100, 25, 3).sum, 160, 1e-6);
+  // without a limit, or before the turning speed is known, everything counts
+  const free = new FacingModel(K); free.shot(0, 0); free.move(500, 1000, 0.5); near(free.yaw(), 20, 1e-9);
+  const young = new FacingModel(null); young.shot(0, 0); young.move(5000, 1000, 0.5, { max }); near(young.C, 2500, 1e-9);
+});
+
 test('facing: a big miss at a screenshot is explained when another reading of the mouse fits', () => {
   const K = 0.08;
   const make = () => { const m = new FacingModel(K); m.setAim(0.5 / 0.7); m.shot(0, 1000); return m; };
@@ -371,7 +405,11 @@ test('facing: a big miss at a screenshot is explained when another reading of th
   assert.strictEqual(m.shot(60, 12000, 0).why, 'sprint-on');
   // ... or 86: the aiming sensitivity (0.5 / 0.7 of the plain one)
   m = make(); m.move(1500, 3000);
-  assert.strictEqual(m.shot(120 * 0.5 / 0.7, 12000, 0).why, 'aim');
+  assert.strictEqual(m.shot(120 * m.aim, 12000, 0).why, 'aim');
+  // the keys said aiming, the view turned at full speed
+  m = make(); m.move(1500, 3000, m.aim, { aimed: true });
+  near(m.yaw(), 120 * m.aim, 1e-9);
+  assert.strictEqual(m.shot(120, 12000, 0).why, 'aim-off');
   // turning at 400 degrees a second while the picture was taken: its moment is not known that exactly
   m = make(); for (let t = 11700; t <= 12200; t += 25) m.move(125, t);
   c = m.shot(160, 12000, 0);                                       // 130 expected: 30 off, and no other reading fits
@@ -554,6 +592,40 @@ test('motion: the less certain the facing, the wider the margin', () => {
   hold(m, KEY.forward, 10, c);
   near(m.estimate().r, MG.base + (MG.speed * M + MG.turn) * 40, 1e-6); // 60 degrees off: the whole distance, by its weight
 });
+test('motion: aiming is followed from its button, tap or hold, and ends as in the game', () => {
+  const W = KEY.forward, SH = KEY.sprint, AIM = KEY.aim;
+  let t = 0; const seen = [];
+  const m = new MotionModel({ walk: 4, sprint: 6 }, () => 0, { sprintToggle: true, walk: 'press', jump: 'release', aim: 'press' });
+  m.on('unsure', (why) => seen.push(why));
+  const keys = (k, quiet) => { t += 100; m.setKeys(k, t, quiet); };
+  const go = (s) => { const z = m.estimate() ? m.estimate().z : 0; for (let i = 0; i < s * 10; i++) { t += 100; m.advance(t); } return m.estimate().z - z; };
+  keys(0); m.fix(0, 0, t);
+  assert.ok(!m.aiming());
+  keys(AIM); assert.ok(m.aiming()); keys(0); assert.ok(m.aiming());                  // a tap raises the sight...
+  keys(W); near(go(1), 4 * PACE.aim, 1e-6); assert.ok(m.moving());
+  keys(W | AIM); keys(W); assert.ok(!m.aiming()); near(go(1), 4, 1e-6);              // ...the next one lowers it
+  keys(W | AIM); keys(W); assert.ok(m.aiming());
+  keys(W | SH); assert.ok(m.sprinting() && !m.aiming()); keys(W);                    // sprinting lowers it for good
+  near(go(1), 6, 1e-6);
+  keys(W | AIM); assert.ok(m.aiming() && !m.sprinting()); keys(W);                   // aiming ends the sprint
+  near(go(1), 4 * PACE.aim, 1e-6);
+  t += 100; m.lower(t); assert.ok(!m.aiming());                                      // the inventory came up
+  keys(W | AIM, true); assert.ok(!m.aiming()); keys(W, true);                        // not a press: the window came and went
+  // a sprint also ends the slow walk
+  keys(W | KEY.walk); keys(W); near(go(1), 4 * PACE.slow, 1e-6);
+  keys(W | SH); keys(W); near(go(1), 6, 1e-6);
+  assert.deepStrictEqual(seen, []);
+  keys(W | SH); keys(W); near(go(1), 4, 1e-6);                                       // second tap: off, at full walking pace
+  assert.deepStrictEqual(seen, ['sprint']);
+  keys(W | KEY.jump); keys(W); assert.deepStrictEqual(seen, ['sprint', 'jump']);
+  keys(W | AIM); keys(W); m.reset(); assert.ok(!m.aiming());
+  // aiming by holding the button
+  const h = new MotionModel(null, () => 0, { aim: 'hold' });
+  h.setKeys(AIM, 100); assert.ok(h.aiming()); h.setKeys(0, 200); assert.ok(!h.aiming());
+  // not followed: the button does nothing
+  const n = new MotionModel(null, () => 0, {}); n.setKeys(AIM, 100); assert.ok(!n.aiming()); assert.strictEqual(n.pace(false), 1);
+});
+
 test('motion: what the game logs about the pace overrides the guess from the keys', () => {
   const m = new MotionModel({ walk: 4, sprint: 6 }, () => 0, true);
   const c = { t: 0 };
@@ -663,11 +735,11 @@ test('motion: crouching, lying down and the slow walk are followed from their ke
   press(m, KEY.forward | KEY.sprint, 0.1, c); press(m, KEY.forward, 0.9, c);   // a sprint gets up and ignores the slow walk
   ran(6);
   press(m, 0, 1, c);
-  press(m, KEY.forward, 1, c);                                 // afterwards: upright, slow walk still on
-  ran(4 * PACE.slow);
-  tap(KEY.walk, KEY.forward); tap(KEY.duck, KEY.forward); tap(KEY.jump, KEY.forward);   // slow walk off; crouch; a jump gets up
+  press(m, KEY.forward, 1, c);                                 // afterwards: upright, and the slow walk is over
+  ran(4);
+  tap(KEY.walk, KEY.forward); tap(KEY.walk, KEY.forward); tap(KEY.duck, KEY.forward); tap(KEY.jump, KEY.forward);   // slow walk on and off; crouch; a jump gets up
   press(m, KEY.forward, 1, c);
-  ran(0.1 * 4 + 0.1 * 4 + 0.1 * 4 * PACE.crouch + 4);              // (slow walk acts on the way down, crouch and jump on the way up)
+  ran(0.1 * 4 * PACE.slow + 0.1 * 4 + 0.1 * 4 + 0.1 * 4 * PACE.crouch + 4);              // (slow walk acts on the way down, crouch and jump on the way up)
   // keys that come and go with the pointer (inventory opened with Ctrl held) are not taps
   m.setKeys(KEY.duck | KEY.forward, c.t); c.t += 500; m.advance(c.t); z += 2;
   m.setKeys(0, c.t, true);
@@ -706,8 +778,14 @@ test('motion: movement keys come from the game\'s control settings', () => {
     ],
   };
   assert.deepStrictEqual(moveKeys(control), [[38, 87], [40], [37], [39], [6], [162], [86], [20], [32]]);
-  assert.deepStrictEqual(controlsOf(control), { sprintToggle: true, duck: 'release', prone: 'hold', walk: null, jump: 'release' });
-  assert.deepStrictEqual(controlsOf({}), { sprintToggle: false, duck: null, prone: null, walk: null, jump: null });
+  assert.deepStrictEqual(controlsOf(control), { sprintToggle: true, duck: 'release', prone: 'hold', walk: null, jump: 'release', aim: null });
+  assert.deepStrictEqual(controlsOf({}), { sprintToggle: false, duck: null, prone: null, walk: null, jump: null, aim: null });
+  const aim = (pressType, ...codes) => ({ keyBindings: [{ keyName: 'Aim', pressType, variants: codes.map((c) => ({ keyCode: c })) }] });
+  assert.deepStrictEqual([controlsOf(aim('Press', ['Mouse1'])).aim, aimKeysOf(aim('Press', ['Mouse1'], []))], ['press', [2]]);
+  assert.deepStrictEqual([controlsOf(aim('Continuous', ['Mouse1'], ['K'])).aim, aimKeysOf(aim('Continuous', ['Mouse1'], ['K']))], ['hold', [2, 75]]);
+  assert.deepStrictEqual(aimKeysOf(aim('Press', ['LeftAlt', 'Mouse1'])), []);        // two keys at once
+  assert.deepStrictEqual(aimKeysOf(aim('DoubleClick', ['Mouse1'])), []);
+  assert.deepStrictEqual([aimKeysOf({}), aimKeysOf(null)], [[], []]);
   // the screenshot key, for automatic screenshots: one plain key or nothing
   const shot = (variants) => shotKeyOf({ keyBindings: [{ keyName: 'MakeScreenshot', variants }] });
   assert.deepStrictEqual(shot([{ keyCode: ['Pause'] }, { keyCode: [] }]), { vk: 19, name: 'Pause' });

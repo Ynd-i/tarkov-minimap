@@ -5,7 +5,7 @@
 // It only listens: Windows "raw input" for the mouse, the title of the window in front, whether the
 // mouse pointer is visible and - only while the game is the window in front - whether the movement
 // keys named on the command line are held down (and, when asked for, the key that drops the
-// backpack and the key that shows the game's exit list).  It sees no other keys, never sends
+// backpack, the key that shows the game's exit list and the aim button).  It sees no other keys, never sends
 // input, and does not open the game process.
 //
 //   stdout:  "ready"            once, when listening
@@ -13,9 +13,9 @@
 //            "d <counts>"       sideways movement since the last line (positive = right)
 //            "k <mask>"         movement keys held: 1 forward, 2 back, 4 left, 8 right, 16 sprint,
 //                               32 crouch, 64 prone, 128 slow walk, 256 jump, 512 drop backpack,
-//                               1024 show the exit list
+//                               1024 show the exit list, 2048 aim
 //   stdin:   closing it ends the program (so it never outlives the minimap)
-//   --keys=<f>;<b>;<l>;<r>;<sprint>;<crouch>;<prone>;<slow>;<jump>;<drop backpack>;<exit list>   virtual-key codes to watch
+//   --keys=<f>;<b>;<l>;<r>;<sprint>;<crouch>;<prone>;<slow>;<jump>;<drop backpack>;<exit list>;<aim>   virtual-key codes to watch
 //                               (several per action: comma; an action may be left empty)
 //   --probe=<seconds>           print what it sees every 250 ms, then exit (for troubleshooting)
 //   --trace                     print one line per tick with everything it sees (for measuring)
@@ -100,7 +100,7 @@ static class MouseWatch
     static IntPtr lastFront = IntPtr.Zero;
     static bool lastFrontIsGame;
     static string titlePart = "tarkov";
-    static int[][] keyGroups = new int[0][];   // forward, back, left, right, sprint, crouch, prone, slow walk, jump, drop backpack
+    static int[][] keyGroups = new int[0][];   // forward, back, left, right, sprint, crouch, prone, slow walk, jump, drop backpack, exit list, aim
     const int TAP_GROUP = 9;                    // from here on: keys that are tapped, not held: a press between two looks still counts
     static int keyMask, lastKeyMask;
     static bool trace; static int traceRaw; static string lastTrace = "";
@@ -230,7 +230,7 @@ static class MouseWatch
             else if (a.StartsWith("--keys="))
             {
                 string[] groups = a.Substring(7).Split(';');
-                keyGroups = new int[Math.Min(groups.Length, 11)][];
+                keyGroups = new int[Math.Min(groups.Length, 12)][];
                 for (int g = 0; g < keyGroups.Length; g++)
                 {
                     System.Collections.Generic.List<int> list = new System.Collections.Generic.List<int>();
