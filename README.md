@@ -9,6 +9,27 @@ friends are.
 Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole folder and open
 `Tarkov Minimap.exe`. The first launch needs an internet connection to download map data.
 
+## What's new in v0.1.4
+
+- The exit list for the current raid takes priority over saved numbers and spawn estimates.
+  The minimap separates PMC and Scav exits and keeps ambiguous spawn sides visible.
+- PvP, PvE and seasonal profiles use their own maps, quests, player starts and boss rolls.
+  Hover over a boss marker for its map-wide chance. Several bosses at one location have
+  separate percentages. Markers show possible locations, never live enemy positions.
+- End of the Line uses a 25 m grid with 5 m subdivisions, exits, the Woods transit and
+  spawn markers until tarkov.dev publishes an interactive drawing. All heights share
+  the grid. Triangles indicate destinations above or below you. No walls are shown.
+- Under **Quests > This map**, timed placements show seconds. Where the source has
+  coordinates but no time, enter the in-game duration in the **sec** field (1–600)
+  or tick the objective yourself. Clear the field to remove your override. The value
+  is saved per mode. A published time takes precedence. Without a time, standing
+  still for 30 seconds only flags a possible placement. Unmapped objectives need a
+  manual tick.
+- **Settings > Data** shows the app version and last refresh. The app checks for
+  data older than six hours on startup and every ten minutes between raids. Use
+  **Update now** for a manual refresh. If a season is unavailable, the minimap
+  keeps cached seasonal data or uses regular PvP and shows a notice in Settings.
+
 ## Tracking and calibration
 
 For a quick check, stand still, take a screenshot, turn about 90 degrees without aiming,
@@ -131,8 +152,10 @@ changed the view. A fresh screenshot anchors both position and heading.
   settings) while in a raid marks the place; the ring around the mark is how uncertain the place
   was and closes at the next screenshot. The key is seen, not the backpack: right-click the mark to
   remove it after picking the pack up again. It is cleared when the raid ends.
-- **Boss and PMC spawn points**: from the public location data of the SPT server project
-  (`data\boss-spawns.json`, `data\exit-rules.json`). PMC spawn points disappear a chosen time
+- **Boss and PMC spawn points** come from the selected tarkov.dev mode. The packaged
+  data provides an offline fallback for older caches. Spawn-side filtering uses
+  the bundled exit rules. Unmatched new markers have no inferred side.
+  PMC spawn points disappear a chosen time
   after the raid starts (3 minutes by default).
 - **Maps, exits and quest locations**: downloaded from [tarkov.dev](https://tarkov.dev) and saved
   on this PC (`%APPDATA%\Tarkov Minimap\mapdata`), including the map pictures. After the first
@@ -349,8 +372,12 @@ comes with Windows: `mousewatch` (listens to sideways mouse movement and the wat
 `shotkey` (presses the screenshot key, only for automatic screenshots) and `ocrpanel` (reads text
 from one picture file). The packaged copy ships them built, with their sources in
 `helper-sources\` for reading.
-`scripts/build-exit-rules.js`, `build-boss-spawns.js` and `build-plant-times.js` rebuild the files
-in `data\` from the public location and quest data of the SPT server project. The exit builder
-also checks [tarkov.dev spawn positions](https://json.tarkov.dev/regular/maps) against the spawn
-IDs for each map. To rebuild offline, supply a folder containing the location files and optionally
-the API response saved as `maps.json`.
+The exit rules builder uses SPT location data and matches PMC starts from
+[tarkov.dev](https://json.tarkov.dev/regular/maps) by ID within each map.
+Run `node scripts/build-exit-rules.js` or pass a folder with the location files
+and an optional maps.json. The offline boss builder `node scripts/build-boss-spawns.js`
+reads the three mode feeds or a folder with regular-maps.json, pve-maps.json and
+pvp-season-maps.json. The timer builder `node scripts/build-plant-times.js` combines
+[SPT quest conditions](https://github.com/sp-tarkov/server-csharp) and
+[Ref PvP quests](https://github.com/the-hideout/tarkov-data-manager/blob/main/src/tarkov-data-manager/data/pvp_ref_quests.json).
+For an offline build, pass quests.json and pvp_ref_quests.json in that order.

@@ -115,13 +115,23 @@ class Progress {
           }
         }
       } else if (kind === 'plant') {
-        const need = (this.plant[o.id] > 0 ? this.plant[o.id] : PLANT_S) - PLANT_SLACK_S;
+        const seconds = o.plantTime || this.plant[o.id];
+        const known = Number.isFinite(seconds) && seconds > 0;
+        const need = (known ? seconds : PLANT_S) - PLANT_SLACK_S;
         for (const s of stays) {
           if (done.has(o.id)) break;
           if (!fresh(o, s.t0) || (s.t1 - s.t0) / 1000 < need) continue;
           for (const zone of o.points) {
             if (!heightOk(zone, s.y) || depth(zone, s.x, s.z) < s.slack - PLANT_EDGE_M) continue;
-            done.add(o.id); events.push({ id: o.id, how: 'planted', t: s.t1 });
+            // A generic timeout is insufficient evidence to clear an objective.
+            if (known) {
+              done.add(o.id);
+              events.push({ id: o.id, how: 'planted', t: s.t1 });
+            } else {
+              const key = placeKey(zone);
+              if (!checked.has(o.id + key)) events.push({ id: o.id, how: 'checked', key, t: s.t1 });
+              checked.add(o.id + key);
+            }
             break;
           }
         }

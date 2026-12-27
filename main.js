@@ -9,12 +9,12 @@ const fs = require('fs');
 const { execFile } = require('child_process');
 
 const { DEFAULTS, JsonFile, setPath } = require('./src/settings.js');
-const { DataStore } = require('./src/data.js');
+const { DataStore, dataMode } = require('./src/data.js');
 const { LogWatcher } = require('./src/logs.js');
 const { QuestTracker } = require('./src/quests.js');
 const { ScreenshotWatcher } = require('./src/screens.js');
 const { planRoute, bringList, setExit } = require('./src/route.js');
-const { ExitRules, spawnPlaces, sidesWithout, insideOutline, LEARN_M, SPAWN_S } = require('./src/exits.js');
+const { ExitRules, sidesWithout, insideOutline, LEARN_M, SPAWN_S } = require('./src/exits.js');
 const { character, noteCharacter, noteSpawn, settleSpawn, exitKey, exitTable, orderScope, raidExits, routeExits } = require('./src/raidexits.js');
 const { MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, BIG } = require('./src/facing.js');
 const { moveKeys, aimKeysOf, controlsOf, packKeyOf, exitsKeyOf, KEY } = require('./src/motion.js');
@@ -57,14 +57,11 @@ let mouse = null;                  // MouseWatch (helper program)
 let motion = null;                 // MotionModel
 const raidProfiles = new Set();    // selected base profiles and characters seen entering raids
 const track = new Track();         // the path since the last true position
-let progress = new Progress(null); // quest requirements completed on the way
+const progress = new Progress(); // quest requirements completed on the way
 let partyLib = null;               // src/party.js: positions shared inside a group of friends
 try { partyLib = require('./src/party.js'); } catch (e) { /* no sharing then */ }
 let party = null;
 let exitOrder = null;              // data/exit-order.json: the game's numbering of exits, where known
-let bossData = null;               // data/boss-spawns.json
-let bossPlaces = () => [];
-try { bossPlaces = require('./src/bosses.js').bossPlaces; } catch (e) { /* no boss places */ }
 const PACK_BIT = 512;              // the helper's tenth key: "drop backpack"
 const EXITS_BIT = 1024;            // its eleventh: "show the time and the exit list"
 const EXIT_END_S = 15;             // a true position this close to the end of the raid tells where it ended
@@ -120,7 +117,6 @@ function currentMode() {
   const o = store.data.modeOverride;
   return o && o !== 'auto' ? o : state.mode;
 }
-function dataMode(mode) { return String(mode).toLowerCase() === 'pve' ? 'pve' : 'regular'; }
 
 function currentMapKey() {
   const s = store.data;
@@ -140,7 +136,8 @@ function statusInfo() {
     mode: currentMode(), detectedMode: state.mode, modeOverride: store.data.modeOverride,
     paths: state.paths, controlsPath: controlFile(), customControls: !!store.data.controlsDir, logFolders: state.logFolders,
     gameLang: state.gameLang, lang: data ? data.lang : 'en',
-    data: { fetchedAt: data ? data.meta.fetchedAt : 0, loading: state.dataStatus.loading, error: state.dataStatus.error, has: data ? data.hasData() : false },
+    data: { fetchedAt: data ? data.meta.fetchedAt : 0, loading: state.dataStatus.loading, error: state.dataStatus.error, has: data ? data.hasData() : false,
+      seasonError: dataMode(currentMode()) === 'pvp-season' ? data?.meta.seasonError : null },
     hotkeys: state.hotkeys,
     ready: state.ready,
     facing: { on: !!store.data.liveFacing, helper: state.mouseState, calibrated: !!(facing && facing.k), turning: state.turning, lastError: facing?.lastError },
@@ -300,7 +297,7 @@ function questsPayload() {
   return {
     mode,
     mapKey: key,
-    mapTasks: key ? data.mapQuests(dm, key) : [],
+    mapTasks: key ? data.mapQuests(dm, key, userBucket('plantTimes', mode)) : [],
     active: Array.from(active),
     completed: Array.from(tracker.completedIds(mode)),
     done: Array.from(new Set(Object.keys(userBucket('done', mode)).concat(Object.keys(auto)))),
@@ -322,7 +319,7 @@ function openObjectives() {
   const dm = dataMode(mode);
   const active = tracker.activeIds(mode, userBucket('manual', mode), data.knownTaskIds(dm));
   const done = new Set(Object.keys(userBucket('done', mode)).concat(Object.keys(userBucket('auto', mode))));
-  for (const task of data.mapQuests(dm, state.detected.key)) {
+  for (const task of data.mapQuests(dm, state.detected.key, userBucket('plantTimes', mode))) {
     if (!active.has(task.id)) continue;
     for (const obj of task.objectives) if (!done.has(obj.id)) out.set(obj.id, { task, obj });
   }
@@ -945,7 +942,7 @@ function handleLogEvent(ev, live) {
   if (ev.kind === 'mode') {
     if (state.mode !== ev.mode) {
       state.mode = ev.mode;
-      if (live) { send('status', { status: statusInfo() }); send('quests'); }
+      if (live) { send('status', { status: statusInfo() }); send('map', { map: mapInfo() }); send('raid', { raid: raidInfo() }); send('quests'); }
     }
   } else if (ev.kind === 'sens') {
     setGameSensitivity(ev.value);
@@ -1791,13 +1788,7 @@ function registerIpc() {
   ipcMain.handle('mm:map', async (e, key) => {
     const mode = dataMode(currentMode());
     const apiMapId = state.detected && state.detected.key === key ? state.detected.apiMapId : null;
-    const bundle = await data.mapBundle(String(key), mode, apiMapId);
-    if (bundle) {
-      const v = data.mapVariant(String(key), mode, apiMapId);
-      bundle.spawns = spawnPlaces(v ? exitRules.forMap(v.nameId) : null); // where PMCs can start on this map
-      bundle.bosses = v && bossData ? bossPlaces(bossData, v.nameId) : [];   // where bosses can start
-    }
-    return bundle;
+    return data.mapBundle(String(key), mode, apiMapId, exitRules);
   });
 
   ipcMain.handle('mm:quests', () => questsPayload());
@@ -1822,6 +1813,18 @@ function registerIpc() {
     userBucket('manual', currentMode())[String(id)] = { on: !!on, t: Date.now() };
     userFile.save();
     send('quests');
+  });
+
+  ipcMain.handle('mm:plant-time', (e, id, seconds) => {
+    const mode = currentMode();
+    if (typeof id !== 'string' || !ownerOf(dataMode(mode), id)) return false;
+    if (!Number.isInteger(seconds) || seconds < 0 || seconds > 600) return false;
+    const times = userBucket('plantTimes', mode);
+    if (seconds === 0) delete times[id];
+    else times[id] = seconds;
+    userFile.save();
+    send('quests');
+    return true;
   });
 
   ipcMain.handle('mm:objective-done', (e, id, done) => {
@@ -1958,7 +1961,7 @@ async function boot() {
   data = new DataStore({
     cacheDir: path.join(userData, 'mapdata'),
     bundledDir: path.join(__dirname, 'data'),
-    fetch: (url) => net.fetch(url, { cache: 'no-cache' }),
+    fetch: (url) => net.fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(45000) }),
     lang: resolveLang(),
   });
   data.on('status', (s) => {
@@ -1977,9 +1980,7 @@ async function boot() {
   data.on('items', () => { if (state.ready) send('quests'); }); // names and prices of what to bring
   data.loadCached();
   try { exitRules = new ExitRules(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'exit-rules.json'), 'utf8'))); } catch (e) { /* every exit stays visible */ }
-  try { progress = new Progress(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'plant-times.json'), 'utf8')).times); } catch (e) { /* planting takes the usual time then */ }
   try { exitOrder = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'exit-order.json'), 'utf8')); } catch (e) { /* no numbers then */ }
-  try { bossData = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'boss-spawns.json'), 'utf8')); } catch (e) { /* no boss places then */ }
   applyLoginItem();
   partyStart();
   setupFacing();
@@ -2015,6 +2016,10 @@ async function boot() {
 
   if (data.hasData() && data.isStale() && !args['no-refresh']) refreshData();
   else { data.prefetchSvgs().catch(() => null); if (!args['no-refresh']) data.refreshItems(); }
+  // Tray sessions can span several days. Defer scheduled reloads during a raid.
+  if (!TEST && !args['no-refresh']) setInterval(() => {
+    if (!inRaid() && data.isStale()) refreshData();
+  }, 10 * 60 * 1000);
 
   // A small record of what this start found, for troubleshooting.
   if (!TEST) {

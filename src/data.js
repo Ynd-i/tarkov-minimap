@@ -8,18 +8,27 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { planMaps, planTraders } = require('./plan.js');
+const { apiBosses, placesForRolls } = require('./bosses.js');
+const { spawnPlaces } = require('./exits.js');
+const { gridDefinition, gridSvg } = require('./grid.js');
 
 const API = 'https://json.tarkov.dev/';
 const MAPDEFS_URL = 'https://raw.githubusercontent.com/the-hideout/tarkov-dev/main/src/data/maps.json';
 // The shape of the cached data set. Version 5 added what a task pays (experience and trader
 // standing), version 6 what each requirement asks you to bring. A version 4 cache still loads - the app starts with it, offline too - but counts as
 // out of date, so the next start with a connection downloads the data once and is then current.
-const DATASET_VERSION = 6;
+// Version 7 adds spawns, per-mode boss rolls and optional objective timers.
+const DATASET_VERSION = 7;
 const DATASET_OLDEST = 4;
 const MAX_AGE_MS = 6 * 60 * 60 * 1000; // refresh data older than 6 hours
 const ITEMS_MAX_AGE_MS = 24 * 60 * 60 * 1000; // names and prices of the things to bring (a large download)
 const SVG_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
-const MODES = ['regular', 'pve'];
+const MODES = ['regular', 'pve', 'pvp-season'];
+function dataMode(mode) {
+  const key = String(mode).toLowerCase();
+  if (key === 'pvpseason' || key === 'pvp-season') return 'pvp-season';
+  return key === 'pve' ? 'pve' : 'regular';
+}
 
 const r1 = (n) => Math.round(n * 10) / 10;
 
@@ -77,6 +86,11 @@ function buildDataset(raw) {
       normalizedName: m.normalizedName,
       name: tM(m.name),
       scenePath: m.scenePath || null,
+      bosses: apiBosses(m),
+      spawns: Array.isArray(m.spawns) ? m.spawns.filter((s) =>
+        s?.categories?.some((c) => /^player$/i.test(c)) && s.sides?.some((f) => /^(pmc|usec|bear|all)$/i.test(f)) &&
+        Number.isFinite(s.position?.x) && Number.isFinite(s.position?.z)
+      ).map((s) => [r1(s.position.x), r1(s.position.z)]) : undefined,
       extracts: (m.extracts || []).filter((e) => e.position).map((e) => ({
         id: e.id,
         key: e.name,
@@ -150,6 +164,7 @@ function buildDataset(raw) {
           }));
         }
         if (o.exitName) { obj.exitKey = o.exitName; obj.exit = tT(o.exitName); }
+        if (Number.isFinite(o.plantTime) && o.plantTime > 0) obj.plantTime = o.plantTime;
         const bring = bringOf(o);
         if (bring) obj.bring = bring;
         if (o.questItem) obj.qid = o.questItem;
@@ -220,6 +235,22 @@ function onMapOnly(m, def) {
 // same shelf or car); anything further apart keeps its own marker at its exact spot.
 const ITEM_CLUSTER_M = 1.5;
 
+// The API identifies individual spawn points, not sides. Only carry a side
+// label over for an exact, unambiguous match. These markers never filter exits.
+function mapSpawns(points, rules) {
+  if (!Array.isArray(points)) return spawnPlaces(rules);
+  const sides = new Map();
+  for (const [zone, coords] of Object.entries(rules?.zones || {})) {
+    for (const p of coords) {
+      const key = p.join(',');
+      sides.set(key, sides.has(key) && sides.get(key) !== zone ? '' : zone);
+    }
+  }
+  const zones = Object.create(null);
+  for (const p of points) (zones[sides.get(p.join(',')) || ''] ||= []).push(p);
+  return spawnPlaces({ zones });
+}
+
 class DataStore extends EventEmitter {
   // opts: { cacheDir, bundledDir, fetch(url) -> Response, lang }
   constructor(opts) {
@@ -229,6 +260,8 @@ class DataStore extends EventEmitter {
     this.fetch = opts.fetch;
     this.lang = opts.lang || 'en';
     this.mapDefs = [];       // interactive map definitions, one per map key
+    this.bossFallback = readJson(path.join(this.bundledDir, 'boss-spawns.json')) || {};
+    this.plantTimes = readJson(path.join(this.bundledDir, 'plant-times.json'))?.times || {};
     this.datasets = {};      // mode -> dataset
     this.meta = { fetchedAt: 0, lang: null, error: null };
     this.items = { lang: null, fetchedAt: 0, items: {} }; // id -> { name, short, price } of everything a quest asks to bring
@@ -273,7 +306,10 @@ class DataStore extends EventEmitter {
         defs.push(Object.assign({}, m, { key: m.key || g.normalizedName, group: g.normalizedName }));
       }
     }
-    if (defs.length) this.mapDefs = defs;
+    if (defs.length) {
+      if (!defs.some((d) => d.key === gridDefinition.key || d.altMaps?.includes(gridDefinition.key))) defs.push(gridDefinition);
+      this.mapDefs = defs;
+    }
   }
 
   async fetchJson(url) {
@@ -298,6 +334,29 @@ class DataStore extends EventEmitter {
     return this.refreshing;
   }
 
+  async fetchMode(mode, lang) {
+    const [maps, tasks, traders, mapsEn, tasksEn, tradersEn] = await Promise.all([
+      this.fetchJson(API + mode + '/maps'),
+      this.fetchJson(API + mode + '/tasks'),
+      this.fetchJson(API + mode + '/traders').catch(() => ({ data: {} })),
+      this.fetchLang(mode + '/maps', 'en'),
+      this.fetchLang(mode + '/tasks', 'en'),
+      this.fetchLang(mode + '/traders', 'en'),
+    ]);
+    const [mapsLang, tasksLang, tradersLang] = lang === 'en' ? [] : await Promise.all([
+      this.fetchLang(mode + '/maps', lang),
+      this.fetchLang(mode + '/tasks', lang),
+      this.fetchLang(mode + '/traders', lang),
+    ]);
+    if (!tasksEn && !tasksLang) throw new Error('Could not download quest names');
+    const ds = buildDataset({
+      maps: maps.data, tasks: tasks.data, traders: traders.data,
+      mapsEn, tasksEn, tradersEn, mapsLang, tasksLang, tradersLang,
+    });
+    if (!Object.keys(ds.maps).length || !ds.tasks.length) throw new Error('Empty maps or quests for ' + mode);
+    return ds;
+  }
+
   async doRefresh() {
     this.emit('status', { loading: true });
     try {
@@ -312,34 +371,25 @@ class DataStore extends EventEmitter {
 
       const lang = this.lang;
       const fresh = {};
+      let seasonError = null;
       for (const mode of MODES) {
-        const [maps, tasks, traders, mapsEn, tasksEn, tradersEn] = await Promise.all([
-          this.fetchJson(API + mode + '/maps'),
-          this.fetchJson(API + mode + '/tasks'),
-          this.fetchJson(API + mode + '/traders').catch(() => ({ data: {} })),
-          this.fetchLang(mode + '/maps', 'en'),
-          this.fetchLang(mode + '/tasks', 'en'),
-          this.fetchLang(mode + '/traders', 'en'),
-        ]);
-        let mapsLang = null, tasksLang = null, tradersLang = null;
-        if (lang !== 'en') {
-          [mapsLang, tasksLang, tradersLang] = await Promise.all([
-            this.fetchLang(mode + '/maps', lang),
-            this.fetchLang(mode + '/tasks', lang),
-            this.fetchLang(mode + '/traders', lang),
-          ]);
+        try {
+          fresh[mode] = await this.fetchMode(mode, lang);
+        } catch (e) {
+          // A season can end without taking regular and PvE offline.
+          if (mode !== 'pvp-season') throw e;
+          seasonError = this.meta.lang === lang && this.datasets[mode] ? 'Seasonal data cached' : 'Season unavailable, using PvP';
         }
-        if (!tasksEn && !tasksLang) throw new Error('Could not download quest names');
-        fresh[mode] = buildDataset({
-          maps: maps.data, tasks: tasks.data, traders: traders.data,
-          mapsEn, tasksEn, tradersEn, mapsLang, tasksLang, tradersLang,
-        });
       }
-      for (const mode of MODES) {
-        this.datasets[mode] = fresh[mode];
+      if (seasonError && this.meta.lang !== lang) {
+        delete this.datasets['pvp-season'];
+        fs.rmSync(path.join(this.cacheDir, 'dataset_pvp-season.json'), { force: true });
+      }
+      for (const mode of Object.keys(fresh)) {
         writeFileAtomic(path.join(this.cacheDir, 'dataset_' + mode + '.json'), JSON.stringify(fresh[mode]));
       }
-      this.meta = { fetchedAt: Date.now(), lang, error: null };
+      Object.assign(this.datasets, fresh);
+      this.meta = { fetchedAt: Date.now(), lang, error: null, seasonError };
       writeFileAtomic(path.join(this.cacheDir, 'meta.json'), JSON.stringify(this.meta));
       this.emit('status', { loading: false });
       this.emit('updated');
@@ -389,7 +439,7 @@ class DataStore extends EventEmitter {
 
   // ---- lookups ----
 
-  dataset(mode) { return this.datasets[mode === 'pve' ? 'pve' : 'regular'] || this.datasets.regular || null; }
+  dataset(mode) { return this.datasets[dataMode(mode)] || this.datasets.regular || null; }
 
   def(key) { return this.mapDefs.find((d) => d.key === key) || null; }
 
@@ -468,6 +518,7 @@ class DataStore extends EventEmitter {
   }
 
   async getSvg(def) {
+    if (def === gridDefinition) return gridSvg();
     if (!def || !def.svgPath) return null;
     const file = this.svgFile(def);
     let stat = null;
@@ -506,17 +557,26 @@ class DataStore extends EventEmitter {
       || variants.find((v) => v.extracts.length) || variants[0] || null;
   }
 
-  async mapBundle(key, mode, apiMapId) {
+  async mapBundle(key, mode, apiMapId, exitRules) {
     const def = this.def(key);
     if (!def) return null;
     const chosen = this.mapVariant(key, mode, apiMapId);
     const ds = this.dataset(mode);
+    // Variants without their own exits can share another exit set. Their
+    // bosses and starts still come from the actual variant (e.g. Dark Lab).
+    const variant = ds?.maps[apiMapId];
+    const source = variant && this.keyForApiMap(variant) === key ? variant : chosen;
+    const fallback = this.bossFallback[dataMode(mode) === 'regular' ? 'maps' : dataMode(mode)];
+    const rolls = source?.bosses ?? fallback?.[String(source?.nameId).toLowerCase()];
     const svg = await this.getSvg(def);
     return {
       key,
       name: this.mapName(key),
+      bosses: placesForRolls(rolls),
+      spawns: source ? mapSpawns(source.spawns, exitRules?.forMap(source.nameId)) : [],
       def: {
         key: def.key,
+        grid: def === gridDefinition,
         transform: def.transform,
         coordinateRotation: def.coordinateRotation || 0,
         bounds: def.bounds,
@@ -559,7 +619,7 @@ class DataStore extends EventEmitter {
   }
 
   // Tasks with something to do on one map, objectives resolved to points on that map.
-  mapQuests(mode, key) {
+  mapQuests(mode, key, manualTimes) {
     const ds = this.dataset(mode);
     if (!ds) return [];
     const ids = new Set(this.variants(mode, key).map((v) => v.id));
@@ -588,8 +648,12 @@ class DataStore extends EventEmitter {
           seen.add(k);
           points.push(c);
         }
+        const timed = ['mark', 'plantItem', 'plantQuestItem'].includes(o.type);
+        const seconds = timed && (o.plantTime || this.plantTimes[o.id]);
         objectives.push({
           id: o.id, type: o.type, text: o.text, optional: o.optional, count: o.count,
+          plantTime: timed ? seconds || manualTimes?.[o.id] : undefined,
+          editableTime: timed && !seconds && points.length > 0,
           bring: o.bring, qid: o.qid, item: o.item, exit: o.exit, exitKey: o.exitKey,
           // "any of these places" (item spawns) vs "all of these places"
           anyOf: !zones.length && locPts.length > 0,
@@ -653,4 +717,4 @@ class DataStore extends EventEmitter {
   }
 }
 
-module.exports = { DataStore, buildDataset, clusterPoints, onMapOnly, fillFactions, MODES, DATASET_VERSION, DATASET_OLDEST };
+module.exports = { DataStore, buildDataset, clusterPoints, onMapOnly, fillFactions, mapSpawns, dataMode, MODES, DATASET_VERSION, DATASET_OLDEST };

@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('mm', {
   selectMap: (key) => ipcRenderer.invoke('mm:select-map', key),
   questActive: (id, on) => ipcRenderer.invoke('mm:quest-active', id, on),
   objectiveDone: (id, done) => ipcRenderer.invoke('mm:objective-done', id, done),
+  plantTime: (id, seconds) => ipcRenderer.invoke('mm:plant-time', id, seconds),
   saveZoom: (key, ppm) => ipcRenderer.invoke('mm:zoom', key, ppm),
   windowAction: (action) => ipcRenderer.invoke('mm:window', action),
   chooseDir: (kind) => ipcRenderer.invoke('mm:choose-dir', kind),

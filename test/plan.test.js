@@ -133,11 +133,11 @@ test('boss places: "only on a trigger" and "not before" are carried', () => {
 test('boss places: the bundled file has the well-known ones where the map says they are', () => {
   const real = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'boss-spawns.json'), 'utf8'));
   const rules = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'exit-rules.json'), 'utf8'));
-  assert.deepStrictEqual(Object.keys(real.maps).sort(), Object.keys(rules.maps).sort(), 'the same map keys as the exit rules');
+  for (const key of Object.keys(rules.maps)) assert.ok(Array.isArray(real.maps[key]), key);
   const customs = bossPlaces(real, 'bigmap');
   // the three-storey dorms on Customs stand around x 180, z 150 (the map's own "Dorms" label)
   assert.ok(customs.some((p) => /Reshala/.test(p.boss) && Math.hypot(p.x - 180, p.z - 150) < 60), 'Reshala at the dorms');
-  assert.ok(bossPlaces(real, 'Interchange').every((p) => p.boss === 'Killa' && p.chance > 0));
+  assert.ok(bossPlaces(real, 'Interchange').some((p) => p.boss.includes('Killa') && p.chance > 0));
   assert.ok(bossPlaces(real, 'Woods').some((p) => p.boss === 'Shturman'));
   assert.ok(bossPlaces(real, 'TarkovStreets').some((p) => p.boss === 'Kaban'));
   assert.deepStrictEqual(bossPlaces(real, 'Sandbox'), [], 'no boss on Ground Zero under level 21');

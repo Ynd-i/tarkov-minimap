@@ -17,7 +17,7 @@
   // close on the small and indoor maps, wider where you have to see further ahead.
   // (26 Dec 2026: the first values were a quarter too close for the user; these are those / 0.75)
   const RAID_SPAN = {
-    'the-labyrinth': 80, icebreaker: 80, factory: 95, 'the-lab': 120, 'ground-zero': 145, interchange: 175, 'streets-of-tarkov': 175,
+    'the-labyrinth': 80, icebreaker: 80, factory: 95, 'the-lab': 120, 'end-of-the-line': 140, 'ground-zero': 145, interchange: 175, 'streets-of-tarkov': 175,
     reserve: 200, customs: 200, terminal: 200, shoreline: 265, lighthouse: 265, woods: 295,
   };
   // Inside a building the window shows 60 % of the outdoor width and never more than 110 m. Maps that
@@ -231,6 +231,7 @@
     S.pin = null;
     if (!bundle) { view.setMap(null); updateHint(); return; }
     $('map-name').textContent = bundle.name;
+    $('map-name').title = bundle.def.grid ? '25 m grid · All levels' : bundle.name;
     view.setOptions(viewOptions());
     // in a raid the window opens at the chosen raid view; the zoom set by hand is for browsing
     view.setMap(bundle, raidHere() && raidSpan() > 0 ? null : S.settings.zoom[key]);
@@ -312,9 +313,11 @@
     if (show.bosses !== false) {
       (S.bundle.bosses || []).forEach((b, i) => {
         items.push({
-          id: 'boss:' + i, kind: 'boss', x: b.x, z: b.z, noFloor: true,
-          data: { title: b.boss, sub: 'Can spawn here' + (b.chance != null ? ' \u00b7 on the map in about ' + Math.round(b.chance) + ' of 100 raids' : '') +
-            (b.trigger ? ' \u00b7 only after something sets them off' : b.after ? ' \u00b7 from minute ' + Math.round(b.after / 60) : '') },
+          id: 'boss:' + i, kind: 'boss', x: b.x, y: b.y, z: b.z, noFloor: true,
+          data: { title: b.boss, sub: 'Possible spawn · ' + b.who.map((w) =>
+            (b.who.length > 1 ? w.boss + ' ' : '') + w.chance + '% on this map' +
+            (w.trigger ? ' after a trigger' : w.after ? ' after ' + (w.after < 60 ? w.after + ' s' : Math.round(w.after / 60) + ' min') : '')
+          ).join(' · ') },
         });
       });
     }
@@ -330,7 +333,7 @@
       S.bundle.spawns.forEach((s, i) => {
         items.push({
           id: 'sp:' + i, kind: 'spawn', x: s.x, z: s.z, noFloor: true,
-          data: { title: 'PMC spawn', sub: sides > 1 ? 'Players can start the raid here \u00b7 ' + s.zone + ' side' : 'Players can start the raid here' },
+          data: { title: 'PMC spawn', sub: sides > 1 && s.zone ? 'Players can start the raid here \u00b7 ' + s.zone + ' side' : 'Players can start the raid here' },
         });
       });
     }
@@ -837,7 +840,7 @@
         let meta = '';
         if (!obj.points.length) {
           text.disabled = true;
-          meta = 'anywhere';
+          meta = ['plantItem', 'plantQuestItem', 'mark'].includes(obj.type) ? 'unmapped' : 'anywhere';
         } else {
           text.title = 'Set as destination';
           text.addEventListener('click', () => {
@@ -855,6 +858,21 @@
           tag.title = how ? 'Ticked by the minimap: ' + (HOW[how] || how) + '. Untick to bring it back.' : 'You were at ' + (obj.points.length > 1 ? 'one of its places' : 'its place') + ', but that does not prove it. Tick it if it is done.';
           row.appendChild(tag);
         }
+        if (obj.editableTime && !done.has(obj.id)) {
+          const field = el('input', 'o-time');
+          field.type = 'number';
+          field.min = '1';
+          field.max = '600';
+          field.placeholder = 'sec';
+          field.title = 'Time to place this item in seconds. Leave blank to confirm by hand.';
+          field.setAttribute('aria-label', 'Placement time in seconds for ' + obj.text);
+          field.value = obj.plantTime || '';
+          field.addEventListener('change', () => {
+            if (!field.checkValidity()) { field.value = obj.plantTime || ''; return; }
+            mm.plantTime(obj.id, Number(field.value));
+          });
+          row.appendChild(field);
+        } else if (obj.plantTime) meta = obj.plantTime + ' s · ' + meta;
         row.append(el('span', 'o-meta', meta));
         card.appendChild(row);
       }
@@ -1022,11 +1040,13 @@
         !a.on ? 'Off' : (a.key ? a.key + ' - ' : '') + (shotErrors[a.state] || why[a.state] || a.state) + (a.taken ? ' \u00b7 ' + a.taken + ' taken' : ''));
     }
     if (st.data) {
+      $('s-version').textContent = st.version ? '· v' + st.version : '';
       let text = 'Not downloaded yet';
       if (st.data.loading) text = 'Updating\u2026';
       else if (st.data.error && !st.data.has) text = 'Download failed';
       else if (st.data.fetchedAt) text = 'Updated ' + ago(st.data.fetchedAt) + (st.data.error ? ' (last try failed)' : '');
-      setState($('s-data-state'), st.data.has && !st.data.error ? null : false, text);
+      if (st.data.seasonError && !st.data.loading) text += ' · ' + st.data.seasonError;
+      setState($('s-data-state'), st.data.has && !st.data.error && !st.data.seasonError ? null : false, text);
       $('s-storage').textContent = st.storage || '';
       $('s-refresh').disabled = !!st.data.loading;
     }

@@ -292,6 +292,7 @@ button { cursor: pointer; }
 .q-link:hover { color: var(--accent); }
 .q-obj { display: flex; align-items: flex-start; gap: 6px; padding: 4px 8px; border-top: 1px solid rgba(255, 255, 255, 0.05); }
 .q-obj input { flex: none; margin: 2px 0 0; accent-color: var(--quest); }
+.q-obj .o-time { width: 46px; margin: 0; padding: 1px 3px; font-size: 11px; color: inherit; background: #10191b; border: 1px solid #425457; border-radius: 4px; }
 .q-obj .o-text { flex: 1; min-width: 0; border: 0; background: transparent; text-align: left; padding: 0; line-height: 1.35; user-select: text; }
 .q-obj .o-text:disabled { cursor: default; color: var(--muted); }
 .q-obj .o-text:not(:disabled):hover { color: var(--quest); }

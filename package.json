@@ -1,13 +1,13 @@
 {
   "name": "tarkov-minimap",
   "productName": "Tarkov Minimap",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Floating minimap for Escape from Tarkov driven by screenshot filenames and game logs",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/run-tests.js && node test/tracking.test.js && node test/capture.test.js && node test/raid-tests.js && node test/raidexits.test.js && node test/plan.test.js && node test/party.test.js && node test/raidclock.test.js && node test/exitpanel.test.js && node test/route.test.js",
+    "test": "node test/run-tests.js && node test/tracking.test.js && node test/capture.test.js && node test/raid-tests.js && node test/raidexits.test.js && node test/plan.test.js && node test/party.test.js && node test/raidclock.test.js && node test/exitpanel.test.js && node test/route.test.js && node test/data.test.js",
     "replay": "node scripts/replay-tracking.js",
     "package": "node scripts/package.js"
   },

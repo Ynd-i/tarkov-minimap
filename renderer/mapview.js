@@ -800,7 +800,7 @@
           let arrow = '';
           const ref = this.player ? this.player.y : null;
           if (ref != null && it.y != null) {
-            const gap = !on ? 1.5 : it.kind === 'quest' ? 3 : Infinity; // on the same floor: only a real storey up or down
+            const gap = !on ? 1.5 : it.kind === 'quest' || this.def?.grid ? 3 : Infinity;
             arrow = it.y > ref + gap ? '\u25B2' : it.y < ref - gap ? '\u25BC' : '';
           }
           it.lvl.textContent = arrow;
@@ -843,7 +843,7 @@
       const W = this.w, H = this.h;
       // names keep clear of the markers themselves, not only of each other
       for (const it of this.items) {
-        if (it.kind === 'place' || it.kind === 'spawn' || (it.el && it.el.classList.contains('off'))) continue;
+        if (it.kind === 'place' || (it.kind === 'spawn' && !this.def.grid) || (it.el && it.el.classList.contains('off'))) continue;
         const sp = this.toScreen(it.u, it.v);
         if (sp.x < -8 || sp.x > W + 8 || sp.y < -8 || sp.y > H + 8) continue;
         it.box = { x0: sp.x - 6, x1: sp.x + 6, y0: sp.y - 6, y1: sp.y + 6 };
@@ -857,6 +857,7 @@
             : it.kind === 'pack' ? true
             : show.extractLabels !== false);
         let hide = !wanted, up = false, dx = 0, side = 0;
+        let gridTop = '';
         if (!hide) {
           const sp = this.toScreen(it.u, it.v);
           const half = it.lblW / 2 + 2;
@@ -868,10 +869,23 @@
           const tops = it.kind === 'place' ? [sp.y - 7] : [sp.y + 8, sp.y - 21];
           // no room below inside the window (the bottom edge, the line of exits): above first
           if (tops.length > 1 && tops[0] + 14 > H - (this.insetBottom || 0) - 1) tops.reverse();
+          // On the grid, a boss or a start can be almost on top of an exit.
+          const gridLabel = this.def.grid && (it.kind === 'extract' || it.kind === 'transit');
+          if (gridLabel && sp.y >= 32) tops.push(sp.y - 31);
           let r = null;
-          for (let i = 0; i < tops.length && !r; i++) {
-            const c = { x0: sp.x - half + dx, x1: sp.x + half + dx, y0: tops[i], y1: tops[i] + 14 };
-            if (!placed.some((q) => q !== it.box && c.x0 < q.x1 && c.x1 > q.x0 && c.y0 < q.y1 && c.y1 > q.y0)) { r = c; up = tops[i] < sp.y - 8; }
+          for (const y of tops) {
+            for (const shift of gridLabel ? [0, -12, 12, -24, 24] : [0]) {
+              const x = sp.x + dx + shift;
+              const c = { x0: x - half, x1: x + half, y0: y, y1: y + 14 };
+              if (shift && (c.x0 < 2 || c.x1 > W - 2)) continue;
+              if (placed.some((q) => q !== it.box && c.x0 < q.x1 && c.x1 > q.x0 && c.y0 < q.y1 && c.y1 > q.y0)) continue;
+              r = c;
+              up = y < sp.y - 8;
+              dx += shift;
+              if (gridLabel) gridTop = Math.round(y - sp.y) + 'px';
+              break;
+            }
+            if (r) break;
           }
           if (!r && it === this.target) { r = { x0: sp.x - half + dx, x1: sp.x + half + dx, y0: tops[0], y1: tops[0] + 14 }; up = tops[0] < sp.y - 8; }
           // an exit's number is short and must not be lost next to me: beside the marker, on the side away from me
@@ -882,6 +896,7 @@
           }
           if (r) placed.push(r); else hide = true;
         }
+        if (this.def.grid) it.lbl.style.top = gridTop;
         it.lbl.classList.toggle('mm-hide', hide);
         it.lbl.classList.toggle('mm-up', up && !hide);
         it.lbl.classList.toggle('mm-side', !!side && !hide);
