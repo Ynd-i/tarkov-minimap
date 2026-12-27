@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'">
   <title>Tracking lab · Tarkov Minimap</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/viewer.js"></script>
@@ -32,6 +32,12 @@
         <div><dt>Friend drift</dt><dd id="friend"></dd><dd id="otherFriend"></dd><dd id="age"></dd></div>
         <div><dt>Impact error</dt><dd id="impact"></dd><dd id="otherImpact"></dd><dd id="throwSettings"></dd></div>
       </dl>
+      <div id="mapTools" hidden>
+        <label>Approach <select id="area"></select></label>
+        <button id="scripted" hidden>Use preset</button>
+        <span id="coords"></span>
+        <label><input id="drawing" type="checkbox" checked> Source drawing</label>
+      </div>
       <div id="range">
         <canvas id="map" aria-label="Top-down view of player and friend paths, obstacles and first impacts"></canvas>
         <div id="state"></div>
@@ -58,6 +64,10 @@
         <button id="save">Save run</button>
       </div>
       <p id="help" hidden>Record up to 30 seconds. Move with WASD, hold Shift to sprint, C to crouch or E to aim. Drag on the map or use ← and → to turn.</p>
+      <p id="credits" hidden>Local 32 m square · Adapted from
+        <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">community SVGs by Shebuka</a> ·
+        <a href="https://github.com/the-hideout/tarkov-dev-svg-maps#%EF%B8%8F-license--use-restrictions" target="_blank" rel="noopener">CC BY-NC-SA 4.0 and use restrictions</a>
+      </p>
     </section>
     <aside>
       <div class="row"><h2>Parameters</h2><button id="defaults">Restore defaults</button></div>
