@@ -27,6 +27,41 @@ For closer tracking, aim for a fix about every 10 seconds during movement, espec
 fast turns. A manual screenshot works at any time. Automatic capture stays optional and
 respects the selected minimum interval. See the warning under Automatic screenshots.
 
+### Watch game activity without reading game memory
+
+Start Tarkov, then run `npm run activity` in the source folder with Node 20 or
+newer. The monitor runs separately from the minimap. It follows new log lines
+in the latest session. Try a menu action or finish a raid and check the times
+in the console. Press Ctrl+C to stop.
+
+On Windows the monitor checks the minimap's saved log folder, Unity's player
+logs and common install paths. To choose the folder yourself, pass the **Logs**
+folder containing the `log_...` sessions. Steam installs usually put it under
+`build`. To review the newest session from the beginning and exit, use
+`--once`. Add `--logs-only` to skip the Windows socket check.
+
+```sh
+npm run activity -- "D:\Games\EFT\Logs"
+npm run activity -- "D:\Games\EFT\Logs" --once --logs-only
+```
+
+- **LOG IN** and **LOG OUT** show recognized WebSocket messages, push
+  notifications and explicit HTTP request methods or response codes when
+  logged. For example, `userMatchOver` is an incoming notice that your match
+  ended. Totals count log entries. Two entries can describe one event.
+  The monitor counts other backend entries as unclassified.
+- **LOG RAID** marks network game creation, raid start, movement corrections
+  and raid closure. It omits positions and player IDs.
+- **WINDOWS** shows changes in established TCP connection counts, remote TCP
+  ports and the number of local UDP endpoints for `EscapeFromTarkov.exe`.
+  The monitor waits five seconds between checks. Short connections can be
+  missed. An open socket does not prove a request or a reply occurred.
+
+The monitor reads local files and Windows socket information. It does not
+access game memory, capture packets or decrypt traffic. It prints no raw
+messages, URLs, IP addresses, chat or tracking IDs. A quiet log does not
+mean the game is offline.
+
 ### Test tracking without the game
 
 From the source folder, run `npm run lab` with Node 20 or newer. Open the local URL it
