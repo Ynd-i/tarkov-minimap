@@ -78,4 +78,4 @@ function route(layer, index = 0) {
   return { start, friend, walls: boxes(segments), segments, target, count: approaches.length };
 }
 
-module.exports = { boxes, route, approachesFor };
+module.exports = { boxes, clip, route, approachesFor };
