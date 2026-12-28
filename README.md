@@ -119,8 +119,8 @@ game input helpers, or a party connection. It keeps calibration changes in memor
    Use **Open run** or `npm run simulate -- path/to/manual.json` to repeat the test
    after a code change. Restart the lab to pick up changes to the tracker.
 
-`npm run simulate` reports baseline → collision-aware errors for all five scenarios.
-Use one of `wall`, `turns`, `flick`, `friend`, or `throw` after `--` to run a single case.
+`npm run simulate` compares the baseline and collision-aware trackers.
+Use `wall`, `turns`, `flick`, `stamina`, `friend`, or `throw` after `--` to run a single case.
 For a frame-by-frame comparison, use `npm run --silent simulate -- wall --json`.
 Add scripted inputs in [simulate.js](scripts/lab/simulate.js) as a sequence of
 `[duration in ms, held key mask, mouse counts per 50 ms]` entries.
@@ -139,6 +139,50 @@ code. **Throw range** uses the same illustrative curve and world obstacles for b
 even with a wall offset. Impact error isolates the effect of position and heading drift
 on first contact. The skill scale, trajectory, and test obstacles are synthetic. Throws have no
 bounce. Use recordings to check game accuracy before changing live tracking defaults.
+
+### Test sprint fatigue and SPT spawn points
+
+Open **SPT · Endurance** in the lab or run `npm run simulate -- stamina`.
+The 28-second route has no walls or follow-up fixes. Use **Baseline** to see
+the fixed sprint turns. Switch to **SPT + collisions** for predicted stamina.
+Change **World start %** to 80 while leaving **Tracker start %** at 100 to
+see how an incorrect initial estimate affects the path. Set **Sprint response**
+to **SPT** to use the same model on a manual route or community map.
+Existing scenarios and the live tracker keep their fixed turning defaults.
+
+The [archived SPT settings](https://github.com/sp-tarkov/server-csharp/blob/fe74b07c6361e2c6d1532dc21ba1c3b981d88d93/Libraries/SPTarkov.Server.Assets/SPT_Data/database/globals.json#L36595-L36650)
+give a capacity of 115, sprint drain of 4, base recovery of 4.5 and a sprint
+sensitivity lower limit of 0.5. We interpret the rates as units per second,
+recover when walking or resting and require a Shift release after exhaustion.
+The lab multiplies sprint sensitivity and the turn cap by
+`lower + (1 - lower) × (remaining / capacity) ^ exponent`.
+At half stamina the default factor is 0.75. This curve, its effect on the cap
+and the recovery rules are assumptions. The tracker estimates its own stamina
+from its movement, using the original rates and an exponent of 1.
+
+To run the paired checks without recordings, first build the community geometry
+as described below. Then run these commands from the source folder.
+
+1. Run `npm run spt:data -- --fetch` once to cache player spawn coordinates,
+   headings and stamina settings from a pinned [SPT database](https://github.com/sp-tarkov/server-csharp/tree/fe74b07c6361e2c6d1532dc21ba1c3b981d88d93/Libraries/SPTarkov.Server.Assets/SPT_Data/database/locations).
+   Or use `npm run spt:data -- "path/to/database"` with the same 14 location
+   folders and `globals.json`. The cache stays under `dist/lab`.
+2. Run `npm run test:spt` offline. For individual measurements use
+   `npm run --silent test:spt -- --json`.
+
+The turn check pairs 15-second sweeps, flicks and recovery runs at 60%, 80%
+and 100% initial world stamina with exponents 0.5, 1 and 2. Each runs both
+without fixes and with a fix every 4 s arriving 300 ms late. The tracker starts
+full. The report averages absolute heading error and horizontal distance error
+across 50 ms samples. The nonlinear and fix rows are subsets of the 54 trials.
+Six extra controls disable drain to measure the cost of predicting fatigue
+when the world has none.
+
+The collision check walks forward for 2 s from each eligible spawn, with no
+turns or fixes. It counts duplicate records and disabled variants separately.
+It skips missing floors, empty 32 m windows and starts inside padded obstacles.
+Both the world and mapped tracker use the same drawing. Agreement checks the
+movement code. Only independent observations can establish raid accuracy.
 
 ### Test geometry from community map drawings
 
