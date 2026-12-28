@@ -52,14 +52,16 @@ function replay(lines, saved, lags, interval = 0, wallsFor) {
       const fix = { ...pos, t: file };
       const { turn, moved: check } = correctPose(facing, motion, fix, lag);
       if (candidate) {
-        const walls = wallsFor(pos.y, pos);
-        const { moved } = correctPose(candidate.facing, candidate.motion, fix, lag, walls);
+        const { moved } = correctPose(candidate.facing, candidate.motion, fix, lag, () => wallsFor(pos.y, pos));
         // The previous fix chose the obstacles for the interval we just measured.
         if (sawInput && check?.err != null && moved?.err != null) {
           rows.push({ before: check.err, after: moved.err, contact: !!(moved.collided || moved.assisted),
             mapped: mapped || !!moved.departed });
         }
-        if (moved) mapped = Array.isArray(walls) ? walls.length > 0 : !walls.pending;
+        if (moved) {
+          const walls = candidate.motion.walls;
+          mapped = Array.isArray(walls) ? walls.length > 0 : !walls.pending;
+        }
       } else if (turn && check?.err != null) rows.push({
         dt: file - lastShot, error: check.err, angle: Math.abs(turn.off), went: check.went,
         off: turn.off, predicted: turn.turned, why: turn.why, k: facing.k,

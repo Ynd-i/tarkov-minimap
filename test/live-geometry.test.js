@@ -10,6 +10,7 @@ const { buildIndex } = require('../scripts/lab/index-tgeo');
 const { wallAssist, MAX_ADJUSTMENT } = require('../src/wall-assist');
 const { WallLayer } = require('../src/wall-layer');
 const { MotionModel, KEY } = require('../src/motion');
+const { correctPose } = require('../src/tracking');
 const { velocityOf } = require('../src/velocity');
 const { DEFAULTS } = require('../src/settings');
 
@@ -169,6 +170,28 @@ test('outward movement can clear a supported fix without moving the anchor or sh
     near(inward.estimate().z, 1.11);
     assert.equal(live.status().state, 'uncertain');
   }
+});
+
+test('a late screenshot or duplicate log cannot replace a newer pending wall guide', t => {
+  const { live } = fixture(t);
+  const m = new MotionModel({ walk: 3 }, () => 180);
+  const pos = { ...origin, z: 0.96 };
+  m.fix(0, pos.z, 1000, true, false, () => live.walls(factory, pos, manual, true));
+  const first = m.walls;
+  assert.equal(first.pending, true);
+  m.setKeys(KEY.forward, 1000);
+  const stale = { ...origin, y: 1.5, t: 1050 };
+  const { moved } = correctPose(null, m, stale, 100, () => live.walls(night, stale, manual, true, true));
+  assert.equal(moved, null);
+  assert.equal(m.fix(0, 0, 1000, true, false, () => assert.fail('duplicate fix resolved walls')), null);
+  assert.equal(live.status().preset, 'factory');
+  assert.equal(live.status().state, 'uncertain');
+  assert.equal(m.walls, first);
+  m.advance(1050);
+  m.advance(1100);
+  assert.equal(live.sync(m.walls, m.run.assist), true);
+  assert.equal(live.status().state, 'active');
+  near(m.estimate().z, 0.66);
 });
 
 test('outline worker publishes only the newest floor and omits local file details', { timeout: 10000 }, async t => {

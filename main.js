@@ -954,7 +954,7 @@ function gamePosition(ev) {
   let check = null;
   if (moving) {
     motion.sync(ev.state, ev.limit, ev.t);
-    check = motion.fix(ev.x, ev.z, ev.t, true, false, liveWalls(ev));
+    check = motion.fix(ev.x, ev.z, ev.t, true, false, () => liveWalls(ev));
     if (!check && Date.now() - ev.t > 5000) return; // too old to say where the character is now
   } else if (Date.now() - ev.t > 5000) return;
   truePosition(ev.x, ev.y, ev.z, ev.t);
@@ -1084,7 +1084,7 @@ function startScreens() {
       // a fresh screenshot: the true heading and position, from a moment before the file appeared
       lag = shotLag(pos.t);
       const before = facing ? facing.base : null;
-      const { turn, moved: check } = correctPose(facing, motion, pos, lag.ms, liveWalls(pos, true));
+      const { turn, moved: check } = correctPose(facing, motion, pos, lag.ms, () => liveWalls(pos, true));
       moved = check;
       const liveYaw = facing?.yaw();
       if (liveYaw != null) state.player.q = quatOfYaw(liveYaw);

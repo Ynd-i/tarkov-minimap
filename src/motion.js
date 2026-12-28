@@ -432,9 +432,13 @@ class MotionModel extends EventEmitter {
         this.addLeg(run, x - this.anchor.x, z - this.anchor.z, t - this.anchor.t);
       }
     }
+    // Resolving a live guide can close the previous map or change the
+    // pending departure. Only do it after accepting the timestamp and
+    // finishing any rewind against the previous guide.
+    const nextWalls = typeof walls === 'function' ? walls() : walls;
     this.anchor = { x, z, t };
     this.pos = { x, z };
-    this.walls = walls;
+    this.walls = nextWalls;
     this.run = emptyRun();
     this.steps = late;
     this.replaySteps(late, newHeading);
