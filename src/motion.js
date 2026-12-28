@@ -14,6 +14,7 @@
 // faster while the speed or the facing is less certain, and every fix brings it back to zero.
 
 const { EventEmitter } = require('events');
+const { constrain } = require('./collisions');
 
 const KEY = { forward: 1, back: 2, left: 4, right: 8, sprint: 16, duck: 32, prone: 64, walk: 128, jump: 256, aim: 2048 }; // 512 and 1024: see main.js
 const ALL_KEYS = 511 | KEY.aim;
@@ -53,7 +54,7 @@ const median = (a) => {
 // the turning done, and not at all with long sprints or with the stance the keys suggested, so
 // those two no longer widen the ring.
 const MARGIN = { base: 2, speed: 1, turn: 0.5, breath: 0, stance: 0, blind: 1 };
-const emptyRun = () => ({ walk: { x: 0, z: 0, t: 0 }, sprint: { x: 0, z: 0, t: 0 }, len: 0, parts: { speed: 0, turn: 0, breath: 0, stance: 0, blind: 0 }, blind: 0, winded: 0, odd: 0 });
+const emptyRun = () => ({ walk: { x: 0, z: 0, t: 0 }, sprint: { x: 0, z: 0, t: 0 }, len: 0, contacts: 0, parts: { speed: 0, turn: 0, breath: 0, stance: 0, blind: 0 }, blind: 0, winded: 0, odd: 0 });
 const marginOf = (run) => MARGIN.base + MARGIN.speed * run.parts.speed + MARGIN.turn * run.parts.turn + MARGIN.breath * run.parts.breath + MARGIN.stance * run.parts.stance + MARGIN.blind * run.parts.blind;
 
 class MotionModel extends EventEmitter {
@@ -83,7 +84,7 @@ class MotionModel extends EventEmitter {
     this.aimOn = false;       // tap-to-aim: whether a tap has raised the sight
     this.poseSetAt = 0;       // when the keys last changed stance or slow walk
     this.sprintOn = false;    // tap-to-sprint: whether a tap has switched sprinting on
-    this.sprintStartedAt = null;
+    this.sprint = null; // { at: full pace begins, stop: first wall contact } shared by steps of this sprint
     this.sprintDelay = sprintDelay;
     this.sprintSetAt = 0;     // when the keys last changed that
     this.armedAt = null;      // tap-to-sprint: a tap while not running forward
@@ -94,6 +95,7 @@ class MotionModel extends EventEmitter {
     this.steps = [];          // recent movement, so that a late fix can be put where it belongs
     this.anchor = null;       // last fix: { x, z, t }
     this.pos = null;          // estimated position { x, z }
+    this.walls = [];
     this.run = emptyRun();    // what happened since the anchor
     this.legs = [];           // recent stretches between two fixes: { w, s, D }
     // recent checks: how far off the estimate was, as a part of the unscaled margin
@@ -113,15 +115,16 @@ class MotionModel extends EventEmitter {
   // A raid ended or a new one began: nothing is known until the next fix.
   reset() {
     this.anchor = null; this.pos = null; this.run = emptyRun(); this.steps = [];
+    this.walls = [];
     this.slowSample = null;
     this.sprintOn = false; this.armedAt = null; this.breath = 0;
-    this.sprintStartedAt = null;
+    this.sprint = null;
     this.stance = 'stand'; this.slow = false; this.aimOn = false; // a raid starts upright
   }
 
   setControls(controls) {
     const c = controls && typeof controls === 'object' ? controls : { sprintToggle: !!controls };
-    if (this.sprintToggle !== !!c.sprintToggle) { this.sprintToggle = !!c.sprintToggle; this.sprintOn = false; }
+    if (this.sprintToggle !== !!c.sprintToggle) { this.sprintToggle = !!c.sprintToggle; this.sprintOn = false; this.sprint = null; }
     this.ctl = { duck: c.duck || null, prone: c.prone || null, walk: c.walk || null, jump: c.jump || null, aim: c.aim || null };
   }
 
@@ -159,13 +162,14 @@ class MotionModel extends EventEmitter {
   sprinting(k) {
     if (k === undefined) k = this.keys;
     if (!(k & KEY.forward) || (k & KEY.back)) return false;
+    if (this.sprint?.stop != null) return false;
     return this.sprintToggle ? this.sprintOn : !!(k & KEY.sprint);
   }
 
   // The key changes immediately. Movement and turn sensitivity follow
   // after the short transition into a sprint.
   atSprintPace(t = this.last) {
-    return this.sprinting() && (this.sprintStartedAt == null || t >= this.sprintStartedAt + this.sprintDelay);
+    return this.sprinting() && (!this.sprint || t >= this.sprint.at);
   }
 
   // The movement keys changed at time t (ms). quiet: the change is the game window or its pointer
@@ -175,6 +179,7 @@ class MotionModel extends EventEmitter {
     const wasSprinting = this.sprinting();
     const was = this.keys;
     this.keys = mask & ALL_KEYS;
+    if (!this.sprintToggle && !(this.keys & KEY.sprint)) this.sprint = null;
     const stance = this.stance, slow = this.slow;
     if (!quiet) {
       if (this.fired('duck', was)) this.stance = this.stance === 'crouch' ? 'stand' : 'crouch';
@@ -183,19 +188,20 @@ class MotionModel extends EventEmitter {
       if (this.fired('walk', was)) this.slow = !this.slow;
       if (this.fired('aim', was)) {
         this.aimOn = !this.aimOn;
-        if (this.aimOn) this.sprintOn = false;     // aiming ends a sprint
+        if (this.aimOn && this.sprintToggle) { this.sprintOn = false; this.sprint = null; }
       }
       // Two things the keys do not tell the outcome of: climbing over something (the mouse may not
       // turn the view meanwhile), and a second tap of sprint, which is also what one does when a
       // bush or a wall has ended the sprint.
       if (this.fired('jump', was)) this.emit('unsure', 'jump', t);
-      if (this.sprintToggle && this.sprintOn && this.keys & KEY.forward && this.keys & KEY.sprint && !(was & KEY.sprint)) this.emit('unsure', 'sprint', t);
+      if (this.sprintToggle && this.sprinting() && this.keys & KEY.sprint && !(was & KEY.sprint)) this.emit('unsure', 'sprint', t);
     }
     if (this.ctl.duck === 'hold' && ((this.keys ^ was) & KEY.duck) && this.stance !== 'prone') this.stance = this.keys & KEY.duck ? 'crouch' : 'stand';
     if (this.ctl.walk === 'hold') this.slow = !!(this.keys & KEY.walk);
     this.sprintKeys(was, t, quiet);
-    if (!this.sprinting()) this.sprintStartedAt = null;
-    else if (!wasSprinting) this.sprintStartedAt = t;
+    if (!this.sprinting()) {
+      if (this.sprint?.stop == null) this.sprint = null;
+    } else if (!wasSprinting) this.sprint = { at: t + this.sprintDelay, stop: null };
     // A sprint starts by getting up, lowers the sight and ends the slow walk. (Without the last, one
     // tap of slow walk counted for the next five minutes of a recorded raid; with it the position was
     // typically 5.4 m off instead of 6.6 m over three recordings.)
@@ -207,6 +213,10 @@ class MotionModel extends EventEmitter {
     if (!this.sprintToggle) return;
     const forward = (this.keys & KEY.forward) && !(this.keys & KEY.back);
     const tapped = !quiet && (this.keys & KEY.sprint) && !(was & KEY.sprint);
+    if ((!forward || tapped) && this.sprint?.stop != null) {
+      this.sprintOn = false;
+      this.sprint = null;
+    }
     const before = this.sprintOn;
     if (!forward) {
       this.sprintOn = false;                       // letting go of forward ends a sprint
@@ -239,9 +249,12 @@ class MotionModel extends EventEmitter {
     if (!this.sprintToggle || !kind || this.sprintSetAt > t) return; // the keys have had their say since
     const forward = (this.keys & KEY.forward) && !(this.keys & KEY.back);
     this.sprintOn = kind === 'sprint' && !!forward;
-    if (!this.sprintOn) this.sprintStartedAt = null;
+    this.sprint = this.sprintOn ? { at: t, stop: null } : null;
     if (this.sprintOn) this.stance = 'stand';
-    for (const s of this.steps) if (s.t > t && s.fwd) { s.nextKind = kind; s.nextPace = this.pace(kind === 'sprint'); }
+    for (const s of this.steps) if (s.t > t && s.fwd) {
+      s.sprint = this.sprint;
+      s.nextKind = kind; s.nextPace = this.pace(kind === 'sprint');
+    }
   }
 
   // Keep the original controls so a delayed heading can also recover a blind step.
@@ -261,8 +274,8 @@ class MotionModel extends EventEmitter {
   // Move the estimate forward to time t with the keys held since the last call. true if it moved.
   advance(t) {
     if (this.last == null) { this.last = t; this.histFrom = t; return false; }
-    if (this.sprintStartedAt != null && t - this.last <= MAX_STEP_S * 1000) {
-      const start = this.sprintStartedAt + this.sprintDelay;
+    if (this.sprint && t - this.last <= MAX_STEP_S * 1000) {
+      const start = this.sprint.at;
       if (this.last < start && start < t) this.advance(start);
     }
     const dt = (t - this.last) / 1000;
@@ -284,7 +297,7 @@ class MotionModel extends EventEmitter {
     if (!f && !s) return false;
     const kind = sprinting ? 'sprint' : 'walk';
     const pace = this.pace(sprinting);
-    const step = { t, dt, kind, pace, f, s, fwd: f > 0, c: this.heading.source?.C, a: this.heading.source?.A,
+    const step = { t, dt, kind, pace, f, s, fwd: f > 0, sprint: f > 0 ? this.sprint : null, c: this.heading.source?.C, a: this.heading.source?.A,
       ux: 0, uz: 0, turn: 0, blind: false, extra: 0, winded: false };
     this.orient(step);
     if (sprinting) {
@@ -296,6 +309,7 @@ class MotionModel extends EventEmitter {
     while (this.steps.length && this.steps[0].t < t - HISTORY_MS) { this.histFrom = this.steps[0].t; this.steps.shift(); }
     if (!this.pos) return false;
     this.apply(step);
+    if (step.hit && step.sprint) step.sprint.stop ??= t;
     return true;
   }
 
@@ -309,11 +323,26 @@ class MotionModel extends EventEmitter {
       this.run.blind += dist;
       this.run.parts.blind += dist;
     } else {
-      this.pos.x += sign * step.ux * v;
-      this.pos.z += sign * step.uz * v;
+      const dx = step.ux * v, dz = step.uz * v;
+      let travelled = dist;
+      if (sign > 0) {
+        const end = constrain(this.pos, dx, dz, this.walls);
+        step.hit = end && { ...this.pos, distance: Math.hypot(end.x - this.pos.x, end.z - this.pos.z) };
+        if (end) this.pos = end;
+        else { this.pos.x += dx; this.pos.z += dz; }
+      } else if (step.hit) {
+        this.pos.x = step.hit.x;
+        this.pos.z = step.hit.z;
+      } else {
+        this.pos.x -= dx; this.pos.z -= dz;
+      }
+      if (step.hit) {
+        this.run.contacts += sign;
+        travelled = sign * step.hit.distance;
+      }
       const part = this.run[step.kind];
       part.x += sign * step.ux; part.z += sign * step.uz; part.t += sign * step.dt;
-      this.run.len += dist;
+      this.run.len += travelled;
       this.run.parts.speed += dist * (this.obs[step.kind].length ? SHARE.measured : SHARE.guessed);
       this.run.parts.turn += dist * step.turn;
       this.run.parts.breath += sign * step.extra;
@@ -324,7 +353,7 @@ class MotionModel extends EventEmitter {
   // The true position (x, z) at time t. learn=false when it should not be used for measuring.
   // Returns null when the fix is too old to be placed, otherwise how the estimate compared:
   // { moved, err, r, secs } with err null when there was no estimate to compare.
-  fix(x, z, t, learn, newHeading = false) {
+  fix(x, z, t, learn, newHeading = false, walls = []) {
     if (this.last == null || t > this.last) this.advance(t);
     if (this.histFrom != null && t < this.histFrom - 50) return null; // from before the keys were watched
     if (this.anchor && t <= this.anchor.t) return null;               // older than what is already known
@@ -332,17 +361,22 @@ class MotionModel extends EventEmitter {
     let first = this.steps.length;
     while (first && this.steps[first - 1].t > t) first--;
     const late = this.steps.slice(first);
-    // Only the fraction AFTER the fix belongs on top of it. Keep the original
-    // direction until the pre-fix error and its uncertainty have been measured.
+    // Undo whole steps first. Scaling an already clipped displacement would
+    // place contact too early when capture falls partway through a step.
+    if (this.pos) for (let i = late.length - 1; i >= 0; i--) this.apply(late[i], -1);
     const edge = late[0];
     if (edge && edge.t - t < edge.dt * 1000) {
       const fraction = (edge.t - t) / (edge.dt * 1000);
+      const before = 1 - fraction;
+      if (this.pos) {
+        const prefix = { ...edge, dt: edge.dt * before, ux: edge.ux * before, uz: edge.uz * before, extra: edge.extra * before };
+        this.apply(prefix);
+        if (prefix.hit && prefix.sprint?.stop === edge.t) prefix.sprint.stop = t;
+      }
       edge.dt *= fraction; edge.ux *= fraction; edge.uz *= fraction; edge.extra *= fraction;
     }
     let check = { moved: 0, err: null, r: 0, secs: 0 };
     if (this.anchor && this.pos) {
-      // undo them to see where the estimate stood at that moment
-      for (let i = late.length - 1; i >= 0; i--) this.apply(late[i], -1);
       const then = this.pos, run = this.run;
       if (run.odd < 1e-9) run.odd = 0;
       if (run.winded < 1e-9) run.winded = 0;
@@ -353,6 +387,7 @@ class MotionModel extends EventEmitter {
       const said = Math.hypot(ex, ez), went = Math.hypot(dx, dz);
       const bend = said > 3 && went > 3 ? (Math.atan2(ex * dz - ez * dx, ex * dx + ez * dz) * 180) / Math.PI : null;
       check = { moved: Math.max(0, run.len), err: Math.hypot(then.x - x, then.z - z), r: est ? est.r : 0, secs: (t - this.anchor.t) / 1000, said, went, bend, parts: est ? Object.assign({}, est.parts) : null };
+      check.collided = run.contacts > 0;
       // what the ring should have been: remember how the miss compared with the unscaled margin
       if (learn !== false && est && est.r0 > 0 && check.moved >= 5 && check.secs <= 40) {
         this.ratios.push(Math.round(Math.min(5, check.err / est.r0) * 100) / 100);
@@ -365,40 +400,64 @@ class MotionModel extends EventEmitter {
       // ordinary running far better. Never override held keys or a log sync.
       const sprint = run.sprint;
       const walkDistance = said - (this.speed.sprint - this.speed.walk) * Math.hypot(sprint.x, sprint.z);
-      if (newHeading && this.sprintToggle && this.sprinting() && t - this.sprintSetAt >= 4000 &&
+      if (!check.collided && newHeading && this.sprintToggle && this.sprinting() && t - this.sprintSetAt >= 4000 &&
           check.secs <= 20 && sprint.t >= 0.7 * check.secs && run.blind < 0.5 &&
           said >= 20 && said >= 0.85 * run.len && bend != null && Math.abs(bend) <= 15 &&
           went < 0.65 * said && Math.abs(went - walkDistance) <= 0.3 * (said - went)) {
         this.sprintOn = false;
-        this.sprintStartedAt = null;
+        this.sprint = null;
         this.sprintSetAt = t;
         this.breath = 0;
-        this.heading.source?.endSprintAt(t, late);
+        this.heading.source?.replaySprint(t, late, false);
         for (const step of late) if (step.kind === 'sprint') {
+          step.sprint = null;
           step.nextKind = 'walk'; step.nextPace = this.pace(false);
           step.winded = false; step.extra = 0;
         }
         check.sprintEnded = true;
       }
-      if (learn !== false && !check.sprintEnded) {
+      if (learn !== false && !check.sprintEnded && !check.collided) {
         this.learn(run, x - this.anchor.x, z - this.anchor.z, t - this.anchor.t);
         this.addLeg(run, x - this.anchor.x, z - this.anchor.z, t - this.anchor.t);
       }
     }
     this.anchor = { x, z, t };
     this.pos = { x, z };
+    this.walls = walls;
     this.run = emptyRun();
     this.steps = late;
+    this.replaySteps(late, newHeading);
+    return check;
+  }
+
+  replaySteps(late, newHeading) {
+    let turnsChanged = false;
     for (const s of late) {
-      if (newHeading || s.nextPace != null) {
+      const sprint = s.sprint;
+      const stopped = sprint?.stop != null && sprint.stop < s.t;
+      if (stopped && (s.nextKind || s.kind) === 'sprint') {
+        s.nextKind = 'walk'; s.nextPace = 1;
+        s.winded = false; s.extra = 0;
+      } else if (sprint && !stopped && s.t > sprint.at && s.kind === 'walk' && !s.nextKind) {
+        s.nextKind = 'sprint'; s.nextPace = 1;
+      }
+      if (newHeading || s.nextPace != null || turnsChanged) {
         s.kind = s.nextKind || s.kind;
         s.pace = s.nextPace ?? s.pace;
         s.nextPace = s.nextKind = null;
         this.orient(s);
       }
       this.apply(s);
+      if (!sprint || stopped) continue;
+      const wasContact = sprint.stop === s.t;
+      if (wasContact === !!s.hit) continue;
+      // Reclassify turns only for this sprint, even if Shift was released
+      // and pressed again between capture and delivery.
+      sprint.stop = s.hit ? s.t : null;
+      const until = late.findLast(step => step.sprint === sprint).t;
+      this.heading.source?.replaySprint(Math.max(s.t, sprint.at), late, !s.hit, until);
+      turnsChanged = true;
     }
-    return check;
   }
 
   // run: the account of what the keys did between two fixes; dx, dz: how far the fixes are apart.
@@ -487,8 +546,9 @@ class MotionModel extends EventEmitter {
   estimate() {
     if (!this.pos) return null;
     const moved = this.run.len + this.run.blind;
-    const r0 = moved > 0.5 ? Math.min(400, marginOf(this.run)) : 0; // from the keys alone
-    return { x: this.pos.x, z: this.pos.z, r: r0 ? Math.max(RING.floor, this.scale * r0) : 0, r0, parts: this.run.parts, moved: this.run.len };
+    const r0 = moved > 0.5 || this.run.contacts ? Math.min(400, marginOf(this.run)) : 0;
+    return { x: this.pos.x, z: this.pos.z, r: r0 ? Math.max(RING.floor, this.scale * r0) : 0, r0, parts: this.run.parts, moved: this.run.len,
+      blocked: this.moving() && !!this.steps.at(-1)?.hit };
   }
 }
 

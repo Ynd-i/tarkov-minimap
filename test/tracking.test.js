@@ -147,6 +147,18 @@ test('a fast turn at sprint onset, steady sprint and release have different rate
   }
 });
 
+test('varying sprint fatigue keeps one burst allowance and replays the original factors', () => {
+  const { m, f } = setup();
+  m.setKeys(KEY.forward | KEY.sprint, 0);
+  turnView(f, m, 1000, 200, 0.8);
+  turnView(f, m, 1000, 250, 0.6);
+  near(f.yaw(), 42 * 0.8 + 21 * 0.6);
+  f.replaySprint(150, [], false);
+  near(f.yaw(), -160);
+  f.replaySprint(150, [], true);
+  near(f.yaw(), 42 * 0.8 + 21 * 0.6);
+});
+
 test('clear a stuck sprint only for a consistent toggle and walk-like distance', () => {
   for (const [toggle, distance, expected] of [[true, 15, false], [false, 15, true], [true, 27, true], [true, 1, true]]) {
     const { m, f, shot } = setup(0.1, toggle);

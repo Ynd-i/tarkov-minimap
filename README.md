@@ -48,6 +48,295 @@ For closer tracking, aim for a fix about every 10 seconds during movement, espec
 fast turns. A manual screenshot works at any time. Automatic capture stays optional and
 respects the selected minimum interval. See the warning under Automatic screenshots.
 
+### Watch game activity without reading game memory
+
+Start Tarkov, then run `npm run activity` in the source folder with Node 20 or
+newer. The monitor runs separately from the minimap. It follows new log lines
+in the latest session. Try a menu action or finish a raid and check the times
+in the console. Press Ctrl+C to stop.
+
+On Windows the monitor checks the minimap's saved log folder, Unity's player
+logs and common install paths. To choose the folder yourself, pass the **Logs**
+folder containing the `log_...` sessions. Steam installs usually put it under
+`build`. To review the newest session from the beginning and exit, use
+`--once`. Add `--logs-only` to skip the Windows socket check.
+
+```sh
+npm run activity -- "D:\Games\EFT\Logs"
+npm run activity -- "D:\Games\EFT\Logs" --once --logs-only
+```
+
+- **LOG IN** and **LOG OUT** show recognized WebSocket messages, push
+  notifications and explicit HTTP request methods or response codes when
+  logged. For example, `userMatchOver` is an incoming notice that your match
+  ended. Totals count log entries. Two entries can describe one event.
+  The monitor counts other backend entries as unclassified.
+- **LOG RAID** marks network game creation, raid start, movement corrections
+  and raid closure. It omits positions and player IDs.
+- **WINDOWS** shows changes in established TCP connection counts, remote TCP
+  ports and the number of local UDP endpoints for `EscapeFromTarkov.exe`.
+  The monitor waits five seconds between checks. Short connections can be
+  missed. An open socket does not prove a request or a reply occurred.
+
+The default monitor reads local files and Windows socket information. It leaves
+packet capture off. A quiet log does not mean the game is offline.
+
+#### Check packets independently of the game logs
+
+On the Windows gaming PC, install [Wireshark 5](https://www.wireshark.org/download.html)
+in its default folder with TShark and Npcap. Start Tarkov, then double-click
+`Packets.cmd` in the portable activity tool or run `npm run activity -- --packets`
+from source. Press Ctrl+C to stop. You can run the log monitor in a second window.
+
+The monitor looks up sockets owned by `EscapeFromTarkov.exe`. It filters TCP
+by both endpoints and UDP by local address and port, skipping shared UDP ports.
+It streams packets from Dumpcap into TShark and requires a matching process ID
+before showing a summary. It saves no packet files and uses no game memory,
+proxy or decryption keys.
+
+| Label | What you can tell |
+|---|---|
+| `PLAINTEXT` | HTTP methods, filtered paths and response codes. A response can name the request frame. Small JSON objects in HTTP, WebSocket and UDP messages can show selected fields such as `ok`, `status`, `action` and `count`. |
+| `ENCRYPTED` | TShark recognized TLS or DTLS application records or selected protected QUIC v1 packets. The method, URL, body and individual request boundaries remain hidden. |
+| `HANDSHAKE` | A TLS or DTLS handshake record. |
+| `UNKNOWN` | The monitor cannot classify the data. Binary, fragmented, compressed or combined messages can appear here. |
+
+For example, these **synthetic** lines show a matched request and response.
+
+```text
+14:05:10 #1 TCP 0 OUT PLAINTEXT HTTP POST /api/status {"action":"ping"}
+14:05:10 #2 TCP 0 IN PLAINTEXT HTTP 200 reply to #1 {"ok":true,"status":"ready"}
+```
+
+The monitor hides query strings, replaces unfamiliar path segments with `*`
+and omits arbitrary text and headers. It groups other packets by stream and
+direction every two seconds. Counts refer to frames, not requests. A `?`
+means the direction is ambiguous.
+
+Capture restarts when the socket filter changes or after two minutes. Frame
+and stream numbers restart too. Short connections, traffic before the first
+socket check and packets without process attribution can be missed.
+
+### Test tracking without the game
+
+From the source folder, run `npm run lab` with Node 20 or newer. Open the local URL it
+prints. Press Ctrl+C in the terminal to stop it. The lab runs without Electron, raid data,
+game input helpers, or a party connection. It keeps calibration changes in memory.
+
+1. Start with **Blocked sprint**. The teal player and the amber tracker stop at the wall.
+   The grey baseline keeps moving. Switch between **Collision-aware** and **Baseline**
+   to inspect each prediction. Scrub past 4.30 s to see the delayed fix take effect.
+   Set **Tracker wall offset Z** to 0.5 to test an inaccurate map. Set **Fix period ms**
+   to 0 to run without another fix.
+2. Select **Turn comparison** and press **Play**. At the defaults, 900 mouse counts turn
+   the player 90° standing, 90° walking, and 45° at sprint pace. Change **World °/count**
+   to 0.11 and leave **Tracker °/count** at 0.10. The first turn now misses by 9°.
+   These values are degrees per mouse count, separate from the game's sensitivity slider.
+3. Use **Manual** and **Record** to try your own route for up to 30 seconds. Move with
+   WASD. Hold Shift to sprint, C to crouch, or E to aim. Drag horizontally on the map or
+   use the left and right arrow keys to turn. Each pixel of drag supplies one synthetic
+   mouse count. Press **Stop** and change a parameter to rerun the same inputs.
+4. Choose **Save run** to download the settings and, for manual runs, the inputs.
+   Use **Open run** or `npm run simulate -- path/to/manual.json` to repeat the test
+   after a code change. Restart the lab to pick up changes to the tracker.
+
+`npm run simulate` compares the baseline and collision-aware trackers.
+Use `wall`, `turns`, `flick`, `stamina`, `friend`, or `throw` after `--` to run a single case.
+For a frame-by-frame comparison, use `npm run --silent simulate -- wall --json`.
+Add scripted inputs in [simulate.js](scripts/lab/simulate.js) as a sequence of
+`[duration in ms, held key mask, mouse counts per 50 ms]` entries.
+
+The [synthetic world](scripts/lab/world.js) moves independently. Each tracker gets an
+initial position, then key changes, mouse counts, and delayed fixes through the same
+functions used in a raid. World settings change the simulation. **Tracker °/count** sets
+the tracker's initial calibration. The world applies the sprint cap every 50 ms, while
+the tracker allows a short burst for batched mouse reports. Both trackers receive the
+same inputs and fixes. Only the collision-aware tracker receives the obstacle bounds.
+Neither receives the world's collision decisions.
+
+**Friend signal gap** drops two seconds of updates. A second tracker sends its estimate
+and velocity every 500 ms through a simulated delay to the minimap's marker smoothing
+code. **Throw range** uses the same illustrative curve and world obstacles for both throws,
+even with a wall offset. Impact error isolates the effect of position and heading drift
+on first contact. The skill scale, trajectory, and test obstacles are synthetic. Throws have no
+bounce. Use recordings to check game accuracy before changing live tracking defaults.
+
+### Test sprint fatigue and SPT spawn points
+
+Open **SPT · Endurance** in the lab or run `npm run simulate -- stamina`.
+The 28-second route has no walls or follow-up fixes. Use **Baseline** to see
+the fixed sprint turns. Switch to **SPT + collisions** for predicted stamina.
+Change **World start %** to 80 while leaving **Tracker start %** at 100 to
+see how an incorrect initial estimate affects the path. Set **Sprint response**
+to **SPT** to use the same model on a manual route or community map.
+Existing scenarios and the live tracker keep their fixed turning defaults.
+
+The [archived SPT settings](https://github.com/sp-tarkov/server-csharp/blob/fe74b07c6361e2c6d1532dc21ba1c3b981d88d93/Libraries/SPTarkov.Server.Assets/SPT_Data/database/globals.json#L36595-L36650)
+give a capacity of 115, sprint drain of 4, base recovery of 4.5 and a sprint
+sensitivity lower limit of 0.5. We interpret the rates as units per second,
+recover when walking or resting and require a Shift release after exhaustion.
+The lab multiplies sprint sensitivity and the turn cap by
+`lower + (1 - lower) × (remaining / capacity) ^ exponent`.
+At half stamina the default factor is 0.75. This curve, its effect on the cap
+and the recovery rules are assumptions. The tracker estimates its own stamina
+from its movement, using the original rates and an exponent of 1.
+
+To run the paired checks without recordings, first build the community geometry
+as described below. Then run these commands from the source folder.
+
+1. Run `npm run spt:data -- --fetch` once to cache player spawn coordinates,
+   headings and stamina settings from a pinned [SPT database](https://github.com/sp-tarkov/server-csharp/tree/fe74b07c6361e2c6d1532dc21ba1c3b981d88d93/Libraries/SPTarkov.Server.Assets/SPT_Data/database/locations).
+   Or use `npm run spt:data -- "path/to/database"` with the same 14 location
+   folders and `globals.json`. The cache stays under `dist/lab`.
+2. Run `npm run test:spt` offline. For individual measurements use
+   `npm run --silent test:spt -- --json`.
+
+The turn check pairs 15-second sweeps, flicks and recovery runs at 60%, 80%
+and 100% initial world stamina with exponents 0.5, 1 and 2. Each runs both
+without fixes and with a fix every 4 s arriving 300 ms late. The tracker starts
+full. The report averages absolute heading error and horizontal distance error
+across 50 ms samples. The nonlinear and fix rows are subsets of the 54 trials.
+Six extra controls disable drain to measure the cost of predicting fatigue
+when the world has none.
+
+The collision check walks forward for 2 s from each eligible spawn, with no
+turns or fixes. It counts duplicate records and disabled variants separately.
+It skips missing floors, empty 32 m windows and starts inside padded obstacles.
+Both the world and mapped tracker use the same drawing. Agreement checks the
+movement code. Only independent observations can establish raid accuracy.
+
+### Test geometry from community map drawings
+
+The lab can build candidate obstacles without game files or recorded raids. It reads
+straight paths tagged `wall` or `fence` on known floors of the
+[community SVG maps by Shebuka](https://github.com/the-hideout/tarkov-dev-svg-maps).
+See the project's [license](https://github.com/the-hideout/tarkov-dev-svg-maps/blob/main/LICENSE.md)
+and [use restrictions](https://github.com/the-hideout/tarkov-dev-svg-maps#%EF%B8%8F-license--use-restrictions).
+The lab keeps the drawings and extracted lines locally under `dist/lab`. The live
+minimap never loads these candidates.
+
+1. Run `npm install` in the source checkout to install the development dependencies.
+2. Run `npm run geometry` to use the Windows app's cached `mapdata` folder or the
+   lab's local cache. To select a cache, run `npm run geometry -- "path/to/mapdata"`.
+   It should contain `svg/` and optionally `mapdefs.json`. With no cache, use
+   `npm run geometry -- --fetch` to populate the lab cache from the bundled map URLs.
+3. Run `npm run test:geometry` to check every clear approach against the source lines.
+   The Factory ground-floor check also crosses a gap and tests the walls on both sides.
+   Use `npm run simulate -- maps` for one baseline comparison per extracted layer.
+4. Restart `npm run lab`. Choose a floor under **Map candidates** and select an
+   **Approach**. The light lines mark estimated obstacles. Toggle **Source drawing**
+   to check their alignment. Use **Record** to explore the area or **Use preset**
+   to repeat the scripted approach. The dashed square bounds the 32 m test area.
+   Saved map runs check the geometry revision before replay.
+
+`dist/lab/geometry.json` stores each line as `[x1, z1, x2, z2]` in game metres,
+grouped by map and SVG floor. The extractor preserves breaks and skips curves,
+duplicates and off-drawing segments. It ignores building fills, stairs and floor
+outlines. The bundled definitions provide wall paths on three Factory floors and
+ground-level fence paths on nine other maps. Icebreaker, The Lab and The Labyrinth
+use tiles. The generated grid for End of the Line has no wall or fence data.
+
+The lab assumes a 0.20 m obstacle width and 2 m height. Short boxes approximate
+diagonals. Both simulations use the same candidate geometry by default. Their
+agreement checks the movement code. The separate line check measures how far
+the approximation moves first contact. Neither check establishes whether a
+fence can be crossed in a raid. Try a wall offset to see how alignment affects drift.
+
+### Bring collision data from a Windows installation into the lab
+
+The [portable exporter](tools/geometry-export/README.txt) runs separately from the
+minimap. Close the game, extract **all** of `Geometry-Exporter-win-x64.zip` outside
+the game folder, and double-click **Geometry Exporter.exe**. If it cannot find the
+installation, drag the game folder onto the EXE. Allow space for the archive and
+one uncompressed map. Keep the resulting `Exports/Tarkov-geometry-*.zip` private.
+
+Unpack the result under `dist/lab/import` here. Check `manifest.json` for each map's
+status, scene issues and collider counts. Missing maps have no matching preset.
+Failed maps have no usable surfaces. Partial maps can still be tested. The exporter
+checks 13 known presets and any additional `*_preset.bundle` files it finds.
+It reads local Unity scene data and never starts or attaches to the game.
+
+Run `npm run simulate:export -- dist/lab/import/maps/factory.bin X FLOOR_Y Z HEADING`
+with a clear starting position in game metres, the height of the **floor** and a
+heading in degrees (0 faces +Z, 90 faces +X). The command scans one map and runs a
+two-second walk without position fixes. Add `--json` for both predictions and the
+simulated position. A flat spot near a wall or a doorway works best.
+
+To check the whole transfer without game files, use PowerShell in the exporter folder.
+Run `& ".\Geometry Exporter.exe" --self-test --output .\Exports` and unpack the
+synthetic ZIP under `dist/lab/import`. Then run
+`npm run simulate:export -- dist/lab/import/maps/synthetic-wall.bin 0 0 0 0`.
+The 0.30 m player radius and 0.10 m wall padding stop the player at 2.40 m.
+The baseline reaches 6.00 m.
+
+The exporter writes world-space triangles for boxes, spheres, capsules, meshes
+and terrain. It filters triggers, inactive objects and known dynamic objects.
+It cannot reproduce runtime changes, all door states or exact cooked physics
+shapes. The lab samples 17 horizontal slices from 0.10 to 1.70 m above the
+floor in a 32 m window and uses the same box approximation as the drawing
+tests. Slopes can look like walls and small objects can fall between slices.
+The simulated player and tracker share these obstacles. Agreement tests the
+pipeline, not accuracy in a raid. The live minimap does not load these files.
+
+#### Build the exporter
+
+Use Python 3.13 with pip and `x86_64-w64-mingw32-gcc`. Run
+`python tools/geometry-export/build.py` to create the ZIP under `dist`.
+The build downloads the [embeddable Python runtime](https://www.python.org/downloads/release/python-31317/)
+and pinned wheels including [UnityPy](https://pypi.org/project/UnityPy/).
+For source tests, install `tools/geometry-export/requirements.txt` into an
+isolated Python environment, then run `python -B -m unittest discover -s tools/geometry-export`.
+
+The map preset names and TGEO v1 layout follow the
+[community geometry format](https://github.com/k-kujda/tarkov-pve-prestige-tracker/blob/9587ead7f797db3d96e558d7dfdf1a56f9a54b88/tools/extract_geometry.py).
+Each file begins with ASCII `TGEO` and three little-endian uint32 values for version,
+vertex count and triangle count. Float32 XYZ triples precede zero-based uint32
+triangle index triples.
+
+### Use known walls in a raid or replay
+
+The app ships without verified collision maps. It keeps the original movement estimate
+when no walls match. Map artwork includes walkable floors and doorways, so the tracker
+uses only explicit obstacles in `collisions.json` next to `settings.json`. Restart the app
+after editing the file. A missing or invalid file leaves live collision tracking off.
+
+This example uses a **fictional** map and session. Replace them with the detected map
+key, verified obstacle bounds and recording folder names.
+
+```json
+{
+  "maps": {
+    "test-yard": [
+      { "x1": -3, "x2": 2.5, "z1": 6, "z2": 7, "y1": 0, "y2": 3 }
+    ]
+  },
+  "sessions": { "test-run": "test-yard" }
+}
+```
+
+Use game coordinates in metres. Each rectangle covers a solid section of wall. Leave
+gaps for openings. The last screenshot or log position selects walls with `y1 ≤ y < y2`.
+Between fixes, the tracker allows 0.30 m clearance, stops motion into a surface and
+preserves motion along it. Contact ends sprint until the next tap or release of Shift.
+Blocked intervals do not train walking or sprint speed. A wrong map can increase error.
+Stairs, doors that change state and vaulting still need fresh fixes.
+
+`sessions` is optional for live use. For replay, map each `recordings/<session>/trace.log`
+folder to its map key. Each trace should cover one map. Run the following in the source
+checkout with the data folder described below.
+
+```sh
+npm run replay -- "C:\path\to\Tarkov Minimap" --compare
+```
+
+The comparison uses identical controls, initial calibration and screenshot timing.
+It scores paired position estimates immediately before each fix, including stationary
+pairs. **Mapped** counts pairs starting on a covered floor. **Contacts** counts pairs
+where the tracker predicted contact. Positive mean metres saved indicate less error.
+Improved and worse counts ignore changes of 1 cm or less. The command reports skipped
+sessions and fails if no mapped pairs are available. Keep wall measurements independent
+of the recordings used for evaluation.
+
 ### Measuring changes offline
 
 Run `npm run replay` from the source folder to compare predictions immediately before each
@@ -330,7 +619,7 @@ Quests > All quests.
   0.5, field of view 75, a sight that does not magnify); half while sprinting, with a limit of
   roughly 420 degrees per second. Lying down has a limit as well, but none that was tried fitted, so
   turning fast while prone is overestimated. Magnifying scopes were not measured.
-- A bush, a wall or running out of breath ends a sprint without any key being pressed. The minimap
+- A bush, an unmapped wall or running out of breath ends a sprint without any key being pressed. The minimap
   then still counts you as sprinting (turning you half as far as you really turn) until you let go
   of forward, tap sprint again or the next picture comes. Mounted guns turn differently too, and
   climbing over things probably does.
@@ -339,7 +628,7 @@ Quests > All quests.
   the middle mouse button is held (free look). `bin\mousewatch.exe --probe=10` prints what the
   helper sees for ten seconds.
 - The position between screenshots is an estimate. The keys do not show stamina running out,
-  carried weight, a stance set with the mouse wheel, slopes, or a wall in the way; the speeds for
+  carried weight, a stance set with the mouse wheel, slopes, or an unmapped wall in the way; the speeds for
   crouching, slow walk and aiming come from one measured line each, the one for prone is a guess.
   In the two raids recorded so far (Ground Zero and Woods, a screenshot every 11 s, 76 checks)
   the estimate was typically 6 m off when the next screenshot came (30 to 50 m further on) and 12 m

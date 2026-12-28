@@ -67,7 +67,7 @@ class FacingModel extends EventEmitter {
     this.obs = this.k ? new Array(SETTLED).fill(this.k) : [];
     this.C = 0;        // counted sideways movement so far (signed)
     this.A = 0;        // same, direction ignored
-    this.hist = [];    // recent [t, counts]
+    this.hist = [];    // recent [t, counts, raw, kind, optional sprint factor]
     this.base = null;  // last screenshot: { yaw, C, A, t }
     this.pairs = [];   // recent pairs of screenshots: [counts, travel, turned]
     this.fine = [];    // clean, ordinary turns for small sensitivity corrections
@@ -102,28 +102,29 @@ class FacingModel extends EventEmitter {
     this.pairs = [];
   }
 
-  // A screenshot proved the sprint had already ended. Replay the mouse
-  // reports received since capture at ordinary sensitivity, including turns
-  // previously clipped by the sprint cap. A report at step.t ends that step.
-  endSprintAt(at, steps) {
+  // A corrected path can end or restore a sprint. A turn at the contact
+  // time follows that step, while a screenshot already includes its turn.
+  replaySprint(at, steps, sprint, until) {
     let dc = 0, da = 0, i = 0;
+    this.max = 0;
     const adjust = step => { step.c += dc; step.a += da; };
     for (const entry of this.hist) {
       const [t, counted, raw, kind] = entry;
-      if (t <= at || kind !== 'S') continue;
+      if (until == null ? t <= at : t < at || t > until) continue;
+      if (kind !== (sprint ? 'P' : 'S')) continue;
       while (i < steps.length && steps[i].t <= t) adjust(steps[i++]);
-      dc += raw - counted;
-      da += Math.abs(raw) - Math.abs(counted);
-      this.P += raw;
-      this.S -= raw;
-      this.special -= Math.abs(raw);
-      entry[1] = raw;
-      entry[3] = 'P';
+      const next = sprint ? this.limited(raw * SPRINT_TURN, t, SPRINT_MAX) * (entry[4] ?? 1) : raw;
+      dc += next - counted;
+      da += Math.abs(next) - Math.abs(counted);
+      this.P += sprint ? -raw : raw;
+      this.S += sprint ? raw : -raw;
+      this.special += sprint ? Math.abs(raw) : -Math.abs(raw);
+      entry[1] = next;
+      entry[3] = sprint ? 'S' : 'P';
     }
     while (i < steps.length) adjust(steps[i++]);
     this.C += dc;
     this.A += da;
-    this.max = 0;
   }
 
   // counts: sideways mouse movement; scale: how much of it turns the view (less while sprinting or
@@ -136,9 +137,12 @@ class FacingModel extends EventEmitter {
     this[kind] += raw;
     if (kind !== 'P') this.special += Math.abs(raw);
     counts = this.limited(counts, t, (as && as.max) || 0);
+    // Changing max would refill the burst allowance on every stamina tick.
+    const factor = as?.sprintFactor ?? 1;
+    if (kind === 'S') counts *= factor;
     this.C += counts;
     this.A += Math.abs(counts);
-    this.hist.push([t, counts, raw, kind]);
+    this.hist.push(factor === 1 ? [t, counts, raw, kind] : [t, counts, raw, kind, factor]);
     while (this.hist.length && this.hist[0][0] < t - HISTORY_MS) this.hist.shift();
     const y = this.yaw();
     if (y != null) this.emit('yaw', y);

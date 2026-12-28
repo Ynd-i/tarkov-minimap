@@ -18,21 +18,21 @@ function createTracker(saved, controls) {
   return { facing, motion };
 }
 
-function turnView(facing, motion, n, t) {
+function turnView(facing, motion, n, t, sprintFactor = 1) {
   // Close the interval under the previous heading before changing it.
   if (motion?.moving()) motion.advance(t);
   if (motion?.atSprintPace(t)) {
-    facing.move(n, t, SPRINT_TURN, { max: SPRINT_MAX });
+    facing.move(n, t, SPRINT_TURN, { max: SPRINT_MAX, sprintFactor });
   } else if (facing.aim && motion?.aiming()) facing.move(n, t, facing.aim, { aimed: true });
-  else facing.move(n, t);
+  else facing.move(n, t, 1, sprintFactor === 1 ? undefined : { sprintFactor });
 }
 
-function correctPose(facing, motion, pos, lag) {
+function correctPose(facing, motion, pos, lag, walls) {
   const at = pos.t - lag;
   const yaw = yawOf(pos.q);
   if (motion && at > motion.last) motion.advance(at);
   const turn = facing?.shot(yaw, pos.t, lag);
-  const moved = motion?.fix(pos.x, pos.z, at, true, !!facing && yaw != null);
+  const moved = motion?.fix(pos.x, pos.z, at, true, !!facing && yaw != null, walls);
   return { turn, moved };
 }
 
