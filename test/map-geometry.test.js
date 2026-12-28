@@ -5,8 +5,9 @@ const { test } = require('node:test');
 const { createGeometry } = require('../src/map-geometry');
 const { createTracker, correctPose } = require('../src/tracking');
 const { quatOfYaw } = require('../src/facing');
-const { KEY } = require('../src/motion');
+const { KEY, MotionModel } = require('../src/motion');
 const { velocityOf } = require('../src/velocity');
+const { startAssist, wallAssist } = require('../src/wall-assist');
 
 function wall(x, z, u, v, lo = 0, hi = 2) {
   return [[x,lo,z, u,lo,v, u,hi,v], [x,lo,z, u,hi,v, x,hi,z]];
@@ -20,6 +21,124 @@ function fixture(triangles, y = 0) {
 
 const origin = { x: 0, z: 0 };
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, a + ' expected ' + b);
+
+function floor(lo = -5, hi = 5, y = 0) {
+  return [[-5,y,lo, -5,y,hi, 5,y,lo], [5,y,hi, 5,y,lo, -5,y,hi]];
+}
+
+function runState() {
+  return { len: 0, blind: 0, parts: { speed: 0, turn: 0 } };
+}
+
+test('ordinary starts retain normal wall guidance, unsupported and embedded starts have none', () => {
+  const normal = fixture([...floor(), ...wall(-5, 0.5, 5, 0.5)]);
+  const assist = startAssist(normal, 0, 0);
+  assert.equal(assist.pending, undefined);
+  assert.deepEqual(assist.guide(origin, 0, 0.3, runState()), wallAssist(normal).guide(origin, 0, 0.3, runState()));
+  const rear = wall(-5, -0.1, 5, -0.1);
+  assert.equal(startAssist(null, 0, 0), null);
+  assert.equal(startAssist(fixture(rear), 0, 0), null);
+  assert.equal(startAssist(fixture([...floor(), ...wall(-5, 0, 5, 0)]), 0, 0), null);
+  const rounded = Math.fround(3.3);
+  const onWall = fixture([...floor(), ...wall(-5, rounded, 5, rounded)]);
+  assert.equal(startAssist(onWall, 0, 3.3), null);
+  assert.equal(startAssist(onWall, 0, rounded - 0.0009), null);
+  assert.equal(startAssist(onWall, 0, rounded + 0.0011).pending, true);
+  // A low box passes through the center. A tall box has its first upward
+  // facing surface above the body. Neither is merely a radius overlap.
+  for (const height of [0.8, 2]) {
+    const box = fixture([...floor(), ...rear, ...floor(-1, 1, height)]);
+    assert.equal(startAssist(box, 0, 0), null);
+  }
+});
+
+test('an outward departure leaves the fix and the clearing step untouched, then permits wall contacts', () => {
+  const g = fixture([...floor(), ...wall(-5, -0.1, 5, -0.1)]);
+  const assist = startAssist(g, 0, 0), run = runState();
+  assert.equal(g.startable(0, 0), false);
+  assert.equal(assist.pending, true);
+  run.assist = assist.guide(origin, 0, 0.15, run);
+  assert.deepEqual(run.assist, { x: 0, z: 0, pending: true });
+  run.len += 0.15;
+  run.assist = assist.guide({ x: 0, z: 0.15 }, 0, 0.15, run);
+  assert.deepEqual(run.assist, { x: 0, z: 0, pending: false });
+  assert.equal(g.startable(0, 0.3), true);
+  const back = assist.guide({ x: 0, z: 0.3 }, 0, -0.25, run);
+  assert.equal(back.contact, true);
+  near(back.z, 0.15);
+});
+
+test('inward motion, a reversal before clearance or a second obstruction ends the attempt', () => {
+  const rear = wall(-5, -0.1, 5, -0.1);
+  const assist = startAssist(fixture([...floor(), ...rear]), 0, 0);
+  const done = { x: 0, z: 0, done: true };
+  // This long step would finish clear on the far side of the wall.
+  assert.deepEqual(assist.guide(origin, 0, -0.5, runState()), done);
+  const run = runState();
+  run.assist = assist.guide(origin, 0, 0.1, run);
+  run.assist = assist.guide({ x: 0, z: 0.1 }, 0, -0.05, run);
+  assert.deepEqual(run.assist, done);
+  assert.deepEqual(assist.guide({ x: 0, z: 0.05 }, 0, 0.3, run), done);
+  // Moving away from one corner face while approaching the other is unsafe.
+  const corner = fixture([...floor(), ...rear, ...wall(0.1, -5, 0.1, 5)]);
+  assert.deepEqual(startAssist(corner, 0, 0).guide(origin, 0.05, 0.15, runState()), done);
+  const spare = fixture([...floor(), ...rear, ...wall(-5, 0.45, 5, 0.45)]);
+  assert.deepEqual(startAssist(spare, 0, 0).guide(origin, 0, 0.3, runState()), done);
+});
+
+test('a departure requires continuous support and center clearance across triangle seams', () => {
+  const rear = wall(-5, -0.1, 5, -0.1);
+  const tryStep = triangles => startAssist(fixture([...triangles, ...rear]), 0, 0).guide(origin, 0, 0.25, runState());
+  assert.equal(tryStep([...floor(-5, 0.04), ...floor(0.04, 5)]).pending, false);
+  assert.equal(tryStep([...floor(-5, 0.04), ...floor(0.05, 5)]).done, true);
+  assert.equal(tryStep([...floor(), ...floor(0.04, 0.05, 0.9)]).done, true);
+});
+
+test('a pending guide caches the local geometry and expires after one body diameter of motion', () => {
+  let queries = 0;
+  const g = createGeometry({ query(x, z, r, add) {
+    queries++;
+    for (const t of [...floor(), ...wall(-5, -0.1, 5, -0.1)]) add(...t);
+  } }, 0);
+  const assist = startAssist(g, 0, 0), before = queries, run = runState();
+  for (let i = 0; i < 59; i++) {
+    run.assist = assist.guide({ x: run.len, z: 0 }, 0.01, 0, run);
+    run.len += 0.01;
+    assert.equal(run.assist.pending, true);
+  }
+  assert.equal(assist.guide({ x: run.len, z: 0 }, 0, 0.25, run).done, true);
+  assert.equal(assist.guide({ x: run.len, z: 0 }, 0.01, 0, run).done, true);
+  assert.equal(queries, before);
+});
+
+test('jumping, unknown heading or accumulated uncertainty cancels a pending guide', () => {
+  const assist = startAssist(fixture([...floor(), ...wall(-5, -0.1, 5, -0.1)]), 0, 0);
+  const run = runState();
+  assert.equal(assist.guide(origin, 0, 0.3, run, true).done, true);
+  assert.equal(assist.guide(origin, 0, 0.3, { ...run, blind: 0.01 }).done, true);
+  assert.equal(assist.guide(origin, 0, 0.3, { ...run, parts: { speed: 1, turn: 1 } }).done, true);
+});
+
+test('rewinding to a pending step forgets later assistance and replays without changing key-only movement', () => {
+  const g = fixture([...floor(), ...wall(-5, -0.1, 5, -0.1), ...wall(-5, 0.65, 5, 0.65)]);
+  const motion = new MotionModel({ walk: 3 }, () => 0);
+  motion.fix(0, 0, 0, false, false, startAssist(g, 0, 0));
+  motion.setKeys(KEY.forward, 0);
+  motion.advance(50);
+  assert.equal(motion.run.assist.pending, true);
+  motion.advance(100);
+  assert.equal(motion.run.assist.pending, false);
+  motion.advance(150);
+  motion.advance(200);
+  near(motion.estimate().z, 0.35);
+  near(motion.pos.z, 0.6);
+  const check = motion.fix(0, 0.15, 50, false, false, startAssist(g, 0, 0.15));
+  assert.equal(check.assisted, undefined);
+  near(check.err, 0);
+  near(motion.estimate().z, 0.35);
+  near(motion.pos.z, 0.6);
+  assert.equal(motion.run.assist.contact, true);
+});
 
 test('stops at the face in both directions and keeps tangential motion', () => {
   const g = fixture(wall(-5, 1, 5, 1));

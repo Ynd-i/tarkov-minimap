@@ -9,7 +9,19 @@ friends are.
 Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole folder and open
 `Tarkov Minimap.exe`. The first launch needs an internet connection to download map data.
 
-## What's new in v0.1.5
+## What's new in v0.1.6
+
+- Wall guidance can resume when your own movement takes you clear of an
+  initial overlap. The minimap leaves the position fix and first clear step
+  unchanged. It waits for the next fix if the direction or floor is uncertain.
+- The [exporter](#build-the-exporter) follows the runtime scenes for Customs
+  and recognizes breakable window panes on Reserve and other layouts.
+  Re-export and rebuild the indexes to pick up those collision changes.
+- The [spawn check](#check-player-starts-against-the-export) reports moved
+  markers, floor retries and clear movement directions alongside the original
+  flags. The game files and source coordinates stay unchanged.
+
+## Changes in v0.1.5
 
 - **Settings > Facing > Use local walls to guide my marker** uses an indexed
   export from your PC. It lets the marker slide along obstacles and limits
@@ -281,6 +293,10 @@ The baseline reaches 6.00 m.
 
 The exporter writes world-space triangles for boxes, spheres, capsules, meshes
 and terrain. It filters triggers, inactive objects and known dynamic objects.
+It follows the runtime preset and its children, excluding disconnected editor
+data for other maps. It omits breakable panes linked to active window scripts
+and keeps the frame and unrelated colliders. The manifest reports the omitted
+pane count and lists any zero-thickness panes under `degenerate_windows`.
 It cannot reproduce runtime changes, all door states or exact cooked physics
 shapes. The lab samples 17 horizontal slices from 0.10 to 1.70 m above the
 floor in a 32 m window and uses the same box approximation as the drawing
@@ -301,7 +317,9 @@ The map preset names and TGEO v1 layout follow the
 [community geometry format](https://github.com/k-kujda/tarkov-pve-prestige-tracker/blob/9587ead7f797db3d96e558d7dfdf1a56f9a54b88/tools/extract_geometry.py).
 Each file begins with ASCII `TGEO` and three little-endian uint32 values for version,
 vertex count and triangle count. Float32 XYZ triples precede zero-based uint32
-triangle index triples.
+triangle index triples. Optional `terrain_ranges` in each map's manifest entry
+identify complete terrain colliders by first triangle and exclusive end index.
+Older exports still work. Only the terrain retry needs those ranges.
 
 ### Use an indexed export in the minimap
 
@@ -337,6 +355,13 @@ The marker correction stays within 1.5 m of the key-based estimate and fades
 when input conflicts with the wall, the player jumps or uncertainty grows.
 It never changes the reported fix, sprint state, or speed calibration.
 
+If a supported fix overlaps a wall, the marker can resume guidance after
+walking clear. The first 0.60 m of movement must leave all initial contacts
+without moving deeper, crossing a new wall or losing floor support. A step
+that clears the overlap stays unadjusted. Guidance starts on the next step.
+Ambiguous wall sides, a blocked center, jumps or missed input keep guidance
+off until the next fix. A static export cannot tell whether glass is intact.
+
 ### Check player starts against the export
 
 With the indexes built, run the following in the source checkout.
@@ -364,6 +389,8 @@ npm run test:export -- --jobs 4
 The optional scan reads active scene markers and reports standard and co-op
 groups separately. Their player-category flags are unavailable. If event
 data is absent, any borrowed base-map probes appear in their own group.
+Rebuild both the SPT cache and scene scan to include optional spawn IDs
+for matching moved points. Existing caches without IDs still work.
 Each walk lasts two seconds at 3 m/s with 50 ms steps. A missing heading
 gets four cardinal directions. The scorer excludes overlapping and unsupported
 starts and records them for diagnosis. Floor support allows a walkable surface
@@ -373,6 +400,25 @@ up to 1 m below or 0.25 m above a reported start.
 results. It compares unobstructed motion, a full collision stop and the bounded
 live marker with a separate solver on the same static triangles. Agreement
 checks the algorithm. Raid accuracy requires real positions.
+
+The original records and scores stay intact. The report keeps three extra
+checks separate from them.
+
+- **Retries** use a unique spawn ID in the same scene and all three current
+  feeds, an agreed height at the exact same X/Z, or a vertical drop of up to
+  4 m onto a continuous, open terrain footprint. Each candidate records its
+  basis and source index. A simulated drop is a hypothesis about the floor.
+- **Departures** compare the rest of an original walk only after both solvers
+  agree on a clear, supported position. Movement before that step follows
+  unadjusted input.
+- **Directions** try headings at 5° intervals for overlaps. The successful
+  headings are in `clearDirections`. A possible way out does not establish
+  which way the player actually moved. These records can also have retries,
+  so adding the three counts can double count a source row.
+
+Use the report's `review` totals for a count without overlap. Each flagged
+row is assigned its first applicable result in order of a successful retry,
+departure on an original walk, departure on an alternate heading, or unresolved.
 
 To compare recorded fixes, create a local JSON file mapping recording folder
 names to exact export names, for example `{"test-run":"factory-night"}`.

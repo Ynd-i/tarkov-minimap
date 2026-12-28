@@ -23,6 +23,14 @@ references and eligible static collision shapes. Some objects may be absent
 or approximate, especially moving objects, doors, terrain, convex meshes
 and runtime changes. A successful export still needs in-game validation.
 
+The exporter follows the runtime preset and its child presets. It excludes
+unrelated editor presets and omits panes linked to active breakable windows.
+Static window frames remain eligible. The manifest counts these panes under
+breakable_window and records zero-thickness examples in degenerate_windows.
+For ground checks, terrain_ranges gives the first triangle and exclusive
+end index of each fully exported terrain collider. Older TGEO v1 readers
+can ignore these optional fields.
+
 Optional PowerShell commands from this folder
 
   & ".\Geometry Exporter.exe" --self-test

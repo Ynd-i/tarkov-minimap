@@ -5,7 +5,7 @@ const path = require('node:path');
 const { presetFor, presets } = require('./geometry-presets');
 const { openIndex, format } = require('./tgeo-index');
 const { createGeometry, createPhotoGeometry } = require('./map-geometry');
-const { wallAssist } = require('./wall-assist');
+const { startAssist } = require('./wall-assist');
 const { wallsAt } = require('./collisions');
 
 const eventBase = { 'factory-event': 'factory4_day', 'laboratory-event': 'laboratory' };
@@ -101,19 +101,32 @@ class LiveGeometry {
   }
 
   reset() {
+    this.pending = null;
     this.reader?.close();
     this.reader = null;
     this.change('ready', null);
   }
 
   fail(preset, error) {
+    this.pending = null;
     this.reader?.close();
     this.reader = null;
     console.warn('Skipping local geometry for', preset, error.message);
     this.change('error', preset);
   }
 
+  // A delayed fix can rewind and replay several steps. Publish only the
+  // resulting state, and never let a guide from an older fix switch layers.
+  sync(walls, assist) {
+    if (!this.pending || this.pending !== walls) return false;
+    const state = assist?.pending === false ? 'active' : 'uncertain';
+    if (this.state === state) return false;
+    this.change(state, this.preset);
+    return true;
+  }
+
   walls(detected, pos, manual, enabled, photo = false) {
+    this.pending = null;
     const preset = detected?.preset;
     const boxes = wallsAt(manual, detected?.key, pos.y);
     if (boxes.length || !enabled || !detected || ![pos.x, pos.y, pos.z].every(Number.isFinite)) {
@@ -134,13 +147,13 @@ class LiveGeometry {
         throw new Error('TGEO counts differ from the manifest');
       }
       const geometry = photo ? createPhotoGeometry(reader, pos) : createGeometry(reader, pos.y);
-      if (!geometry?.startable(pos.x, pos.z)) {
+      const assist = geometry && startAssist(geometry, pos.x, pos.z);
+      if (!assist) {
         this.change('uncertain', preset);
         return [];
       }
-      const assist = wallAssist(geometry);
-      this.change('active', preset);
-      return {
+      const walls = {
+        pending: !!assist.pending,
         layer: { root: this.files.root, preset, vertices: reader.vertices, triangles: reader.triangles,
           key: detected.key, x: pos.x, y: pos.y, z: pos.z, floorY: geometry.floorY },
         guide: (...args) => {
@@ -149,6 +162,9 @@ class LiveGeometry {
           catch (e) { this.fail(preset, e); }
         },
       };
+      if (walls.pending) this.pending = walls;
+      this.change(walls.pending ? 'uncertain' : 'active', preset);
+      return walls;
     } catch (e) {
       this.fail(preset, e);
       return [];

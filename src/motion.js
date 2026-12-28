@@ -398,6 +398,7 @@ class MotionModel extends EventEmitter {
       check = { moved: Math.max(0, run.len), err: Math.hypot(est.x - x, est.z - z), r: est.r, secs: (t - this.anchor.t) / 1000, said, went, bend, parts: Object.assign({}, est.parts) };
       check.collided = run.contacts > 0;
       if (run.assist?.contact) check.assisted = true;
+      if (this.walls.pending) check.departed = run.assist?.pending === false;
       // what the ring should have been: remember how the miss compared with the unscaled margin
       if (learn !== false && est && est.r0 > 0 && check.moved >= 5 && check.secs <= 40) {
         this.ratios.push(Math.round(Math.min(5, check.err / est.r0) * 100) / 100);

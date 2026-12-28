@@ -69,6 +69,19 @@ test('bad input does not replace a working cache and bad caches fail on read', a
   assert.throws(() => readData(file), /stamina/i);
 });
 
+test('retain optional stable player IDs without treating arbitrary labels as IDs', async t => {
+  const { dir, file } = fixture(t);
+  const data = location('woods');
+  const spawnId = 'c0dec0de-1234-4321-8000-0123456789ab';
+  for (const Id of [spawnId.toUpperCase(), 'Zone', '00000000-0000-0000-0000-000000000000']) {
+    data.SpawnPointParams.push({ ...data.SpawnPointParams[1], Id });
+  }
+  fs.writeFileSync(path.join(dir, 'locations/woods/base.json'), JSON.stringify(data));
+  await importData(dir, file);
+  const poses = readData(file).locations.find(l => l.id === 'woods').spawns;
+  assert.deepEqual(poses.map(p => p.spawnId), [undefined, spawnId, undefined, undefined]);
+});
+
 test('explicit fetch reads a single pinned SPT revision and rejects missing files', async t => {
   const { file } = fixture(t);
   const rev = 'fe74b07c6361e2c6d1532dc21ba1c3b981d88d93';

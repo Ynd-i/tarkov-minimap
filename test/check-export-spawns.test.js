@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { buildIndex } = require('../scripts/lab/index-tgeo');
-const { checkPreset, summarize, tasks, check, reference, move } = require('../scripts/lab/check-export-spawns');
+const { checkPreset, summarize, reviewFlags, tasks, check, reference, move } = require('../scripts/lab/check-export-spawns');
+const { retryCandidates, terrainRanges } = require('../scripts/lab/spawn-support');
 
 const floor = [-20, 0, -20, 20, 0, -20, 0, 0, 20];
 const barrier = (z, low = 0, high = 2) => [
@@ -110,6 +111,109 @@ test('unsupported, overlapping and empty starts are diagnostic only; missing dat
   near(rows[1].records[0].referenceClearanceM, -0.2);
   const [offsets] = checkPreset(map(floor), [location(point(0, 3.2, 0), point(0, -0.6, 0), point(0, 5, 0))]);
   assert.deepEqual(offsets.records.map(r => [r.supportGapM, r.nearestFloorGapM]), [[null, 3.2], [null, -0.6], [null, null]]);
+});
+
+test('only the independently supported suffix of a clear departure gets a second comparison', () => {
+  const index = map(floor, ...barrier(0.1), ...barrier(-5));
+  const rows = checkPreset(index, [location(point(0, 0, 0, 180), point(0, 0, 0, 0))]);
+  const [outward, inward] = rows[0].records;
+  assert.equal(outward.status, 'overlap');
+  assert.equal(outward.startable, false);
+  assert.equal(outward.pending, true);
+  const release = outward.walks[0].departure;
+  assert.equal(release.atMs, 100);
+  near(release.z, -0.3);
+  near(release.clearanceM, 0.1);
+  near(release.baselineM, 1.3);
+  near(release.boundedErrorM, 0);
+  assert.equal(inward.walks[0].departure, undefined);
+  assert.ok(inward.clearDirections.some(d => d.yaw === 180));
+  assert.ok(inward.clearDirections.every(d => d.yaw % 5 === 0 && d.yaw > 90 && d.yaw < 270));
+  assert.deepEqual(inward.clearDirections, outward.clearDirections);
+  const s = summarize(rows);
+  assert.deepEqual([s.scoredWalks, s.overlap], [0, 2]);
+});
+
+test('terrain retries require tagged, continuous open ground and never raise buried markers', () => {
+  const left = [-1,0,-1, -1,0,1, 1,0,-1], right = [1,0,-1, -1,0,1, 1,0,1];
+  const info = { status: 'exported', triangles: 3, counts: { TerrainCollider: 1 }, terrain_ranges: [[0, 2]] };
+  const ranges = terrainRanges(info);
+  assert.deepEqual(ranges, [[0, 2]]);
+  for (const meta of [{ ...info, status: 'partial' }, { ...info, counts: {} }, { ...info, triangles: 1 },
+    { ...info, terrain_ranges: [[-1, 2]] }, { ...info, terrain_ranges: [[0, 2], [1, 3]], counts: { TerrainCollider: 2 } }]) {
+    assert.deepEqual(terrainRanges(meta), []);
+  }
+  const source = checkPreset(map(left, right), [
+    location(point(0, 0, 0), point(0, 2, 0, null), point(0, -0.5, 0), point(0, 6, 0)),
+  ]);
+  const before = structuredClone(source);
+  const tryFaces = (...faces) => retryCandidates({
+    queryFaces(x, z, radius, visit) { faces.forEach((face, id) => visit(id, ...face)); },
+  }, source, ranges);
+  const candidates = tryFaces(left, right);
+  assert.deepEqual(candidates[0].spawns.map(s => [s.sourceIndex, s.reported.y, s.y, s.basis]), [
+    [1, 2, 0, 'aboveTerrain'],
+  ]);
+  const retry = summarize(checkPreset(map(left, right), candidates));
+  assert.deepEqual([retry.scored, retry.scoredWalks], [1, 4]);
+  assert.equal(tryFaces(left).length, 0);
+  assert.equal(tryFaces(left, right, ...barrier(0.1)).length, 0);
+  assert.equal(tryFaces(left, right, [-2,50,-2, 0,50,2, 2,50,-2]).length, 0);
+  // The bounding box of a distant diagonal intersects the query window.
+  assert.equal(tryFaces(left, right, [-5,0,3, 3,0,-5, 3,5,-5]).length, 1);
+  assert.equal(tryFaces(left, [1,0,-1, 1,0,1, -1,0,1]).length, 0);
+  assert.deepEqual(source, before);
+});
+
+test('legacy height retries need an unambiguous exact X/Z match in every current mode', () => {
+  const index = map(floor);
+  const base = location(point(1, -0.5, 0, 27));
+  const feeds = ['regular', 'pve', 'pvp-season'].map(source =>
+    ({ ...location(point(1, 0.1, 0, null)), source, id: base.id.toUpperCase() }));
+  const rows = checkPreset(index, [base, ...feeds]);
+  const retry = retryCandidates(index, rows, []);
+  assert.deepEqual(retry[0].spawns, [{ x: 1, z: 0, yaw: 27, y: 0.1, sourceIndex: 0,
+    reported: { x: 1, y: -0.5, z: 0, yaw: 27, status: 'unsupported' },
+    basis: 'publishedHeight', feedIndices: { regular: 0, pve: 0, 'pvp-season': 0 } }]);
+  assert.deepEqual(retryCandidates(index, rows.slice(0, 3), []), []);
+  for (const change of [{ x: 1.00001 }, { y: 0.11 }, { startable: false }, { status: 'overlap' }]) {
+    const changed = structuredClone(rows);
+    Object.assign(changed[1].records[0], change);
+    assert.deepEqual(retryCandidates(index, changed, []), []);
+  }
+  assert.deepEqual(retryCandidates(index, [...rows, rows[1]], []), []);
+});
+
+test('moved markers require a unique same-layout identity in the scene and every published mode', () => {
+  const spawnId = 'c0dec0de-1234-4321-8000-0123456789ab';
+  const index = map(floor, ...barrier(0.1));
+  const base = location({ ...point(0, 0, 0), spawnId });
+  const current = point(0, 0.05, 8, 177);
+  const marker = { ...location({ ...current, spawnId }), source: 'scene' };
+  const feeds = ['regular', 'pve', 'pvp-season'].map(source => ({
+    ...location({ ...current, z: 8.00001, yaw: null, zoneName: spawnId.toUpperCase() }), source,
+  }));
+  const original = checkPreset(index, [base, marker, ...feeds]);
+  const [p] = retryCandidates(index, original, [])[0].spawns;
+  assert.deepEqual([p.basis, p.sourceIndex, p.markerIndex, p.yaw, p.z], ['currentMarker', 0, 0, 177, 8.00001]);
+  assert.equal(p.reported.status, 'overlap');
+  assert.equal(original[0].records[0].z, 0);
+  const retries = checkPreset(index, retryCandidates(index, original, []));
+  assert.ok(original[0].records[0].clearDirections.length);
+  assert.deepEqual(reviewFlags(original, retries), { flagged: 1, currentMarker: 1, publishedHeight: 0,
+    aboveTerrain: 0, originalDeparture: 0, alternateOnly: 0, unresolved: 0 });
+  assert.equal(original[0].records[0].review, 'currentMarker');
+  retries[0].records[0].startable = false;
+  assert.equal(reviewFlags(original, retries).alternateOnly, 1);
+  assert.equal(original[0].records[0].status, 'overlap');
+  for (const change of [r => r.splice(1, 1), r => r.push(r[1]), r => r.push(r[0]), r => { r[1].source = 'scene-coop'; },
+    r => { r[1].preset = 'factory-night'; }, r => { r[1].records[0].x += 0.1; },
+    r => { r[2].records[0].zoneName = 'nearby'; }, r => { r[2].records[0].x += 0.01; },
+    r => { r[3].borrowedFrom = 'factory'; }, r => { delete r[0].records[0].spawnId; }]) {
+    const changed = structuredClone(original);
+    change(changed);
+    assert.deepEqual(retryCandidates(index, changed, []), []);
+  }
 });
 
 test('borrow base coordinates only on an available event preset with no published player records', () => {

@@ -8,6 +8,9 @@ const LOW = 0.45, HIGH = 1.65;
 const MAX_NORMAL_Y = 0.30;
 const EPS = 1e-8;
 const GRAZE = 1e-9;
+// TGEO vertices are float32. Within a millimetre the apparent side of
+// a wall can come from rounding the coordinates of the wall or the fix.
+const SIDE_TOLERANCE = 0.001;
 
 // Interpolate the height at this exact X/Z, accepting up to 45° of slope.
 function floorAt(x, z, ax, ay, az, ux, uy, uz, vx, vy, vz, ny, area2) {
@@ -157,6 +160,85 @@ function inside(l, x, z) {
   return dx * dx + dz * dz < (R - EPS) ** 2;
 }
 
+// Only an overlapping fix needs this extra query. Keep projected triangle
+// coordinates for the whole, short departure so small input steps and
+// rewinds can check the floor without fetching another page of geometry.
+function prepareDeparture(index, y, x, z, reach, lines) {
+  const faces = [];
+  let first = Infinity, insideSolid = false;
+  index.query(x, z, reach, (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+    if (Math.max(ay, by, cy) < y - 1) return;
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const ny = uz * vx - ux * vz;
+    if (!ny) return; // Vertical walls are checked by the segment sweep.
+    const sx = -vz / ny, sz = vx / ny, tx = uz / ny, tz = -ux / ny;
+    const s = sx * (x - ax) + sz * (z - az), t = tx * (x - ax) + tz * (z - az);
+    const h = ay - y + s * uy + t * vy;
+    if (s >= -EPS && t >= -EPS && s + t <= 1 + EPS && h >= LOW) {
+      // An upward-facing first hit above the body can be the top of
+      // a solid containing the fix. Treat ambiguous seams conservatively.
+      if (h < first - EPS) { first = h; insideSolid = ny > 0; }
+      else if (h <= first + EPS && ny > 0) insideSolid = true;
+    }
+    if (Math.min(ay, by, cy) > y + HIGH) return;
+    const floor = ny * ny >= (uy * vz - uz * vy) ** 2 + (ux * vy - uy * vx) ** 2;
+    faces.push({ sx, sz, tx, tz, s, t, h, uy, vy, floor });
+  });
+  if (insideSolid || first <= HIGH) return null;
+
+  // Clip each face to the full movement segment in barycentric coordinates.
+  // Its height along that segment is linear. Reject anything passing through
+  // the body and require continuous support, even over sub-step gaps.
+  function supported(px, pz, dx, dz) {
+    const spans = [];
+    let lo, hi;
+    function clip(start, delta) {
+      if (delta > 0) lo = Math.max(lo, -start / delta);
+      else if (delta < 0) hi = Math.min(hi, -start / delta);
+      else if (start < 0) return false;
+      return lo <= hi;
+    }
+    for (const f of faces) {
+      const s = f.sx * px + f.sz * pz, t = f.tx * px + f.tz * pz;
+      const ds = f.sx * dx + f.sz * dz, dt = f.tx * dx + f.tz * dz;
+      lo = 0; hi = 1;
+      if (!clip(f.s + s + EPS, ds) || !clip(f.t + t + EPS, dt) ||
+          !clip(1 + EPS - f.s - s - f.t - t, -ds - dt)) continue;
+      const h = f.h + s * f.uy + t * f.vy, dh = ds * f.uy + dt * f.vy;
+      const a = h + lo * dh, b = h + hi * dh;
+      if (Math.max(a, b) >= LOW && Math.min(a, b) <= HIGH) return false;
+      if (f.floor && clip(h + 1, dh) && clip(0.25 - h, -dh)) spans.push([lo, hi]);
+    }
+    let end = 0;
+    for (const [a, b] of spans.sort((a, b) => a[0] - b[0])) {
+      if (a > end + EPS) return false;
+      end = Math.max(end, b);
+    }
+    return end >= 1 - EPS;
+  }
+
+  // Squared distance to a segment is convex. A nonnegative derivative at
+  // the start proves the whole step moves no deeper into that contact.
+  function outward(px, pz, dx, dz) {
+    const length = Math.hypot(dx, dz);
+    for (const l of lines) {
+      if (!inside(l, px, pz)) continue;
+      const u = Math.max(0, Math.min(l.len, (px - l.x1) * l.tx + (pz - l.z1) * l.tz));
+      const rx = px - l.x1 - u * l.tx, rz = pz - l.z1 - u * l.tz;
+      const gap = Math.hypot(rx, rz);
+      if (gap <= SIDE_TOLERANCE || rx * dx + rz * dz < -EPS * gap * length) return false;
+    }
+    return true;
+  }
+  if (!outward(x, z, 0, 0)) return null;
+  return function clear({ x: px, z: pz }, dx, dz) {
+    if (!outward(px, pz, dx, dz) || sweep(lines, px, pz, dx, dz) ||
+        !supported(px - x, pz - z, dx, dz)) return null;
+    return !lines.some(l => inside(l, px + dx, pz + dz));
+  };
+}
+
 // A swept disc against a segment can meet either its long side or a rounded
 // end. Resolve the first contact, then slide along its tangent. This also
 // handles a long single step crossing a very thin or diagonal wall.
@@ -234,6 +316,10 @@ function createGeometry(index, y) {
     startable(x, z) {
       const { floor, lines } = local(x, z, R, true);
       return floor && !lines.some(l => inside(l, x, z));
+    },
+    departure(x, z, reach) {
+      const { floor, lines } = local(x, z, R + reach, true);
+      return floor ? prepareDeparture(index, y, x, z, reach, lines) : null;
     },
     overlaps(x, z) {
       return local(x, z, R).lines.some(l => inside(l, x, z));

@@ -7,6 +7,8 @@ const revision = 'fe74b07c6361e2c6d1532dc21ba1c3b981d88d93';
 const database = 'https://raw.githubusercontent.com/sp-tarkov/server-csharp/' + revision +
   '/Libraries/SPTarkov.Server.Assets/SPT_Data/database/';
 const cache = path.resolve(__dirname, '../../dist/lab/spt.json');
+const validSpawnId = id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) &&
+  id !== '00000000-0000-0000-0000-000000000000';
 
 const maps = {
   bigmap: 'customs', factory4_day: 'factory', factory4_night: 'factory', interchange: 'interchange',
@@ -22,7 +24,9 @@ function normalize(id, { Enabled, Scene, SpawnPointParams }) {
     if (!Array.isArray(point?.Categories)) throw new Error('Invalid spawn categories in ' + id);
     if (!point.Categories.includes('Player')) continue;
     const { x, y, z } = point.Position || {};
-    spawns.push({ x, y, z, yaw: point.Rotation });
+    const spawn = { x, y, z, yaw: point.Rotation };
+    if (validSpawnId(point.Id)) spawn.spawnId = point.Id.toLowerCase();
+    spawns.push(spawn);
   }
   return { id, map: maps[id], enabled: Enabled, scene: Scene?.path, spawns };
 }
@@ -41,7 +45,8 @@ function validate(data) {
     if (row?.id !== id || row.map !== maps[id] || typeof row.enabled !== 'boolean' ||
         typeof row.scene !== 'string' || !Array.isArray(row.spawns)) throw new Error('Invalid SPT location ' + id);
     for (const [index, p] of row.spawns.entries()) {
-      if (!p || ![p.x, p.y, p.z, p.yaw].every(Number.isFinite)) {
+      if (!p || ![p.x, p.y, p.z, p.yaw].every(Number.isFinite) ||
+          (p.spawnId != null && !validSpawnId(p.spawnId))) {
         throw new Error('Invalid player spawn in ' + id + ' at index ' + index);
       }
     }
@@ -92,4 +97,4 @@ if (require.main === module) {
   }).catch(e => { console.error(e.message); process.exitCode = 1; });
 }
 
-module.exports = { readData, importData };
+module.exports = { readData, importData, validSpawnId };

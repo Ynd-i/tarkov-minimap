@@ -14,6 +14,8 @@ import gc
 import json
 import math
 from pathlib import Path
+import re
+import struct
 import sys
 import tempfile
 
@@ -25,6 +27,7 @@ OUTPUT = Path(__file__).resolve().parents[2] / "dist/lab/scene-markers.json"
 # Exact scene root names. In particular a SpawnPointMarker under an exit,
 # bot zone or arbitrary prefab is not evidence of a player start.
 GROUPS = {"spawns": "standard", "spawns!": "standard", "spawns_true": "standard", "spawns_coop": "coop"}
+GUID_FIELD = re.compile(rb"\x24\x00\x00\x00([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", re.I)
 
 
 def placement(rows, owner):
@@ -61,6 +64,40 @@ def pose(world):
     return {"x": x, "y": y, "z": z, "yaw": math.degrees(math.atan2(dx, dz)) % 360}
 
 
+def spawn_id(obj, owner, point):
+    """Only trust a unique Unity GUID/name/position sequence on a known spawn script."""
+    try:
+        raw = obj.get_raw_data()
+        name = owner["m_Name"].encode("utf-8")
+    except (AttributeError, KeyError, TypeError, ValueError, EOFError, OSError, struct.error):
+        return None
+    if not name or not isinstance(raw, (bytes, bytearray, memoryview)):
+        return None
+    # Unity strings are length-prefixed and aligned to four bytes. Verify
+    # both adjacent fields against the already resolved scene marker so a
+    # different script layout or another object's GUID cannot move a spawn.
+    name_field = struct.pack("<I", len(name)) + name
+    xyz = point["x"], point["y"], point["z"]
+    result = None
+    for match in GUID_FIELD.finditer(raw):
+        start = match.end()
+        if match.start() % 4 or raw[start:start + len(name_field)] != name_field:
+            continue
+        coords = (start + len(name_field) + 3) & ~3
+        if coords + 12 > len(raw):
+            continue
+        distance = math.dist(xyz, struct.unpack_from("<fff", raw, coords))
+        if not math.isfinite(distance) or distance > 0.001:
+            continue
+        value = match[1].decode("ascii").lower()
+        if value == "00000000-0000-0000-0000-000000000000":
+            continue
+        if result is not None:
+            return None
+        result = value
+    return result
+
+
 def scan_level(data, number, ids):
     result = {"standard": [], "coop": [], "skipped": Counter()}
     # Read each level's script table first. Most levels have no spawn markers.
@@ -77,11 +114,16 @@ def scan_level(data, number, ids):
         if not marker.m_Enabled:
             result["skipped"]["inactive"] += 1
             continue
-        group, world = placement(file.objects, marker.m_GameObject.read_typetree())
+        owner = marker.m_GameObject.read_typetree()
+        group, world = placement(file.objects, owner)
         if group not in ("standard", "coop"):
             result["skipped"][group or "inactive"] += 1
             continue
-        result[group].append({**pose(world), "level": number, "pathId": str(obj.path_id)})
+        point = {**pose(world), "level": number, "pathId": str(obj.path_id)}
+        guid = spawn_id(obj, owner, point)
+        if guid:
+            point["spawnId"] = guid
+        result[group].append(point)
     return result
 
 

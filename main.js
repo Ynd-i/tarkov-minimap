@@ -893,6 +893,7 @@ function liveWalls(pos, photo = false) {
 // Query on a fresh fix or a settings change only. Movement ticks never need
 // to send geometry, and the renderer can reuse one path as the map rotates.
 function showLocalWalls() {
+  geometry.sync(motion?.walls, motion?.run.assist);
   wallLayer.update(store.data.show.walls && geometry.state === 'active' ? motion?.walls.layer : null);
 }
 
@@ -1440,6 +1441,7 @@ let moveTimer = null, posSentAt = 0;
 function pushPosition() {
   const est = motion.estimate();
   if (!est || !state.player) return;
+  if (geometry.sync(motion.walls, motion.run.assist)) showLocalWalls();
   state.player.x = est.x; state.player.z = est.z; state.player.r = est.r;
   const now = Date.now();
   track.add(est.x, est.z, now, facing ? facing.A : null);
@@ -2007,7 +2009,7 @@ async function boot() {
   store = new JsonFile(path.join(userData, 'settings.json'), DEFAULTS);
   geometry = new LiveGeometry(defaultFolders(userData, __dirname, app.isPackaged && process.execPath), () => {
     if (!state.ready || quitting) return;
-    if (geometry.state !== 'active') showLocalWalls();
+    if (geometry.state !== 'active') wallLayer.update(null);
     send('status', { status: statusInfo() });
   });
   geometry.configure(store.data.geometryDir);

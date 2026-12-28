@@ -108,13 +108,13 @@ test('indexed replay uses camera support, retains screened intervals and reports
   };
   const expected = [
     trace('wall', 0, 1.5, 3), trace('open', 0, 1.5, 3.6), trace('unsupported', 0, 9, 3.6),
-    trace('overlap', 3.3, 1.5, 6.9),
+    trace('overlap', 3.3, 1.5, 6.9), trace('inward', 3.2, 1.5, 6.8), trace('outward', 3.4, 1.5, 7),
   ];
   trace('noIndex', 0, 1.5, 3);
   trace('unknown', 0, 1.5, 3);
   const sessions = {
     wall: 'yard-night', open: 'yard-night', unsupported: 'yard-night', overlap: 'yard-night',
-    noIndex: 'yard', absent: 'yard-night',
+    inward: 'yard-night', outward: 'yard-night', noIndex: 'yard', absent: 'yard-night',
   };
   write('sessions.json', sessions);
   const cli = (...args) => spawnSync(process.execPath, [require.resolve('../scripts/replay-tracking'), root, ...args],
@@ -128,12 +128,14 @@ test('indexed replay uses camera support, retains screened intervals and reports
   assert.equal(rows.wall.preset, 'yard-night');
   assert.equal(rows.unsupported.mapped, 0);
   assert.equal(rows.overlap.mapped, 0);
-  assert.equal(total.pairs, 4);
-  assert.equal(total.mapped, 2);
+  assert.equal(rows.inward.mapped, 0);
+  assert.equal(rows.outward.mapped, 1);
+  assert.equal(total.pairs, 6);
+  assert.equal(total.mapped, 3);
   assert.equal(total.contacts, 2);
   assert.equal(total.improved, 1);
   assert.equal(total.worse, 1);
-  assert.equal(total.unchanged, 2);
+  assert.equal(total.unchanged, 4);
   near(total.meanBeforeM, expected.reduce((sum, n) => sum + n, 0) / expected.length);
   near(rows.wall.meanAfterM, 0);
   near(rows.open.meanAfterM, 0.6);

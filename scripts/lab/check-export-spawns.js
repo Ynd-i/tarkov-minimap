@@ -10,15 +10,17 @@ const { parseArgs } = require('node:util');
 const { Worker, workerData, parentPort } = require('node:worker_threads');
 const { MotionModel, KEY } = require('../../src/motion');
 const { createGeometry } = require('../../src/map-geometry');
-const { wallAssist, MAX_ADJUSTMENT } = require('../../src/wall-assist');
+const { startAssist, MAX_ADJUSTMENT } = require('../../src/wall-assist');
 const { openIndex } = require('../../src/tgeo-index');
 const { readPlayerSpawns } = require('./player-spawns');
+const { terrainRanges, retryCandidates } = require('./spawn-support');
 
 const LAB = path.resolve(__dirname, '../../dist/lab');
 const R = 0.30, LOW = 0.45, HIGH = 1.65, STEEP = 0.30;
 const STEP_MS = 50, DURATION = 2000, SPEED = 3;
 const STRIDE = SPEED * STEP_MS / 1000, RANGE = SPEED * DURATION / 1000;
 const CARDINALS = [0, 90, 180, 270];
+const DIRECTION_STEP = 5;
 const EVENTS = { 'factory-event': 'factory', 'laboratory-event': 'the-lab' };
 const GROUPS = ['published', 'scene', 'scene-coop', 'borrowed'];
 const groupOf = l => l.borrowedFrom ? 'borrowed' : ['scene', 'scene-coop'].includes(l.source) ? l.source : 'published';
@@ -139,7 +141,7 @@ function move(p, dx, dz, edges) {
   return first;
 }
 
-function walk(start, yaw, geometry, assist, edges) {
+function walk(start, yaw, geometry, assist, edges, index) {
   const motion = new MotionModel({ walk: SPEED }, () => yaw);
   const bounded = new MotionModel({ walk: SPEED }, () => yaw);
   motion.fix(start.x, start.z, 0, true, false, geometry);
@@ -149,6 +151,7 @@ function walk(start, yaw, geometry, assist, edges) {
   const angle = yaw * Math.PI / 180;
   const dx = STRIDE * Math.sin(angle), dz = STRIDE * Math.cos(angle);
   const ref = { x: start.x, z: start.z };
+  let departure, clearRef, clearEdges;
   let contactM = null, referenceM = null, peakAdjustmentM = 0;
   for (let tick = 0; tick < DURATION / STEP_MS; tick++) {
     const first = move(ref, dx, dz, edges);
@@ -158,6 +161,22 @@ function walk(start, yaw, geometry, assist, edges) {
     const marker = bounded.estimate();
     const offset = Math.hypot(marker.x - bounded.pos.x, marker.z - bounded.pos.z);
     if (!(offset <= MAX_ADJUSTMENT + 1e-8)) throw new Error('Invalid bounded wall adjustment');
+    // An embedded anchor has no trustworthy starting side. Evaluate only
+    // the suffix after an independently verified, unassisted departure.
+    if (clearRef) move(clearRef, dx, dz, clearEdges);
+    else if (assist.pending) {
+      if (offset !== 0) throw new Error('Adjustment before leaving the initial overlap');
+      if (bounded.run.assist?.pending === false) {
+        const q = reference(index, { x: marker.x, y: start.y, z: marker.z });
+        if (q.overlap || q.support === null || !geometry.startable(marker.x, marker.z)) {
+          throw new Error('Departure lacks independent floor support or wall clearance');
+        }
+        clearRef = { x: marker.x, z: marker.z };
+        clearEdges = q.edges;
+        departure = { atMs: (tick + 1) * STEP_MS, x: round(marker.x), z: round(marker.z),
+          supportGapM: round(q.support), clearanceM: q.clearance === null ? null : round(q.clearance) };
+      }
+    }
     peakAdjustmentM = Math.max(peakAdjustmentM, offset);
     const hit = motion.steps.at(-1).hit;
     if (hit && contactM === null) {
@@ -178,7 +197,11 @@ function walk(start, yaw, geometry, assist, edges) {
   const errorM = Math.hypot(x - ref.x, z - ref.z);
   const boundedErrorM = Math.hypot(marker.x - ref.x, marker.z - ref.z);
   if (![baselineM, errorM, boundedErrorM].every(Number.isFinite)) throw new Error('Nonfinite walk result');
-  return { yaw, x: round(x), z: round(z), refX: round(ref.x), refZ: round(ref.z),
+  if (departure) {
+    departure.baselineM = round(Math.hypot(bounded.pos.x - clearRef.x, bounded.pos.z - clearRef.z));
+    departure.boundedErrorM = round(Math.hypot(marker.x - clearRef.x, marker.z - clearRef.z));
+  }
+  return { yaw, ...(departure && { departure }), x: round(x), z: round(z), refX: round(ref.x), refZ: round(ref.z),
     boundedX: round(marker.x), boundedZ: round(marker.z), boundedErrorM: round(boundedErrorM),
     peakAdjustmentM: round(peakAdjustmentM), boundedContact: !!bounded.run.assist?.contact,
     contactM: contactM === null ? null : round(contactM), referenceM: referenceM === null ? null : round(referenceM),
@@ -209,20 +232,32 @@ function checkPreset(index, locations) {
     const geometry = createGeometry(index, p.y);
     const startable = geometry.startable(p.x, p.z);
     const referenceStartable = ref.support !== null && !ref.overlap;
-    const assist = startable ? wallAssist(createGeometry(index, p.y)) : [];
+    const assist = startAssist(createGeometry(index, p.y), p.x, p.z) || [];
     const overlap = geometry.overlaps(p.x, p.z);
     const status = !ref.nearby ? 'noNearby' : overlap || ref.overlap ? 'overlap' :
       ref.support === null ? 'unsupported' : 'scored';
     const cache = new Map();
+    function simulate(yaw) {
+      if (!cache.has(yaw)) cache.set(yaw, walk(p, yaw, geometry, assist, ref.edges, index));
+      return cache.get(yaw);
+    }
+    // Alternative headings only establish possible departures. Never
+    // replace an authored yaw or inflate the original walk counts.
+    const directions = [];
+    if (status === 'overlap' && assist.pending) {
+      for (let yaw = 0; yaw < 360; yaw += DIRECTION_STEP) {
+        const { departure } = simulate(yaw);
+        if (departure) directions.push({ yaw, ...departure });
+      }
+    }
     for (const record of records) {
-      Object.assign(record, { status, startable, referenceStartable, nearby: ref.nearby, edges: ref.edges.length,
+      Object.assign(record, { status, startable, referenceStartable, pending: !!assist.pending,
+        nearby: ref.nearby, edges: ref.edges.length,
         nearestFloorGapM: ref.nearestFloor === null ? null : round(ref.nearestFloor),
         referenceClearanceM: ref.clearance === null ? null : round(ref.clearance),
         supportGapM: ref.support === null ? null : round(ref.support), overlap, referenceOverlap: ref.overlap });
-      for (const yaw of record.yaw === null ? CARDINALS : [record.yaw]) {
-        if (!cache.has(yaw)) cache.set(yaw, walk(p, yaw, geometry, assist, ref.edges));
-        record.walks.push(cache.get(yaw));
-      }
+      if (status === 'overlap') record.clearDirections = directions;
+      for (const yaw of record.yaw === null ? CARDINALS : [record.yaw]) record.walks.push(simulate(yaw));
     }
   }
   return rows;
@@ -233,6 +268,26 @@ function metrics(values) {
   values.sort((a, b) => a - b);
   return { mean: Number((values.reduce((a, b) => a + b) / values.length).toPrecision(7)),
     p90: round(values[Math.ceil(values.length * 0.9) - 1]), max: round(values.at(-1)) };
+}
+
+// A stale pose may have both a verified replacement and a way to walk
+// clear at its old coordinates. Count each source row only once here.
+function reviewFlags(locations, retries) {
+  const counts = { flagged: 0, currentMarker: 0, publishedHeight: 0, aboveTerrain: 0,
+    originalDeparture: 0, alternateOnly: 0, unresolved: 0 };
+  const key = (l, i) => JSON.stringify([l.preset, l.source, l.id, i]);
+  const verified = new Map();
+  for (const l of retries) for (const p of l.records) {
+    if (p.status === 'scored' && p.startable && p.referenceStartable) verified.set(key(l, p.sourceIndex), p.basis);
+  }
+  for (const l of locations) for (const p of l.records) {
+    if (l.borrowedFrom || !['overlap', 'unsupported', 'noNearby'].includes(p.status)) continue;
+    p.review = verified.get(key(l, p.index)) || (p.walks.some(w => w.departure) ? 'originalDeparture' :
+      p.clearDirections?.length ? 'alternateOnly' : 'unresolved');
+    counts.flagged++;
+    counts[p.review]++;
+  }
+  return counts;
 }
 
 function summarize(locations) {
@@ -298,7 +353,8 @@ function tasks(locations, maps) {
         if (l.preset === EVENTS[preset] && groupOf(l) === 'published') rows.push({ ...l, borrowedFrom: l.preset, preset });
       }
     }
-    return { preset, status: meta?.status ?? 'missing', triangles: meta?.triangles, vertices: meta?.vertices, locations: rows };
+    return { preset, status: meta?.status ?? 'missing', triangles: meta?.triangles, vertices: meta?.vertices,
+      terrain: terrainRanges(meta), locations: rows };
   });
 }
 
@@ -316,7 +372,9 @@ function runPreset(root, task) {
     if (index && (triangles !== index.triangles || task.vertices !== index.vertices)) {
       throw new Error('TGEO counts differ from manifest for ' + preset);
     }
-    return { preset, status, missingIndex, locations: checkPreset(index, locations) };
+    const checked = checkPreset(index, locations);
+    const retries = index ? checkPreset(index, retryCandidates(index, checked, task.terrain)) : [];
+    return { preset, status, missingIndex, locations: checked, retries };
   } finally { index?.close(); }
 }
 
@@ -364,6 +422,13 @@ async function check(data, root, jobs) {
       ({ source, ...summarize(locations.filter(l => l.source === source)) }));
     return { totals: summarize(locations), byPreset, bySource, locations };
   }
+  const retries = results.flatMap(r => r.retries);
+  const review = reviewFlags(results.flatMap(r => r.locations), retries);
+  const overlaps = results.flatMap(r => r.locations.flatMap(l => l.records.filter(p => p.status === 'overlap')));
+  const cleared = overlaps.flatMap(p => p.walks.map(w => w.departure).filter(Boolean));
+  const byBasis = ['currentMarker', 'publishedHeight', 'aboveTerrain'].map(basis => ({
+    basis, ...summarize(retries.map(l => ({ ...l, records: l.records.filter(p => p.basis === basis) }))),
+  }));
   return { version: 1, exportCreated: manifest.created, sources: data.sources, unavailable: data.unavailable,
     rules: { durationMs: DURATION, stepMs: STEP_MS, speedMps: SPEED, radiusM: R, missingYawProbes: CARDINALS,
       referenceHeightM: [LOW, HIGH], maximumWallNormalY: STEEP, supportGapM: [-0.25, 1], maximumSupportSlopeDeg: 45,
@@ -371,7 +436,20 @@ async function check(data, root, jobs) {
       endpoints: 'baselineM compares unobstructed walking, errorM uses hard collisions, boundedErrorM uses the assisted marker.',
       floorGap: 'Spawn Y minus nearest surface Y within four metres. Negative values are below that surface.',
       referenceClearance: 'Distance to the nearest projected barrier edge within reach minus player radius.',
+      retries: 'Separate retries for a verified current ID, exact X/Z with unanimous published Y, or a drop to open terrain.',
+      departures: 'For overlaps only, start the comparison from the first supported clear step. No correction until then.',
+      directionStepDeg: DIRECTION_STEP,
+      review: 'Count each flagged source row once, in order of verified retry, original walk departure, alternate heading, unresolved.',
       score: 'Supported, non-overlapping starts only. Static, constant-height simulation. No raid observations.' },
+    review, retries: { totals: summarize(retries), byBasis, locations: retries },
+    directions: { overlapRows: overlaps.length, rowsWithClearDirection: overlaps.filter(p => p.clearDirections.length).length,
+      headings: overlaps.length * 360 / DIRECTION_STEP,
+      clearHeadings: overlaps.reduce((n, p) => n + p.clearDirections.length, 0) },
+    departures: { overlapRows: overlaps.length, recoveredRows: overlaps.filter(p => p.walks.some(w => w.departure)).length,
+      walks: overlaps.reduce((n, p) => n + p.walks.length, 0), recoveredWalks: cleared.length,
+      baselineM: metrics(cleared.map(w => w.baselineM)), boundedErrorM: metrics(cleared.map(w => w.boundedErrorM)),
+      better: cleared.filter(w => w.boundedErrorM < w.baselineM - 1e-4).length,
+      worse: cleared.filter(w => w.boundedErrorM > w.baselineM + 1e-4).length },
     ...Object.fromEntries(GROUPS.map(kind => [kind, group(kind)])) };
 }
 
@@ -402,6 +480,12 @@ async function main() {
       console.log(t.scoredWalks, 'of', t.walks, 'walks scored. Mean final error in metres, baseline / hard / bounded',
         t.baselineM.mean, '/', t.errorM.mean, '/', t.boundedErrorM.mean);
     }
+    const { retries, departures: d, directions } = result;
+    console.log('Separate spawn retries:', retries.totals.scored, 'of', retries.totals.records, 'candidates scored.');
+    console.log('Clear departures:', d.recoveredWalks, 'of', d.walks, 'walks from', d.recoveredRows, 'overlap records.');
+    console.log('Alternate headings:', directions.clearHeadings, 'of', directions.headings, 'from',
+      directions.rowsWithClearDirection, 'overlap records.');
+    console.table([result.review]);
     console.log(result.rules.score, values.out);
   }
   const missing = result.published.byPreset.filter(p => p.missingIndex);
@@ -414,4 +498,4 @@ if (require.main === module) {
   else main().catch(e => { console.error(e.message); process.exitCode = 1; });
 }
 
-module.exports = { checkPreset, summarize, tasks, check, reference, move };
+module.exports = { checkPreset, summarize, reviewFlags, tasks, check, reference, move };

@@ -10,7 +10,7 @@ const { parseScreenshotName } = require('../renderer/geo');
 const { readCollisionMaps, wallsAt } = require('../src/collisions');
 const { openIndex } = require('../src/tgeo-index');
 const { createPhotoGeometry } = require('../src/map-geometry');
-const { wallAssist } = require('../src/wall-assist');
+const { startAssist } = require('../src/wall-assist');
 
 function makeTracker(saved) {
   const { facing, motion } = createTracker(saved, {
@@ -56,9 +56,10 @@ function replay(lines, saved, lags, interval = 0, wallsFor) {
         const { moved } = correctPose(candidate.facing, candidate.motion, fix, lag, walls);
         // The previous fix chose the obstacles for the interval we just measured.
         if (sawInput && check?.err != null && moved?.err != null) {
-          rows.push({ before: check.err, after: moved.err, contact: !!(moved.collided || moved.assisted), mapped });
+          rows.push({ before: check.err, after: moved.err, contact: !!(moved.collided || moved.assisted),
+            mapped: mapped || !!moved.departed });
         }
-        if (moved) mapped = !Array.isArray(walls) || walls.length > 0;
+        if (moved) mapped = Array.isArray(walls) ? walls.length > 0 : !walls.pending;
       } else if (turn && check?.err != null) rows.push({
         dt: file - lastShot, error: check.err, angle: Math.abs(turn.off), went: check.went,
         off: turn.off, predicted: turn.turned, why: turn.why, k: facing.k,
@@ -173,7 +174,7 @@ function main(args) {
         }
         wallsFor = (_y, pos) => {
           const geometry = createPhotoGeometry(index, pos);
-          return geometry?.startable(pos.x, pos.z) ? wallAssist(geometry) : [];
+          return startAssist(geometry, pos.x, pos.z) || [];
         };
       } else if (compare) {
         if (!key || !config.maps[key]?.length) throw new Error('missing session or map in collisions.json');

@@ -7,6 +7,7 @@ from struct import pack
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -145,6 +146,29 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(np.frombuffer(points.getvalue(), "<f4")[9], -1.)
         with self.assertRaises(ValueError):
             writer.add(np.eye(4), np.eye(3), np.array([[0, 1, 3]]))
+
+    def test_only_complete_terrain_ranges_are_tagged(self):
+        level = self.data / "level0"
+        objects = scene.objects(level)
+        shape = {"m_GameObject": {"m_PathID": 1}, "m_TerrainData": {"m_FileID": 1, "m_PathID": 10}}
+        terrain = SimpleNamespace(type=SimpleNamespace(name="TerrainCollider"), path_id=4,
+                                  assets_file=None, read_typetree=lambda: shape)
+        part = (np.eye(3), np.array([[0, 1, 2]]))
+
+        def partial():
+            yield part
+            raise ValueError("Truncated heightfield")
+
+        writer = scene.SurfaceWriter(io.BytesIO(), io.BytesIO())
+        stats = Counter()
+        with patch.object(scene, "objects", return_value=[*objects, terrain]), patch.object(scene, "PPtr"), \
+                patch.object(scene, "terrain_parts", side_effect=[(part, part), partial()]):
+            scene.export_level(level, {0}, writer, stats)
+            scene.export_level(level, {0}, writer, stats)
+        self.assertEqual(writer.triangles, 27)
+        self.assertEqual(writer.terrain_ranges, [[12, 14]])
+        self.assertEqual(stats["TerrainCollider"], 1)
+        self.assertEqual(stats["errors_TerrainCollider_ValueError"], 1)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ const { createHash } = require('node:crypto');
 const { parseArgs } = require('node:util');
 const { MODES } = require('../../src/data');
 const { presets, presetFor } = require('../../src/geometry-presets');
-const { readData } = require('./spt-data');
+const { readData, validSpawnId } = require('./spt-data');
 
 const dist = path.resolve(__dirname, '../../dist');
 const url = mode => 'https://json.tarkov.dev/' + mode + '/maps';
@@ -111,6 +111,7 @@ function validate(data) {
     seen.add(key);
     for (const [i, p] of spawns.entries()) {
       if (!p || ![p.x, p.z].every(Number.isFinite) ||
+          (p.spawnId != null && !validSpawnId(p.spawnId)) ||
           ![p.y, p.yaw].every(n => Number.isFinite(n) || (MODES.includes(source) && n === null)) ||
           (marker && (!Number.isInteger(p.level) || p.level < 0 || !/^-?\d+$/.test(p.pathId)))) {
         throw new Error('Invalid player spawn in ' + key + ' at index ' + i);

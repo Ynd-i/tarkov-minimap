@@ -114,7 +114,7 @@ function load(map, index) {
   const faces = pages(map, 16 + 12 * vertices, Uint32Array, triangles * 3, hashes.subarray(fmt.facePage * HASH), 96);
   const refs = pages(index, fmt.data, Uint32Array, ids, hashes.subarray(fmt.idPage * HASH), 32);
 
-  function query(x, z, radius, callback) {
+  function query(x, z, radius, callback, includeId = false) {
     if (![x, z, radius].every(Number.isFinite) || radius < 0 || radius > 256 || typeof callback !== 'function') {
       throw new RangeError('Expected finite X/Z, a radius of 0–256 m and a triangle callback');
     }
@@ -170,7 +170,8 @@ function load(map, index) {
       const r = points(Math.floor(k / PAGE)), c = (k % PAGE) * 3;
       if (Math.min(p[a], q[b], r[c]) > right || Math.max(p[a], q[b], r[c]) < left ||
           Math.min(p[a + 2], q[b + 2], r[c + 2]) > top || Math.max(p[a + 2], q[b + 2], r[c + 2]) < bottom) continue;
-      callback(p[a], p[a + 1], p[a + 2], q[b], q[b + 1], q[b + 2], r[c], r[c + 1], r[c + 2]);
+      if (includeId) callback(id, p[a], p[a + 1], p[a + 2], q[b], q[b + 1], q[b + 2], r[c], r[c + 1], r[c + 2]);
+      else callback(p[a], p[a + 1], p[a + 2], q[b], q[b + 1], q[b + 2], r[c], r[c + 1], r[c + 2]);
       count++;
     }
     return count;
@@ -196,6 +197,12 @@ function openIndex(root, preset) {
       query(x, z, radius, callback) {
         if (closed) throw new Error('TGEO index is closed');
         return reader.query(x, z, radius, callback);
+      },
+      // The source face number identifies the original collider range even
+      // after de-duplicating cells. Keep the nine-coordinate API unchanged.
+      queryFaces(x, z, radius, callback) {
+        if (closed) throw new Error('TGEO index is closed');
+        return reader.query(x, z, radius, callback, true);
       } };
   } catch (e) { close(); throw e; }
 }

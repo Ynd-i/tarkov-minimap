@@ -43,6 +43,9 @@ test('matches a full X/Z scan including cell edges, all heights, slopes and very
   const reader = open();
   assert.equal(reader.vertices, points.length);
   assert.equal(reader.triangles, faces.length);
+  const identified = [];
+  reader.queryFaces(0, 0, 12, (id, ...p) => identified.push([id, ...p]));
+  assert.deepEqual(identified, faces.slice(0, 4).map((f, id) => [id, ...f.flatMap(i => points[i])]));
   for (const x of [-25, -16, -8, 0, 8, 17, 400000]) for (const z of [-8, 0, 5, 10, 12]) {
     for (const r of [0, 0.5, 4, 12]) {
       const expected = faces.map(f => f.map(i => points[i])).filter(pts =>
@@ -54,6 +57,8 @@ test('matches a full X/Z scan including cell edges, all heights, slopes and very
       assert.deepEqual(actual, expected);
     }
   }
+  reader.close();
+  assert.throws(() => reader.queryFaces(0, 0, 0, () => {}), /closed/);
 });
 
 test('walks multiple pages of IDs, distant vertices and the final short page without reading unrelated pages', t => {

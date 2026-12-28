@@ -1,5 +1,6 @@
 import math
 from pathlib import Path
+import struct
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -30,6 +31,16 @@ def fixture(name="SPAWNS", active=True):
     return {1: root, 2: transform(1, 0, x=10, yaw=90), 3: child, 4: transform(3, 2, z=3, yaw=45)}
 
 
+GUID = "12345678-9aBC-def0-1234-56789abcdef0"
+
+
+def marker_fields(guid=GUID, name="marker", xyz=(13, 4, 0)):
+    def field(text):
+        data = text.encode("utf-8")
+        return struct.pack("<I", len(data)) + data + bytes(-len(data) % 4)
+    return field(guid) + field(name) + struct.pack("<fff", *xyz)
+
+
 class MarkerTests(unittest.TestCase):
     def test_world_height_rotation_and_groups(self):
         for root, group in (("spawns!", "standard"), ("SPAWNS", "standard"), ("SPAWNS_true", "standard"),
@@ -50,6 +61,26 @@ class MarkerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cycle"):
             spawn_markers.placement(rows, rows[3].read_typetree())
 
+    def test_optional_id_requires_one_matching_aligned_guid_name_and_position(self):
+        point = {"x": 13, "y": 4, "z": 0}
+        owner = {"m_Name": "Café"}
+
+        def read(data):
+            return spawn_markers.spawn_id(SimpleNamespace(get_raw_data=lambda: data), owner, point)
+
+        fields = marker_fields(name=owner["m_Name"])
+        for offset in (0, 20, 116):
+            self.assertEqual(read(bytes(offset) + fields + b"other fields"), GUID.lower())
+        unrelated = marker_fields(guid="ba322222-f898-47d3-aa88-e23761765001")
+        self.assertEqual(read(unrelated + fields), GUID.lower())
+        for invalid in (None, b"", b"\0" + fields, fields[:-1], fields + fields, fields[4:],
+                        fields.replace(b"def0", b"xyz0"), marker_fields(),
+                        marker_fields("00000000-0000-0000-0000-000000000000", owner["m_Name"]),
+                        marker_fields(name=owner["m_Name"], xyz=(13, 4.1, 0)),
+                        marker_fields(name=owner["m_Name"], xyz=(13, math.nan, 0))):
+            with self.subTest(data=invalid):
+                self.assertIsNone(read(invalid))
+
     def test_only_enabled_markers_with_the_right_script_reference_are_used(self):
         rows = fixture()
         for index, (script, enabled) in enumerate([(0, True), (0, False), (1, True), (2, True)], 5):
@@ -69,3 +100,22 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(result["standard"][0]["pathId"], "5")
         self.assertEqual(result["skipped"]["inactive"], 1)
         self.assertEqual(result["coop"], [])
+        self.assertNotIn("spawnId", result["standard"][0])
+
+        for name, group in (("SPAWNS", "standard"), ("spawns_coop", "coop")):
+            rows[1].read_typetree()["m_Name"] = name
+            with patch.object(spawn_markers, "objects", return_value=list(rows.values())):
+                rows[5].get_raw_data = lambda: marker_fields(xyz=(13, 4.0002, 0))
+                identified = spawn_markers.scan_level(Path("."), 4, {11})
+                self.assertEqual(identified[group], [{**result["standard"][0], "spawnId": GUID.lower()}])
+                rows[5].get_raw_data = lambda: b"bad data"
+                missing = spawn_markers.scan_level(Path("."), 4, {11})
+                self.assertEqual(missing[group], result["standard"])
+
+        # A matching ID in a bot group is not evidence of a player start.
+        rows[1].read_typetree()["m_Name"] = "BotSpawns"
+        rows[5].get_raw_data = marker_fields
+        with patch.object(spawn_markers, "objects", return_value=list(rows.values())):
+            ignored = spawn_markers.scan_level(Path("."), 4, {11})
+        self.assertEqual(ignored["standard"] + ignored["coop"], [])
+        self.assertEqual(ignored["skipped"]["other"], 1)

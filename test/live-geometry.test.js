@@ -110,7 +110,7 @@ test('loads only one map and refuses unsupported, embedded and disabled fixes', 
   const reader = live.reader;
   assert.deepEqual(start({ ...origin, y: 4 }), []);
   assert.equal(live.status().state, 'uncertain');
-  assert.deepEqual(start({ ...origin, z: 0.96 }), []);
+  assert.deepEqual(start({ ...origin, z: 1 }), []);
   assert.deepEqual(start({ ...origin, x: NaN }), []);
   assert.throws(() => reader.query(0, 0, 1, () => {}), /closed/);
   const old = start(origin), first = live.reader;
@@ -129,6 +129,46 @@ test('loads only one map and refuses unsupported, embedded and disabled fixes', 
   const wall = { y1: 0, y2: 1, x1: 5, x2: 10, z1: 7, z2: 8 };
   assert.deepEqual(live.walls(factory, origin, { maps: { factory: [wall] } }, true), [wall]);
   assert.equal(live.status().state, 'manual');
+});
+
+test('outward movement can clear a supported fix without moving the anchor or showing a premature layer', t => {
+  const { live } = fixture(t);
+  for (const photo of [false, true]) {
+    const fix = Object.freeze({ x: 0, y: photo ? 1.5 : 0, z: 0.96 });
+    const walls = live.walls(factory, fix, manual, true, photo);
+    assert.equal(walls.pending, true);
+    assert.equal(live.status().state, 'uncertain');
+    assert.equal(walls.layer.floorY, 0);
+    const m = new MotionModel({ walk: 3 }, () => 180);
+    m.fix(fix.x, fix.z, 0, true, false, walls);
+    m.setKeys(KEY.forward, 0);
+    m.advance(50);
+    const pending = m.run.assist;
+    assert.equal(pending.pending, true);
+    assert.equal(live.sync(walls, pending), false);
+    near(m.estimate().z, 0.81);
+    m.advance(100);
+    const cleared = m.run.assist;
+    assert.equal(live.sync(walls, cleared), true);
+    assert.equal(live.status().state, 'active');
+    assert.equal(live.sync(walls, cleared), false);
+    near(m.estimate().z, 0.66);
+    near(m.anchor.z, fix.z);
+    // Replayed input can return to a pending departure. A new fix on the
+    // same reader retires the previous state even if the preset is unchanged.
+    assert.equal(live.sync(walls, pending), true);
+    assert.equal(live.status().state, 'uncertain');
+    const fresh = live.walls(factory, fix, manual, true, photo);
+    assert.equal(live.sync(walls, cleared), false);
+    const inward = new MotionModel({ walk: 3 }, () => 0);
+    inward.fix(fix.x, fix.z, 0, true, false, fresh);
+    inward.setKeys(KEY.forward, 0);
+    inward.advance(50);
+    assert.equal(inward.run.assist.done, true);
+    assert.equal(live.sync(fresh, inward.run.assist), false);
+    near(inward.estimate().z, 1.11);
+    assert.equal(live.status().state, 'uncertain');
+  }
 });
 
 test('outline worker publishes only the newest floor and omits local file details', { timeout: 10000 }, async t => {
