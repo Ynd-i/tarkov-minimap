@@ -272,3 +272,32 @@ test('a live trail projects each saved point once and resets on the next fix', (
   view.updateLiveLine([100, 0], [201, -2]);
   assert.deepEqual(list, [{ x: 200, y: -0 }, { x: 201, y: -2 }]);
 });
+
+test('local walls use the map projection once and disappear across floors or outside the last fix', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  let d, calls = 0;
+  Object.assign(view, {
+    wallPath: { style: {}, setAttribute(k, v) { d = v; }, removeAttribute() { d = null; } },
+    opts: { show: { walls: true } }, proj: { project(x, z) { calls++; return [2 * z, 3 * x]; } },
+    def: { layers: [] }, player: { x: 1, z: 2 }, floor: -1,
+  });
+  view.setWalls({ x: 0, y: 1.5, z: 0, radius: 16, lines: [1, 2, 3, 4, -1, 5, 1, 5] });
+  assert.equal(d, 'M 4 3 L 8 9 M 10 -3 L 10 3');
+  assert.equal(view.wallPath.style.display, '');
+  view.floor = 2;
+  view.placeWalls();
+  assert.equal(view.wallPath.style.display, 'none');
+  view.floor = -1;
+  view.player.z = 17;
+  view.placeWalls();
+  assert.equal(view.wallPath.style.display, 'none');
+  view.player.z = 1;
+  view.placeWalls();
+  assert.equal(view.wallPath.style.display, '');
+  view.opts.show.walls = false;
+  view.placeWalls();
+  assert.equal(view.wallPath.style.display, 'none');
+  view.setWalls(null);
+  assert.equal(d, null);
+  assert.equal(calls, 4);
+});

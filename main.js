@@ -19,7 +19,9 @@ const { character, noteCharacter, noteSpawn, settleSpawn, exitKey, exitTable, or
 const { MouseWatch, ensureHelper, yawOf, quatOfYaw, SHOT_LAG_MS, BIG } = require('./src/facing.js');
 const { moveKeys, aimKeysOf, controlsOf, packKeyOf, exitsKeyOf, KEY } = require('./src/motion.js');
 const { createTracker, turnView, correctPose } = require('./src/tracking.js');
-const { readCollisionMaps, wallsAt } = require('./src/collisions.js');
+const { readCollisionMaps } = require('./src/collisions.js');
+const { LiveGeometry, catalog, detectMap, lastMap, defaultFolders } = require('./src/live-geometry.js');
+const { WallLayer } = require('./src/wall-layer.js');
 let exitPanel = null;              // src/exitpanel.js: reads the game's exit list from a screenshot file
 try { exitPanel = require('./src/exitpanel.js'); } catch (e) { /* not there: the list is typed in instead */ }
 const { Track, DoubleTap, legAt, thin } = require('./src/track.js');
@@ -57,6 +59,8 @@ let facing = null;                 // FacingModel
 let mouse = null;                  // MouseWatch (helper program)
 let motion = null;                 // MotionModel
 let collisionMaps = { maps: {} };
+let geometry = null;
+const wallLayer = new WallLayer(layer => { if (!quitting) send('walls', { layer }); });
 const raidProfiles = new Set();    // selected base profiles and characters seen entering raids
 const track = new Track();         // the path since the last true position
 const progress = new Progress(); // quest requirements completed on the way
@@ -73,7 +77,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'mmtile', privileges: { standard
 
 const state = {
   mode: 'Regular',     // session mode last seen in the game log
-  detected: null,      // { key, apiMapId, t } map the game loaded last
+  detected: null,      // { key, apiMapId, preset, scenePreset, t } map the game loaded last
   player: null,        // { x, y, z, q, t, file }
   trail: [],
   hotkeys: {},
@@ -148,6 +152,7 @@ function statusInfo() {
     party: state.party ? { on: !!state.party.on, code: state.party.code, name: state.party.name, open: state.party.open, relays: (state.party.relays || []).length, clock: !!state.party.clock, delay: party ? party.delay() : null }
       : { on: false, code: '', available: !!partyLib },
     motion: { on: !!store.data.liveMove, speeds: motion ? motion.measured() : null, check: state.lastCheck || null, ring: motion ? motion.scale : 1 },
+    geometry: geometry?.status(),
     corrections: { last: state.big, causes: state.whys, checks: state.checks },
     autoShot: Object.assign({ on: !!store.data.autoShot, seconds: store.data.autoShotSeconds, smart: store.data.autoShotSmart !== false }, auto.info),
     storage: data ? data.cacheDir : null,
@@ -881,16 +886,34 @@ function setGameSensitivity(sens) {
   else if (f.k && !f.sens) { f.sens = sens; store.save(); }
 }
 
-function setDetected(found, t, isNewRaid) {
-  const prev = state.detected;
-  const changed = !prev || prev.key !== found.key;
-  state.detected = { key: found.key, apiMapId: found.apiMapId, t: isNewRaid || !prev ? t : prev.t };
-  if (changed || isNewRaid) {
-    if (motion?.walls.length) motion.reset();
-    state.player = null;
-    state.trail = [];
+function liveWalls(pos, photo = false) {
+  return geometry.walls(state.detected, pos, collisionMaps, store.data.liveMove && store.data.liveGeometry, photo);
+}
+
+// Query on a fresh fix or a settings change only. Movement ticks never need
+// to send geometry, and the renderer can reuse one path as the map rotates.
+function showLocalWalls() {
+  wallLayer.update(store.data.show.walls && geometry.state === 'active' ? motion?.walls.layer : null);
+}
+
+function reloadGeometry() {
+  if (motion?.walls.guide) {
+    motion.walls = [];
+    motion.run.assist = undefined;
+    pushPosition();
   }
-  return changed;
+  geometry.configure(store.data.geometryDir);
+  send('status', { status: statusInfo() });
+}
+
+function resetTracking() {
+  geometry.reset();
+  facing?.reset();
+  motion?.reset();
+  track.reset();
+  progress.reset();
+  state.lastFix = state.player = null;
+  state.trail = [];
 }
 
 // How an estimate compared with the truth when the next fix came in. Kept as a record of how good
@@ -930,7 +953,7 @@ function gamePosition(ev) {
   let check = null;
   if (moving) {
     motion.sync(ev.state, ev.limit, ev.t);
-    check = motion.fix(ev.x, ev.z, ev.t, true, false, wallsAt(collisionMaps, state.detected.key, ev.y));
+    check = motion.fix(ev.x, ev.z, ev.t, true, false, liveWalls(ev));
     if (!check && Date.now() - ev.t > 5000) return; // too old to say where the character is now
   } else if (Date.now() - ev.t > 5000) return;
   truePosition(ev.x, ev.y, ev.z, ev.t);
@@ -938,6 +961,7 @@ function gamePosition(ev) {
   const est = check ? motion.estimate() : null;
   if (est) { state.player.x = est.x; state.player.z = est.z; state.player.r = est.r; } // moved on since the line was written
   send('player', { player: state.player, trail: state.trail });
+  if (check) showLocalWalls();
   recordCheck('game log', check, null);
 }
 
@@ -963,6 +987,7 @@ function handleLogEvent(ev, live) {
     // the raid is over: what the mouse and the keys do from here on is the menu or the hideout
     if (state.raid.startT && !state.raid.endT && ev.t >= state.raid.startT) {
       state.raid.endT = ev.t;
+      geometry.reset();
       if (facing) facing.reset();
       if (motion) motion.reset();
       track.reset();
@@ -986,21 +1011,16 @@ function handleLogEvent(ev, live) {
     const previous = state.detected;
     if (ev.kind === 'scene') {
       state.raid = freshRaid(ev.t);          // a new raid: side and exits are not known yet
+      resetTracking();
       clearTimeout(panel.timer);
       panel.at = 0;
       panel.info = null;
-      if (facing) facing.reset();
-      if (motion) motion.reset();
-      track.reset();
-      progress.reset();
-      state.lastFix = null;
       if (live) clearPack(); else state.pack = null;
     } else noteCharacter(state.raid, ev, raidProfiles);
-    const found = ev.kind === 'scene' ? data.resolveScene(ev.scene) : data.resolveNameId(ev.nameId);
+    const found = detectMap(data, ev, previous, !!state.raid.sceneT);
     if (!found) {
       if (ev.kind === 'scene') {
-        state.detected = state.player = null;
-        state.trail = [];
+        state.detected = null;
         if (live) { send('map', { map: mapInfo() }); send('player', { player: null, trail: [] }); }
       }
       if (live) send('raid', { raid: raidInfo() });
@@ -1008,12 +1028,14 @@ function handleLogEvent(ev, live) {
     }
     const newRaid = ev.kind === 'scene';
     const before = currentMapKey();
-    setDetected(found, ev.t, newRaid);
+    const changed = previous?.key !== found.key || previous?.preset !== found.preset;
+    if (!newRaid && changed) resetTracking();
+    state.detected = { ...found, t: newRaid || !previous ? ev.t : previous.t };
     settleSpawnSide();
     if (live) {
       if (newRaid && !store.data.autoMap) { store.data.autoMap = true; store.save(); send('settings', { settings: store.data }); }
       if (newRaid && store.data.raidShow !== false && win && !win.isDestroyed() && !win.isVisible()) { raidAuto.shown = true; showWindow(false); } // the map is loading: here is the minimap
-      if (newRaid || currentMapKey() !== before || !previous || previous.apiMapId !== found.apiMapId) {
+      if (newRaid || changed || currentMapKey() !== before || previous?.apiMapId !== found.apiMapId) {
         send('map', { map: mapInfo() });
         send('player', { player: state.player, trail: state.trail });
       }
@@ -1061,7 +1083,7 @@ function startScreens() {
       // a fresh screenshot: the true heading and position, from a moment before the file appeared
       lag = shotLag(pos.t);
       const before = facing ? facing.base : null;
-      const { turn, moved: check } = correctPose(facing, motion, pos, lag.ms, wallsAt(collisionMaps, state.detected?.key, pos.y));
+      const { turn, moved: check } = correctPose(facing, motion, pos, lag.ms, liveWalls(pos, true));
       moved = check;
       const liveYaw = facing?.yaw();
       if (liveYaw != null) state.player.q = quatOfYaw(liveYaw);
@@ -1074,6 +1096,7 @@ function startScreens() {
       track.add(est.x, est.z, Date.now(), facing?.A);
     }
     send('player', { player: state.player, trail: state.trail });
+    if (moved) showLocalWalls();
     const began = noteStart(pos);
     if (settleSpawnSide(pos) || began) send('raid', { raid: raidInfo() });
     if (fresh) {
@@ -1092,9 +1115,14 @@ async function startLogs(forceRescan) {
   state.paths.logs = dir;
   state.paths.logsOk = dirOk(dir);
   replayEvents = [];
-  if (motion?.walls.length) motion.reset();
-  state.detected = null;
-  if (!state.paths.logsOk) { rebuildQuestState(); return; }
+  if (!state.paths.logsOk) {
+    state.detected = null;
+    state.raid = freshRaid(0);
+    resetTracking();
+    send('player', { player: null, trail: [] });
+    rebuildQuestState();
+    return;
+  }
 
   const cacheFile = path.join(app.getPath('userData'), 'mapdata', 'log-events.json');
   let cache = {};
@@ -1120,13 +1148,13 @@ async function startLogs(forceRescan) {
 
   // Only this scene's location can supply the map variant (day / night, level range).
   // Never apply the previous map's rules to a scene we could not recognise.
-  for (let i = replayEvents.length - 1; i >= 0; i--) {
-    const ev = replayEvents[i];
-    if (ev.kind !== 'scene' && ev.kind !== 'location') continue;
-    const found = ev.kind === 'scene' ? data.resolveScene(ev.scene) : data.resolveNameId(ev.nameId);
-    if (found) state.detected = { ...found, t: state.raid.sceneT || ev.t };
-    if (found || ev.kind === 'scene') break;
+  const found = lastMap(data, replayEvents);
+  if (previous.sceneT !== state.raid.sceneT || previous.startT !== state.raid.startT ||
+      previous.endT !== state.raid.endT || state.detected?.key !== found?.key || state.detected?.preset !== found?.preset) {
+    resetTracking();
+    if (state.ready) { clearPack(); send('player', { player: null, trail: [] }); }
   }
+  state.detected = found;
   restoreRaidNow(previous);
   if (state.raid.firstPos) noteStart(state.raid.firstPos);
   settleSpawnSide();
@@ -1343,14 +1371,15 @@ function onHotkey(name) {
 
 const SETTABLE = new Set([
   'opacity', 'alwaysOnTop', 'locked', 'autoMap', 'modeOverride', 'follow', 'rotate', 'style', 'language', 'trashScreenshots',
-  'myExits', 'liveFacing', 'liveMove', 'autoShot', 'autoShotSeconds', 'autoShotTrash', 'autoShotSmart', 'marker', 'packMark', 'exitRead', 'autoQuests',
+  'myExits', 'liveFacing', 'liveMove', 'liveGeometry', 'autoShot', 'autoShotSeconds', 'autoShotTrash', 'autoShotSmart', 'marker', 'packMark', 'exitRead', 'autoQuests',
   'placeZoom', 'spawnSeconds', 'raidShow', 'startWithWindows', 'compact', 'raidView', 'indoorZoom', 'exitList', 'questFilter.trader', 'questFilter.loyalty',
   'show.pmc', 'show.scav', 'show.shared', 'show.exitsExtra', 'show.exitsUnlisted', 'show.clock', 'show.transits', 'show.spawns', 'show.bosses', 'show.labels', 'show.questLabels', 'show.extractLabels', 'show.trail', 'show.edges', 'show.route', 'nearAlert', 'nearMeters',
-  'hotkeys.toggle', 'hotkeys.lock', 'hotkeys.zoomIn', 'hotkeys.zoomOut', 'hotkeys.nextTarget', 'hotkeys.side',
+  'show.walls', 'hotkeys.toggle', 'hotkeys.lock', 'hotkeys.zoomIn', 'hotkeys.zoomOut', 'hotkeys.nextTarget', 'hotkeys.side',
 ]);
 
 function applySetting(key, value) {
   if (!SETTABLE.has(key)) return false;
+  if ((key === 'liveGeometry' || key === 'show.walls') && typeof value !== 'boolean') return false;
   if (key === 'opacity') value = Math.min(1, Math.max(0.25, +value || 1));
   if (key === 'autoShotSeconds') value = Math.min(120, Math.max(5, Math.round(+value) || 10));
   if (key === 'style') value = value === 'tile' ? 'tile' : 'svg';
@@ -1364,6 +1393,8 @@ function applySetting(key, value) {
   setPath(store.data, key, value);
   store.save();
 
+  if (key === 'liveGeometry' || key === 'liveMove') reloadGeometry();
+  if (key === 'show.walls') showLocalWalls();
   if (key === 'opacity' && win) win.setOpacity(value);
   else if (key === 'alwaysOnTop') { assertOnTop(); buildTrayMenu(); }
   else if (key === 'locked') applyLock();
@@ -1730,6 +1761,7 @@ function registerIpc() {
     maps: data.mapList(),
     map: mapInfo(),
     player: state.player,
+    wallLayer: wallLayer.layer,
     trail: state.trail,
     status: statusInfo(),
     raid: raidInfo(),
@@ -1860,6 +1892,23 @@ function registerIpc() {
   });
 
   ipcMain.handle('mm:choose-dir', async (e, kind) => {
+    if (kind === 'geometry' || kind === 'geometry-default') {
+      let dir = null;
+      if (kind === 'geometry') {
+        const res = await dialog.showOpenDialog(win, {
+          title: 'Choose the indexed geometry folder containing manifest.json, maps and index',
+          defaultPath: geometry.status().root || undefined, properties: ['openDirectory'],
+        });
+        if (res.canceled || !res.filePaths[0]) return null;
+        dir = res.filePaths[0];
+        if (!catalog(dir)) return false;
+      }
+      store.data.geometryDir = dir;
+      store.save();
+      reloadGeometry();
+      send('settings', { settings: store.data });
+      return true;
+    }
     if (kind === 'controls' || kind === 'controls-default') {
       let dir = null;
       if (kind === 'controls') {
@@ -1956,6 +2005,12 @@ async function boot() {
   try { collisionMaps = readCollisionMaps(userData); }
   catch (e) { console.warn('Ignoring collisions.json:', e.message); }
   store = new JsonFile(path.join(userData, 'settings.json'), DEFAULTS);
+  geometry = new LiveGeometry(defaultFolders(userData, __dirname, app.isPackaged && process.execPath), () => {
+    if (!state.ready || quitting) return;
+    if (geometry.state !== 'active') showLocalWalls();
+    send('status', { status: statusInfo() });
+  });
+  geometry.configure(store.data.geometryDir);
   // 26 Dec 2026: the raid view became "by map". A stored 160 was the old default, never a choice.
   if (store.data.raidViewV !== 2) { if (store.data.raidView === 160) store.data.raidView = 'auto'; store.data.raidViewV = 2; store.save(); }
   userFile = new JsonFile(path.join(userData, 'quests.json'), { manual: {}, done: {} });
@@ -2048,6 +2103,8 @@ if (!TEST && !app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
   app.on('before-quit', () => { quitting = true; });
   app.on('will-quit', () => {
+    wallLayer.update(null);
+    geometry?.reset();
     globalShortcut.unregisterAll();
     if (logs) logs.stop();
     if (shots) shots.stop();

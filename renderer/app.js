@@ -51,6 +51,7 @@
     route: null,  // the quest route of the map on screen (see src/route.js and renderer/route.js)
     index: null,
     player: null,
+    wallLayer: null,
     trail: [],         // the path up to the last true position, corrected
     live: [],          // the estimated path since then
     status: null,
@@ -235,6 +236,7 @@
     view.setOptions(viewOptions());
     // in a raid the window opens at the chosen raid view; the zoom set by hand is for browsing
     view.setMap(bundle, raidHere() && raidSpan() > 0 ? null : S.settings.zoom[key]);
+    view.setWalls(S.wallLayer?.key === key ? S.wallLayer : null);
     view.setPlayer(playerHere(), playerHere() ? S.trail : [], S.live);
     rebuildItems();
     raidViewCheck();
@@ -984,6 +986,24 @@
       setState($('s-motion-state'), null, !st.motion.on ? 'Off' : 'Running: ' + (sp.walk ? f(sp.walk) : d.walk.toFixed(1) + ' m/s (assumed)') + ' \u00b7 sprinting: ' + (sp.sprint ? f(sp.sprint) : d.sprint.toFixed(1) + ' m/s (assumed)') +
         (c ? ' \u00b7 last check: ' + Math.round(c.off) + ' m off after ' + Math.round(c.moved) + ' m' : '') + ring);
     }
+    if (st.geometry) {
+      const g = st.geometry, node = $('s-geometry-state');
+      const count = g.count + (g.count === 1 ? ' layout' : ' layouts');
+      const active = s.liveGeometry && s.liveMove;
+      const name = g.preset ? g.preset.replace(/-/g, ' ').replace(/\b[a-z]/g, c => c.toUpperCase()) : 'this scene';
+      document.querySelector('[data-set="show.walls"]').disabled = !active;
+      const message = !s.liveMove ? 'Movement tracking is off'
+        : g.state === 'manual' ? 'Using custom walls from collisions.json'
+        : !s.liveGeometry ? 'Local geometry is off'
+        : !g.count ? (s.geometryDir ? 'Check the selected geometry folder' : 'No indexed geometry found')
+        : g.state === 'error' ? 'Rebuild the index for ' + name
+        : g.state === 'uncertain' ? 'Waiting for a clear floor position on ' + name
+        : g.state === 'missing' ? 'No local geometry for ' + name
+        : g.state === 'active' ? 'Loaded ' + name + (g.partial ? ' (partial)' : '') + ' · ' + count
+        : count + ' ready · waiting for a position';
+      setState(node, active && g.state === 'error' ? false : active && g.state === 'active' ? true : null, message);
+      node.title = g.root || s.geometryDir || '';
+    }
     if (st.corrections) {
       // every big correction is kept with when and why (also in accuracy.jsonl)
       const WHY = {
@@ -1096,7 +1116,9 @@
     $('s-lock').addEventListener('click', () => { closePanels(); mm.windowAction('lock'); });
     document.querySelectorAll('#s-body [data-dir]').forEach((b) => b.addEventListener('click', async () => {
       const result = await mm.chooseDir(b.dataset.dir);
-      if (result === false) toast('Choose a folder containing a readable Tarkov Control.ini', 6000);
+      if (result === false) toast(b.dataset.dir === 'geometry'
+        ? 'Choose the indexed geometry folder with manifest.json, maps and index.'
+        : 'Choose a folder containing a readable Tarkov Control.ini', 6000);
     }));
     $('s-rescan').addEventListener('click', async (e) => {
       e.target.disabled = true;
@@ -1223,6 +1245,10 @@
         if (!$('panel-settings').hidden) syncSettings();
         await loadMap();
         break;
+      case 'walls':
+        S.wallLayer = msg.layer;
+        view.setWalls(msg.layer?.key === S.map.key ? msg.layer : null);
+        break;
       case 'player':
         S.player = msg.player;
         S.trail = msg.trail || [];
@@ -1319,6 +1345,7 @@
     S.maps = init.maps;
     S.map = init.map;
     S.player = init.player;
+    S.wallLayer = init.wallLayer;
     S.trail = init.trail || [];
     S.status = init.status;
     S.raid = init.raid || null;

@@ -132,6 +132,7 @@
       this.floorTiles = new TileLayer(this.imagery);
       this.floorTiles.el.classList.add('mm-floor-tiles');
       this.vec = svgEl('svg', 'mm-vec');
+      this.wallPath = svgEl('path', 'mm-walls');
       this.zonesG = svgEl('g');
       this.trailLine = svgEl('polyline', 'mm-trail');
       this.targetLine = svgEl('line', 'mm-tline');
@@ -140,7 +141,7 @@
       this.estLine = svgEl('polyline', 'mm-est-line'); // the estimated path since the last true position
       this.estRing = svgEl('circle', 'mm-est-ring'); // how far off the estimate may be
       this.friendRings = svgEl('g');
-      this.vec.append(this.zonesG, this.friendRings, this.routeEdge, this.routeLine, this.trailLine, this.estLine, this.estRing, this.targetLine);
+      this.vec.append(this.wallPath, this.zonesG, this.friendRings, this.routeEdge, this.routeLine, this.trailLine, this.estLine, this.estRing, this.targetLine);
       this.markersEl = el('div', 'mm-markers');
       this.playerEl = el('div', 'mm-player');
       // two looks: a dot with the field of view fading out in front of it, or an arrow
@@ -247,6 +248,7 @@
       this.items = [];
       this.target = null;
       this.player = null;
+      this.setWalls(null);
       this.trail = [];
       this.live = [];
       this.setFriends([]); // positions on another map
@@ -490,9 +492,37 @@
       this.layout();
     }
 
+    // Project the private, local wall segments once. The existing map transform
+    // handles heading, zoom and pan for both satellite and drawing views.
+    setWalls(layer) {
+      this.wallLayer = this.proj ? layer : null;
+      if (!this.wallLayer) {
+        this.wallPath.removeAttribute('d');
+        return;
+      }
+      this.wallFloor = Geo.floorForPoint(this.def, layer);
+      const d = [], coords = layer.lines;
+      for (let i = 0; i < coords.length; i += 4) {
+        const a = this.proj.project(coords[i], coords[i + 1]);
+        const b = this.proj.project(coords[i + 2], coords[i + 3]);
+        d.push('M', a[0], a[1], 'L', b[0], b[1]);
+      }
+      this.wallPath.setAttribute('d', d.join(' '));
+      this.placeWalls();
+    }
+
+    placeWalls() {
+      const w = this.wallLayer, p = this.player;
+      if (!w) return;
+      const visible = p && this.opts.show.walls && this.wallFloor === this.floor &&
+        Math.hypot(w.x - p.x, w.z - p.z) <= w.radius;
+      this.wallPath.style.display = visible ? '' : 'none';
+    }
+
     // The arrow, the margin around an estimated position and the line to the destination.
     placePlayer() {
       if (!this.proj) return;
+      this.placeWalls();
       const pl = this.player;
       if (!pl) {
         this.playerEl.style.display = 'none';

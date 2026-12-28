@@ -90,6 +90,7 @@ button { cursor: pointer; }
 .mm-tile.on { opacity: 1; }
 .mm-tiles.mm-dim { opacity: .45; }
 .mm-vec { position: absolute; overflow: visible; pointer-events: none; }
+.mm-walls { fill: none; stroke: #77f1df; stroke-width: 1.4; stroke-linecap: round; opacity: .8; vector-effect: non-scaling-stroke; }
 .mm-zone { fill: rgba(255, 210, 63, 0.10); stroke: var(--quest); stroke-opacity: .6; stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 .mm-zone.tracked { fill: rgba(255, 210, 63, 0.22); stroke-opacity: 1; stroke-width: 2; stroke-dasharray: none; }
 .mm-zone.off { opacity: .4; }

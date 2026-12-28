@@ -20,6 +20,14 @@ function velocityOf(motion, yaw) {
   const vx = (Math.sin(a) * f + Math.cos(a) * s) * v, vz = (Math.cos(a) * f - Math.sin(a) * s) * v;
   // Only constrain velocity at contact. A whole second of lookahead would
   // slow the marker before the player actually reached the wall.
+  if (motion.pos && motion.walls.guide) {
+    const before = motion.run.assist;
+    const jumping = !!(k & KEY.jump) || (motion.jumpedAt != null && motion.jumpedAt >= motion.anchor.t);
+    const after = motion.walls.guide(motion.pos, vx * 0.001, vz * 0.001, motion.run, jumping);
+    // Neither a failed read nor the removal of an old correction is player motion.
+    if (!after || after.releasing || after.done) return [vx, vz];
+    return [vx + ((after?.x || 0) - (before?.x || 0)) * 1000, vz + ((after?.z || 0) - (before?.z || 0)) * 1000];
+  }
   const end = constrain(motion.pos, vx * 0.001, vz * 0.001, motion.walls);
   return end ? [(end.x - motion.pos.x) * 1000, (end.z - motion.pos.z) * 1000] : [vx, vz];
 }

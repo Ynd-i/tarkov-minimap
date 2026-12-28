@@ -2,11 +2,15 @@
 // Offline replay of mousewatch trace.log recordings. No game, input or settings writes.
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseArgs } = require('node:util');
 const { SHOT_LAG_MS } = require('../src/facing');
 const { KEY } = require('../src/motion');
 const { createTracker, turnView, correctPose } = require('../src/tracking');
 const { parseScreenshotName } = require('../renderer/geo');
 const { readCollisionMaps, wallsAt } = require('../src/collisions');
+const { openIndex } = require('../src/tgeo-index');
+const { createPhotoGeometry } = require('../src/map-geometry');
+const { wallAssist } = require('../src/wall-assist');
 
 function makeTracker(saved) {
   const { facing, motion } = createTracker(saved, {
@@ -48,13 +52,13 @@ function replay(lines, saved, lags, interval = 0, wallsFor) {
       const fix = { ...pos, t: file };
       const { turn, moved: check } = correctPose(facing, motion, fix, lag);
       if (candidate) {
-        const walls = wallsFor(pos.y);
+        const walls = wallsFor(pos.y, pos);
         const { moved } = correctPose(candidate.facing, candidate.motion, fix, lag, walls);
         // The previous fix chose the obstacles for the interval we just measured.
         if (sawInput && check?.err != null && moved?.err != null) {
-          rows.push({ before: check.err, after: moved.err, contact: !!moved.collided, mapped });
+          rows.push({ before: check.err, after: moved.err, contact: !!(moved.collided || moved.assisted), mapped });
         }
-        if (moved) mapped = walls.length > 0;
+        if (moved) mapped = !Array.isArray(walls) || walls.length > 0;
       } else if (turn && check?.err != null) rows.push({
         dt: file - lastShot, error: check.err, angle: Math.abs(turn.off), went: check.went,
         off: turn.off, predicted: turn.turned, why: turn.why, k: facing.k,
@@ -86,14 +90,19 @@ function stats(values) {
   return [median, values[Math.ceil(values.length * 0.9) - 1]].map(v => v.toFixed(2)).join('/');
 }
 
-function comparison(rows) {
+function comparison(rows, indexed = false) {
   const saved = rows.map(r => r.before - r.after);
-  return {
+  const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
+  const metrics = {
     pairs: rows.length, mapped: rows.filter(r => r.mapped).length, contacts: rows.filter(r => r.contact).length,
     'before p50/p90 m': stats(rows.map(r => r.before)), 'after p50/p90 m': stats(rows.map(r => r.after)),
-    'mean saved m': (saved.reduce((a, b) => a + b, 0) / rows.length).toFixed(2),
+    ...(indexed ? {
+      meanBeforeM: mean(rows.map(r => r.before)), meanAfterM: mean(rows.map(r => r.after)), meanSavedM: mean(saved),
+    } : { 'mean saved m': mean(saved).toFixed(2) }),
     improved: saved.filter(m => m > 0.01).length, worse: saved.filter(m => m < -0.01).length,
   };
+  if (indexed) metrics.unchanged = rows.length - metrics.improved - metrics.worse;
+  return metrics;
 }
 
 function summary(rows) {
@@ -104,9 +113,26 @@ function summary(rows) {
     'position p50/p90 (m)': stats(moves.map(r => r.error)), '>10 m': moves.filter(r => r.error > 10).length };
 }
 
+function sessionMap(file) {
+  const sessions = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) ||
+      Object.values(sessions).some(key => typeof key !== 'string' || !key)) {
+    throw new Error('Expected a JSON object mapping session folder names to exact geometry presets');
+  }
+  return sessions;
+}
+
 function main(args) {
-  const compare = args.includes('--compare');
-  const [root = path.join(process.env.APPDATA || '.', 'Tarkov Minimap'), seconds = 0] = args.filter(a => a !== '--compare');
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    compare: { type: 'boolean' }, geometry: { type: 'string' }, sessions: { type: 'string' }, json: { type: 'boolean' },
+  } });
+  const indexed = !!values.geometry;
+  if (positionals.length > 2 || values.geometry === '' || values.sessions === '' ||
+      (values.sessions && !indexed) || (indexed && values.compare)) {
+    throw new Error('Usage: replay-tracking.js [data-folder] [seconds] [--compare | --geometry import-dir [--sessions file.json]] [--json]');
+  }
+  const compare = values.compare || indexed;
+  const [root = path.join(process.env.APPDATA || '.', 'Tarkov Minimap'), seconds = 0] = positionals;
   const interval = Number(seconds) * 1000;
   if (!Number.isFinite(interval) || interval < 0) throw new Error('Supply a non-negative interval in seconds');
   if (!fs.existsSync(path.join(root, 'recordings')) || !fs.existsSync(path.join(root, 'settings.json'))) {
@@ -116,34 +142,68 @@ function main(args) {
   const saved = JSON.parse(read('settings.json'));
   const lags = fs.existsSync(path.join(root, 'accuracy.jsonl'))
     ? read('accuracy.jsonl').trim().split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(r => r.lag != null) : [];
-  const config = compare && readCollisionMaps(root);
-  const summarize = compare ? comparison : summary;
-  const all = [], table = Object.create(null);
-  for (const dir of fs.readdirSync(path.join(root, 'recordings'))) {
+  const config = compare && !values.sessions && readCollisionMaps(root);
+  const sessions = values.sessions ? sessionMap(values.sessions) : config?.sessions;
+  const summarize = compare ? rows => comparison(rows, indexed) : summary;
+  const all = [], table = Object.create(null), unavailable = Object.create(null);
+  const dirs = fs.readdirSync(path.join(root, 'recordings'));
+  function skip(dir, reason) {
+    unavailable[dir] = reason;
+    console.warn(dir, 'unavailable,', reason);
+  }
+  if (indexed) {
+    for (const dir of Object.keys(sessions)) if (!dirs.includes(dir)) skip(dir, 'missing recording directory');
+  }
+  for (const dir of dirs) {
     const name = path.join('recordings', dir, 'trace.log');
+    let index;
     try {
       if (!fs.existsSync(path.join(root, name))) {
-        if (compare) console.warn(dir, 'unavailable, missing trace.log');
+        if (compare) skip(dir, 'missing trace.log');
         continue;
       }
-      const key = compare && config.sessions[dir];
-      if (compare && (!Object.hasOwn(config.sessions, dir) || !config.maps[key]?.length)) {
-        throw new Error('missing session or map in collisions.json');
+      const key = compare && Object.hasOwn(sessions, dir) && sessions[dir];
+      let wallsFor;
+      if (indexed) {
+        if (!key) throw new Error('missing session-to-preset mapping');
+        try { index = openIndex(values.geometry, key); }
+        catch (e) {
+          if (e.code === 'ENOENT') throw new Error('missing geometry or index for ' + key);
+          throw e;
+        }
+        wallsFor = (_y, pos) => {
+          const geometry = createPhotoGeometry(index, pos);
+          return geometry?.startable(pos.x, pos.z) ? wallAssist(geometry) : [];
+        };
+      } else if (compare) {
+        if (!key || !config.maps[key]?.length) throw new Error('missing session or map in collisions.json');
+        wallsFor = y => wallsAt(config, key, y);
       }
-      const wallsFor = compare ? y => wallsAt(config, key, y) : null;
       const rows = replay(read(name).split(/\r?\n/), saved, lags, interval, wallsFor);
       if (compare && !rows.length) throw new Error('no usable input and screenshot pairs');
-      if (compare && !rows.some(r => r.mapped)) throw new Error('no matching floor in collisions.json');
+      // Include intervals that receive no assistance in the indexed comparison:
+      // support and overlap screening are part of the live prediction.
+      if (values.compare && !rows.some(r => r.mapped)) throw new Error('no matching floor in collisions.json');
+      if (indexed && rows.length && !rows.some(r => r.mapped)) console.warn(dir, 'no supported, clear starts in', key);
       if (!rows.length) continue;
-      table[dir] = summarize(rows);
+      table[dir] = indexed ? { preset: key, ...summarize(rows) } : summarize(rows);
       all.push(...rows);
     } catch (e) {
       if (!compare) throw e;
-      console.warn(dir, 'unavailable,', e.message);
-    }
+      skip(dir, e.message);
+    } finally { index?.close(); }
   }
   if (compare && !all.length) throw new Error('Comparison unavailable. No mapped recording pairs.');
-  console.table({ ...table, total: summarize(all) });
+  const total = summarize(all);
+  if (values.json) {
+    console.log(JSON.stringify({ mode: indexed ? 'geometry' : compare ? 'manual' : 'baseline',
+      intervalSeconds: interval / 1000, sessions: table, total, unavailable }));
+  } else {
+    if (indexed) for (const row of [...Object.values(table), total]) {
+      for (const key of ['meanBeforeM', 'meanAfterM', 'meanSavedM']) row[key] = row[key].toFixed(4);
+    }
+    console.table({ ...table, total });
+  }
   if (compare && !all.some(r => r.contact)) console.warn('No predicted wall contacts in the compared pairs.');
 }
 

@@ -122,6 +122,10 @@
       <label class="row"><span>Move my marker with the movement keys between screenshots</span><input type="checkbox" class="sw" data-set="liveMove"></label>
       <div class="row"><span class="state" id="s-motion-state"></span></div>
       <div class="row"><span class="state" id="s-why-state"></span></div>
+      <label class="row"><span>Use local walls to guide my marker</span><input type="checkbox" class="sw" data-set="liveGeometry"></label>
+      <label class="row"><span>Draw wall outlines within 16 m of my last fix</span><input type="checkbox" class="sw" data-set="show.walls"></label>
+      <div class="row"><span class="state" id="s-geometry-state"></span><span class="btns"><button class="btn" data-dir="geometry">Choose folder</button><button class="btn" data-dir="geometry-default">Auto</button></span></div>
+      <p class="note">Uses the last confirmed floor. The marker can slide along walls and adjusts by up to 1.5 m. Doors, vaults and stairs can still fool it. A fresh screenshot resets the estimate.</p>
       <label class="row"><span>Take the screenshots for me while in a raid</span><input type="checkbox" class="sw" data-set="autoShot"></label>
       <label class="row"><span>Only when my position or facing has become uncertain</span><input type="checkbox" class="sw" data-set="autoShotSmart"></label>
       <label class="row"><span>At most</span>

@@ -46,7 +46,11 @@ function entry(p, d, min, max, q, across, lo, hi) {
 // Sweep to the first face and slide the remaining distance along it. A
 // second contact can only stop the other component.
 function constrain(pos, dx, dz, walls) {
-  if (!walls.length || !pos) return null;
+  if (!pos) return null;
+  // The private map index supplies local segments on demand. Hand-authored
+  // boxes and the drawing simulator keep their original sweep below.
+  if (!Array.isArray(walls)) return walls.constrain(pos, dx, dz);
+  if (!walls.length) return null;
   let { x, z } = pos;
   for (let pass = 0; pass < 2; pass++) {
     let tx = 1, tz = 1, edgeX, edgeZ;
@@ -70,4 +74,4 @@ function constrain(pos, dx, dz, walls) {
   return { x, z };
 }
 
-module.exports = { readCollisionMaps, wallsAt, constrain };
+module.exports = { readCollisionMaps, wallsAt, constrain, HALF_WIDTH };

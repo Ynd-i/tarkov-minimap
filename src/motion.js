@@ -90,6 +90,7 @@ class MotionModel extends EventEmitter {
     this.armedAt = null;      // tap-to-sprint: a tap while not running forward
     this.breath = 0;          // seconds of sprinting not yet rested off
     this.keys = 0;
+    this.jumpedAt = null;
     this.last = null;         // time the model was last advanced to
     this.histFrom = null;     // steps are complete from this time on
     this.steps = [];          // recent movement, so that a late fix can be put where it belongs
@@ -117,6 +118,7 @@ class MotionModel extends EventEmitter {
     this.anchor = null; this.pos = null; this.run = emptyRun(); this.steps = [];
     this.walls = [];
     this.slowSample = null;
+    this.jumpedAt = null;
     this.sprintOn = false; this.armedAt = null; this.breath = 0;
     this.sprint = null;
     this.stance = 'stand'; this.slow = false; this.aimOn = false; // a raid starts upright
@@ -184,7 +186,7 @@ class MotionModel extends EventEmitter {
     if (!quiet) {
       if (this.fired('duck', was)) this.stance = this.stance === 'crouch' ? 'stand' : 'crouch';
       if (this.fired('prone', was)) this.stance = this.stance === 'prone' ? 'stand' : 'prone';
-      if (this.fired('jump', was)) this.stance = 'stand';
+      if (this.fired('jump', was)) { this.stance = 'stand'; this.jumpedAt = t; }
       if (this.fired('walk', was)) this.slow = !this.slow;
       if (this.fired('aim', was)) {
         this.aimOn = !this.aimOn;
@@ -297,7 +299,8 @@ class MotionModel extends EventEmitter {
     if (!f && !s) return false;
     const kind = sprinting ? 'sprint' : 'walk';
     const pace = this.pace(sprinting);
-    const step = { t, dt, kind, pace, f, s, fwd: f > 0, sprint: f > 0 ? this.sprint : null, c: this.heading.source?.C, a: this.heading.source?.A,
+    const step = { t, dt, kind, pace, f, s, fwd: f > 0, jump: !!(k & KEY.jump), jumpedAt: this.jumpedAt,
+      sprint: f > 0 ? this.sprint : null, c: this.heading.source?.C, a: this.heading.source?.A,
       ux: 0, uz: 0, turn: 0, blind: false, extra: 0, winded: false };
     this.orient(step);
     if (sprinting) {
@@ -326,7 +329,12 @@ class MotionModel extends EventEmitter {
       const dx = step.ux * v, dz = step.uz * v;
       let travelled = dist;
       if (sign > 0) {
-        const end = constrain(this.pos, dx, dz, this.walls);
+        if (this.walls.guide) {
+          step.beforeAssist = this.run.assist;
+          const jumped = step.jump || (step.jumpedAt != null && step.jumpedAt >= this.anchor.t);
+          this.run.assist = this.walls.guide(this.pos, dx, dz, this.run, jumped);
+        }
+        const end = this.walls.guide ? null : constrain(this.pos, dx, dz, this.walls);
         step.hit = end && { ...this.pos, distance: Math.hypot(end.x - this.pos.x, end.z - this.pos.z) };
         if (end) this.pos = end;
         else { this.pos.x += dx; this.pos.z += dz; }
@@ -334,6 +342,7 @@ class MotionModel extends EventEmitter {
         this.pos.x = step.hit.x;
         this.pos.z = step.hit.z;
       } else {
+        if (this.walls.guide) this.run.assist = step.beforeAssist;
         this.pos.x -= dx; this.pos.z -= dz;
       }
       if (step.hit) {
@@ -386,8 +395,9 @@ class MotionModel extends EventEmitter {
       const ex = then.x - this.anchor.x, ez = then.z - this.anchor.z, dx = x - this.anchor.x, dz = z - this.anchor.z;
       const said = Math.hypot(ex, ez), went = Math.hypot(dx, dz);
       const bend = said > 3 && went > 3 ? (Math.atan2(ex * dz - ez * dx, ex * dx + ez * dz) * 180) / Math.PI : null;
-      check = { moved: Math.max(0, run.len), err: Math.hypot(then.x - x, then.z - z), r: est ? est.r : 0, secs: (t - this.anchor.t) / 1000, said, went, bend, parts: est ? Object.assign({}, est.parts) : null };
+      check = { moved: Math.max(0, run.len), err: Math.hypot(est.x - x, est.z - z), r: est.r, secs: (t - this.anchor.t) / 1000, said, went, bend, parts: Object.assign({}, est.parts) };
       check.collided = run.contacts > 0;
+      if (run.assist?.contact) check.assisted = true;
       // what the ring should have been: remember how the miss compared with the unscaled margin
       if (learn !== false && est && est.r0 > 0 && check.moved >= 5 && check.secs <= 40) {
         this.ratios.push(Math.round(Math.min(5, check.err / est.r0) * 100) / 100);
@@ -547,8 +557,9 @@ class MotionModel extends EventEmitter {
     if (!this.pos) return null;
     const moved = this.run.len + this.run.blind;
     const r0 = moved > 0.5 || this.run.contacts ? Math.min(400, marginOf(this.run)) : 0;
-    return { x: this.pos.x, z: this.pos.z, r: r0 ? Math.max(RING.floor, this.scale * r0) : 0, r0, parts: this.run.parts, moved: this.run.len,
-      blocked: this.moving() && !!this.steps.at(-1)?.hit };
+    const offset = this.walls.guide && this.run.assist;
+    return { x: this.pos.x + (offset?.x || 0), z: this.pos.z + (offset?.z || 0), r: r0 ? Math.max(RING.floor, this.scale * r0) : 0, r0, parts: this.run.parts, moved: this.run.len,
+      blocked: this.moving() && !!(this.steps.at(-1)?.hit || offset?.blocked) };
   }
 }
 

@@ -9,7 +9,17 @@ friends are.
 Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole folder and open
 `Tarkov Minimap.exe`. The first launch needs an internet connection to download map data.
 
-## What's new in v0.1.4
+## What's new in v0.1.5
+
+- **Settings > Facing > Use local walls to guide my marker** uses an indexed
+  export from your PC. It lets the marker slide along obstacles and limits
+  changes to 1.5 m. Turn on **Draw wall outlines** to see a 16 m area around
+  the last fix. Both features require movement tracking and a matching floor.
+- The [spawn check](#check-player-starts-against-the-export) tests published
+  player starts and optional local scene markers against every available layout.
+  The portable app includes the reader. Geometry and recordings stay private.
+
+## Changes in v0.1.4
 
 - The exit list for the current raid takes priority over saved numbers and spawn estimates.
   The minimap separates PMC and Scav exits and keeps ambiguous spawn sides visible.
@@ -275,8 +285,8 @@ It cannot reproduce runtime changes, all door states or exact cooked physics
 shapes. The lab samples 17 horizontal slices from 0.10 to 1.70 m above the
 floor in a 32 m window and uses the same box approximation as the drawing
 tests. Slopes can look like walls and small objects can fall between slices.
-The simulated player and tracker share these obstacles. Agreement tests the
-pipeline, not accuracy in a raid. The live minimap does not load these files.
+The simulated player and tracker in this single-map check share these obstacles.
+The live minimap uses a separate triangle index, described below.
 
 #### Build the exporter
 
@@ -293,12 +303,89 @@ Each file begins with ASCII `TGEO` and three little-endian uint32 values for ver
 vertex count and triangle count. Float32 XYZ triples precede zero-based uint32
 triangle index triples.
 
-### Use known walls in a raid or replay
+### Use an indexed export in the minimap
 
-The app ships without verified collision maps. It keeps the original movement estimate
-when no walls match. Map artwork includes walkable floors and doorways, so the tracker
-uses only explicit obstacles in `collisions.json` next to `settings.json`. Restart the app
-after editing the file. A missing or invalid file leaves live collision tracking off.
+1. Unpack your private TGEO v1 export under `dist/lab/import` in the source
+   checkout. Run `npm run geometry:index -- --jobs 2` to build a local
+   `index/*.tidx` beside `maps/*.bin`. For another folder, pass it before
+   `--jobs`. Rebuild after replacing, re-extracting or touching the binaries.
+2. Restart the minimap or choose the folder containing `manifest.json`,
+   `maps` and `index` under **Settings > Facing**. **Auto** looks in
+   `%APPDATA%\Tarkov Minimap\geometry`, then `dist/lab/import` when running
+   from source. A portable copy also looks for `geometry` beside its EXE
+   and `lab/import` in the parent of the EXE's folder.
+3. Keep movement tracking and **Use local walls to guide my marker** on.
+   At the next fresh fix the settings panel shows the loaded scene, partial
+   coverage or why guidance is unavailable. The optional teal outlines show
+   nearby surfaces at that fix. They disappear on a different floor or when
+   you move outside the 16 m circle. The app ships with outlines off.
+
+The loaded scene selects the index, even when two variants use the same
+artwork. Factory Event and Laboratory Event use their own geometry over
+the base map. Browsing another map leaves tracking on the detected scene.
+Only one map is open at once. The reader checks index metadata and validates
+pages as it loads them. Missing or stale data, an unknown layout, an unsafe
+starting position or an unreadable page leaves the ordinary estimate available.
+
+Log corrections report a position near the feet. Screenshot coordinates
+describe the camera. For a screenshot the app looks for the nearest walkable
+surface 0.15–1.95 m below the camera. This only sets the height for wall tests.
+The minimap sweeps a 0.30 m radius along the step and slides past steep faces
+between 0.45 and 1.65 m above that plane. Static geometry cannot predict
+which doors are open, a change of floor, or whether the player vaults a rail.
+The marker correction stays within 1.5 m of the key-based estimate and fades
+when input conflicts with the wall, the player jumps or uncertainty grows.
+It never changes the reported fix, sprint state, or speed calibration.
+
+### Check player starts against the export
+
+With the indexes built, run the following in the source checkout.
+
+```sh
+npm run spt:data -- --fetch
+npm run geometry:spawns -- --fetch --manifest dist/lab/import/manifest.json
+npm run test:export -- --jobs 4
+```
+
+The first two commands cache the pinned SPT data and current regular, PvE
+and seasonal feeds. The collector keeps player-tagged starts, including
+duplicates across sources. Use `--build` in place of `--fetch` for an
+offline rebuild of the combined file.
+
+For layout-specific checks, including event variants without published
+starts, use the exporter's Python environment and the same game build.
+
+```sh
+python -B tools/geometry-export/spawn_markers.py
+npm run geometry:spawns -- --build --markers dist/lab/scene-markers.json --manifest dist/lab/import/manifest.json
+npm run test:export -- --jobs 4
+```
+
+The optional scan reads active scene markers and reports standard and co-op
+groups separately. Their player-category flags are unavailable. If event
+data is absent, any borrowed base-map probes appear in their own group.
+Each walk lasts two seconds at 3 m/s with 50 ms steps. A missing heading
+gets four cardinal directions. The scorer excludes overlapping and unsupported
+starts and records them for diagnosis. Floor support allows a walkable surface
+up to 1 m below or 0.25 m above a reported start.
+
+`dist/lab/real-spawn-check.json` contains per-source, per-layout and individual
+results. It compares unobstructed motion, a full collision stop and the bounded
+live marker with a separate solver on the same static triangles. Agreement
+checks the algorithm. Raid accuracy requires real positions.
+
+To compare recorded fixes, create a local JSON file mapping recording folder
+names to exact export names, for example `{"test-run":"factory-night"}`.
+Run `npm run replay -- "C:\path\to\Tarkov Minimap" --geometry dist/lab/import --sessions sessions.json`.
+Add a minimum interval in seconds after the data folder to test less frequent
+fixes. Add `--json` for aggregate metrics. No recordings or settings are changed.
+
+### Use hand-authored walls in a raid or replay
+
+Matching boxes in `collisions.json` next to `settings.json` take priority over
+indexed geometry for their map and height. These explicit obstacles retain the
+original hard stops and operate independently of the local geometry switch.
+Restart the app after editing the file. A missing or invalid file is ignored.
 
 This example uses a **fictional** map and session. Replace them with the detected map
 key, verified obstacle bounds and recording folder names.

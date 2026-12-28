@@ -26,6 +26,7 @@ const DEFAULTS = {
     clock: true,        // time left in the raid, from the game's own raid clock in its log
     exitsUnlisted: false, // on maps whose exit numbers are known: also the exits the game's own list leaves out (co-op, secret)
     labels: true, questLabels: true, extractLabels: true, trail: true, edges: true,
+    walls: false,        // show nearby indexed walls at the last confirmed position
     route: true,        // the order to do the quests in: numbered stops and the line through them
   },
   nearAlert: true,      // the window's border blinks when a quest place is near
@@ -49,6 +50,8 @@ const DEFAULTS = {
   myExits: true,        // keep only the exits this raid's character can use
   liveFacing: true,     // turn the arrow with the mouse between screenshots
   liveMove: true,       // advance the position between screenshots from the movement keys
+  liveGeometry: true,   // use indexed local geometry when a matching scene and floor are available
+  geometryDir: null,    // null = look for the local import automatically
   autoShot: false,      // press the game's screenshot key by itself while in a raid (sends input: off unless asked for)
   autoShotSeconds: 60,  // how often at most
   autoShotSmart: true,  // only when the estimate has drifted (false: always at that interval)
