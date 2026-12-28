@@ -1,10 +1,14 @@
 'use strict';
 
 const { KEY } = require('../../src/motion');
+const { SPT, updateStamina, turnFactor } = require('./stamina');
 
 // Keep the synthetic world independent of the production estimator's tuning.
 const STEP_MS = 50;
-const DEFAULTS = { k: 0.1, walk: 3, sprint: 6.5, sprintScale: 0.5, sprintCap: 420, sprintDelay: 150 };
+const DEFAULTS = {
+  k: 0.1, walk: 3, sprint: 6.5, sprintScale: 0.5, sprintCap: 420, sprintDelay: 150,
+  ...SPT, spt: 0, startPercent: 100, curve: 1,
+};
 const HALF = 0.3;
 const radians = degrees => degrees * Math.PI / 180;
 
@@ -55,9 +59,10 @@ function move({ x, z }, dx, dz, walls) {
 function step(pose, keys, counts, walls = [], profile = DEFAULTS) {
   const forward = (keys & KEY.forward ? 1 : 0) - (keys & KEY.back ? 1 : 0);
   const side = (keys & KEY.right ? 1 : 0) - (keys & KEY.left ? 1 : 0);
-  // A collision locks out sprint (-1) until Shift is released.
+  // A collision or exhaustion locks out sprint (-1) until Shift is released.
+  const stamina = profile.spt === 1 ? pose.stamina ?? profile.capacity * profile.startPercent / 100 : null;
   const held = !!(keys & KEY.sprint);
-  const canSprint = held && forward > 0 && pose.sprintMs >= 0;
+  const canSprint = held && forward > 0 && pose.sprintMs >= 0 && stamina !== 0;
   const running = canSprint && pose.sprintMs >= profile.sprintDelay;
   const aiming = !canSprint && !!(keys & KEY.aim);
   const pace = (!canSprint && (keys & KEY.duck) ? 0.55 : 1) * (aiming ? 0.59 : 1);
@@ -66,14 +71,18 @@ function step(pose, keys, counts, walls = [], profile = DEFAULTS) {
   const direction = radians(pose.yaw) + Math.atan2(side * (running ? 0.4 : 1), forward);
   const next = move(pose, Math.sin(direction) * distance, Math.cos(direction) * distance, walls);
 
+  if (stamina !== null) next.stamina = updateStamina(stamina, running, STEP_MS / 1000, profile);
+  const stopped = forward > 0 && (next.blocked || stamina === 0 || next.stamina === 0);
   let sprintMs = canSprint ? pose.sprintMs + STEP_MS : 0;
-  if (held && (pose.sprintMs < 0 || (canSprint && next.blocked))) sprintMs = -1;
+  if (held && (pose.sprintMs < 0 || stopped)) sprintMs = -1;
   const sprinting = canSprint && sprintMs >= profile.sprintDelay;
+  const factor = sprinting && stamina !== null ? turnFactor(next.stamina, profile) : 1;
+  if (stamina !== null) next.turnFactor = factor;
   let turn = counts * profile.k;
   if (sprinting) {
-    const limit = profile.sprintCap * STEP_MS / 1000;
-    turn = Math.max(-limit, Math.min(limit, turn * profile.sprintScale));
-  } else if (aiming) turn *= 0.478;
+    const limit = profile.sprintCap * STEP_MS / 1000 * factor;
+    turn = Math.max(-limit, Math.min(limit, turn * profile.sprintScale * factor));
+  } else if (aiming || (stamina !== null && stopped && (keys & KEY.aim))) turn *= 0.478;
   const yaw = ((pose.yaw + turn) % 360 + 540) % 360 - 180;
   return { ...next, yaw, sprintMs, sprinting };
 }

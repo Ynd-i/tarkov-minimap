@@ -42,6 +42,12 @@ dl div { padding-left: 18px; border-left: 1px solid var(--line); }
 dl div:first-child { border: none; }
 dd { font-size: clamp(18px, 2vw, 26px); font-weight: 600; }
 dd + dd { font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 3px; }
+#energy:not([hidden]) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 18px;
+  border-top: 1px solid var(--line); font-size: 13px;
+}
+#remaining { flex: 1; min-width: 90px; height: 10px; accent-color: var(--actual); }
+#turnRate { color: var(--muted); margin-left: auto; }
 #range { position: relative; flex: 1; min-height: 340px; background: #0a1113; }
 canvas { display: block; width: 100%; }
 #map { position: absolute; height: 100%; }
@@ -85,7 +91,14 @@ aside p + p { margin-top: 8px; }
 form { margin-bottom: 14px; }
 h3 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; border-top: 1px solid var(--line); padding-top: 12px; margin: 14px 0 6px; }
 label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; padding: 2px 0; }
+label[hidden] { display: none; }
+form select { padding: 4px 6px; width: 90px; margin: 0; }
 input[type=number] { width: 90px; padding: 4px 6px; text-align: right; }
+@media (min-width: 961px) {
+  aside { max-height: max(580px, calc(100dvh - 106px)); overflow-y: auto; }
+  aside .row { position: sticky; top: -14px; padding-block: 10px; background: var(--panel); }
+  #range { min-height: 270px; }
+}
 @media (max-width: 960px) {
   body { padding: 12px; }
   header { flex-wrap: wrap; }
