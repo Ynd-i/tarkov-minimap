@@ -32,6 +32,13 @@
         <div><dt>Friend drift</dt><dd id="friend"></dd><dd id="otherFriend"></dd><dd id="age"></dd></div>
         <div><dt>Impact error</dt><dd id="impact"></dd><dd id="otherImpact"></dd><dd id="throwSettings"></dd></div>
       </dl>
+      <div id="energy" hidden>
+        <span>Stamina</span>
+        <progress id="remaining" aria-label="Simulated stamina" max="100"></progress>
+        <span class="actual" id="worldLevel"></span>
+        <span class="estimate" id="trackerLevel"></span>
+        <span id="turnRate"></span>
+      </div>
       <div id="mapTools" hidden>
         <label>Approach <select id="area"></select></label>
         <button id="scripted" hidden>Use preset</button>
@@ -72,6 +79,7 @@
     <aside>
       <div class="row"><h2>Parameters</h2><button id="defaults">Restore defaults</button></div>
       <form id="fields"></form>
+      <p id="assumption" hidden>SPT rates drive the world. The tracker estimates stamina separately with the original rates and a linear turn curve. Both curves are experimental.</p>
       <p>Wall offset shifts the tracker's map along Z. Dashed amber shows the shifted walls.</p>
       <p>Red bars mark blocked movement. Teal ticks mark fixes. Set the fix period to 0 to disable updates.</p>
       <p>Both throws use the same synthetic obstacles to isolate position and heading error.</p>

@@ -14,7 +14,8 @@ const files = new Map([
 ]);
 const config = {
   fields, controls, stepMs: STEP_MS,
-  scenarios: scenarios.map(({ id, name, description }) => ({ id, name, description })),
+  scenarios: scenarios.map(({ id, name, description, defaults }) => ({ id, name, description, defaults })),
+  trackerCapacity: require('./stamina').SPT.capacity,
   maps: layers.map(({ id, map, layer, kind, revision, corners, segments }) =>
     ({ id, map, layer, kind, revision, corners, lines: segments.length })),
 };

@@ -7,6 +7,7 @@ const { velocityOf } = require('../../src/velocity');
 const { clean, SEND_MOVING_MS } = require('../../src/party');
 const { Glide } = require('../../renderer/glide');
 const { step, toss, STEP_MS, DEFAULTS } = require('./world');
+const { SPT, updateStamina, turnFactor } = require('./stamina');
 
 const W = KEY.forward, S = KEY.back, A = KEY.left, D = KEY.right, RUN = W | KEY.sprint;
 const controls = { W, A, S, D, Shift: KEY.sprint, C: KEY.duck, E: KEY.aim };
@@ -38,6 +39,13 @@ const scenarios = [
     inputs: tape([500, RUN, 40], [500, RUN, -600], [1000, RUN | A], [1000, W, 30], [1000, 0]),
   },
   {
+    id: 'stamina', name: 'SPT · Endurance', walls: [],
+    description: 'Sprint through two turns, walk to recover, then sprint again. The baseline uses fixed turning.',
+    defaults: { spt: 1, fixMs: 0 },
+    inputs: tape([4000, RUN], [1500, RUN, 45], [8000, RUN], [1500, RUN, -45],
+      [3000, W], [6000, RUN], [1500, RUN, 45], [2500, RUN]),
+  },
+  {
     id: 'friend', name: 'Friend signal gap', walls: [],
     description: 'Lose two seconds of friend updates during a change of direction, then reconnect.',
     inputs: tape([1500, W], [1500, D], [2000, W | KEY.duck], [2000, 0]),
@@ -60,6 +68,14 @@ const fields = {
   sprintCap: field('Sprint cap °/s', DEFAULTS.sprintCap, 50, 900, 10),
   sprintDelay: field('Sprint delay ms', DEFAULTS.sprintDelay, 0, 1000, STEP_MS),
   wallOffset: field('Tracker wall offset Z (m)', 0, -3, 3, 0.1),
+  spt: field('Sprint response', 0, 0, 1, 1),
+  startPercent: field('World start %', 100, 0, 100, 1),
+  capacity: field('Capacity', SPT.capacity, 1, 500, 1),
+  drain: field('Sprint drain / s', SPT.drain, 0, 30, 0.1),
+  restore: field('Recovery / s', SPT.restore, 0, 30, 0.1),
+  lower: field('Minimum factor', SPT.lower, 0.1, 1, 0.01),
+  curve: field('World exponent', 1, 0.1, 4, 0.1),
+  trackerPercent: field('Tracker start %', 100, 0, 100, 1),
   fixMs: field('Fix period ms', 4000, 0, 30000, STEP_MS),
   lagMs: field('Fix delay ms', 300, 0, 3000, STEP_MS),
   friendLag: field('Friend delay ms', 150, 0, 2000, STEP_MS),
@@ -70,22 +86,42 @@ const defaults = Object.fromEntries(Object.entries(fields).map(([key, f]) => [ke
 const friendInputs = tape([2000, W], [2000, D], [2000, S], [2000, A]);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
-function tracker(profile, knownWalls) {
+function tracker(profile, knownWalls, predictStamina = false) {
   const { motion, facing } = createTracker({ facing: { k: profile.trackerK } }, { aim: 'hold', duck: 'hold' });
   facing.setAim(0.5 / 0.7);
+  let stamina = SPT.capacity * profile.trackerPercent / 100;
+  let exhausted = false;
   return function track(t, counts, keys, capture) {
-    if (counts) turnView(facing, motion, counts, t);
+    if (predictStamina && t) {
+      stamina = updateStamina(stamina, motion.atSprintPace(), STEP_MS / 1000, SPT);
+      if (!stamina && motion.sprinting()) {
+        motion.setKeys(motion.keys & ~KEY.sprint, t);
+        exhausted = true;
+      }
+    }
+    if (counts) turnView(facing, motion, counts, t, predictStamina ? turnFactor(stamina, SPT) : 1);
     else if (t) motion.advance(t);
     if (capture) correctPose(facing, motion, capture, t ? profile.lagMs : 0, knownWalls);
     const { x, z, r, blocked } = motion.estimate();
+    if (predictStamina) {
+      if (!(keys & KEY.sprint)) exhausted = false;
+      else if (!stamina && (keys & W) && !(keys & S)) exhausted = true;
+      if (exhausted) keys &= ~KEY.sprint;
+    }
     if (keys !== motion.keys) motion.setKeys(keys, t);
-    return { estimate: { x, z, r, yaw: facing.yaw(), blocked }, motion };
+    const estimate = { x, z, r, yaw: facing.yaw(), blocked };
+    if (predictStamina) estimate.stamina = stamina;
+    return { estimate, motion };
   };
 }
 
 function actor(start, walls, profile, knownWalls) {
-  const mapped = tracker(profile, knownWalls), baseline = tracker(profile);
+  const mapped = tracker(profile, knownWalls, profile.spt === 1), baseline = tracker(profile);
   let pose = { ...start, sprintMs: 0, sprinting: false, blocked: false };
+  if (profile.spt === 1) {
+    pose.stamina = profile.capacity * profile.startPercent / 100;
+    pose.turnFactor = 1;
+  }
   const captures = [];
 
   return function sample(t, [keys, counts], nextKeys) {
@@ -116,7 +152,7 @@ function friendMarker(delay) {
 }
 
 function simulate(scenario, options = {}, inputs = scenario.inputs) {
-  const profile = { ...defaults, ...options };
+  const profile = { ...defaults, ...scenario.defaults, ...options };
   const { walls } = scenario;
   const knownWalls = walls.map(({ x1, x2, z1, z2 }) => ({
     x1, x2, z1: z1 + profile.wallOffset, z2: z2 + profile.wallOffset,
