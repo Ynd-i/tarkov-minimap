@@ -9,7 +9,16 @@ friends are.
 Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole folder and open
 `Tarkov Minimap.exe`. The first launch needs an internet connection to download map data.
 
-## What's new in v0.1.6
+## What's new in v0.1.7
+
+- Wall guidance can resume when your movement takes you clear of a low
+  crate or similar prop. The minimap checks the ground, the nearest side
+  and the space around the player before turning guidance back on.
+- The [spawn check](#check-player-starts-against-the-export) can compare
+  archived Scav positions with an entire named zone in the current game.
+  It lists unresolved record indices by layout and source.
+
+## Changes in v0.1.6
 
 - Wall guidance can resume when your own movement takes you clear of an
   initial overlap. The minimap leaves the position fix and first clear step
@@ -359,8 +368,18 @@ If a supported fix overlaps a wall, the marker can resume guidance after
 walking clear. The first 0.60 m of movement must leave all initial contacts
 without moving deeper, crossing a new wall or losing floor support. A step
 that clears the overlap stays unadjusted. Guidance starts on the next step.
-Ambiguous wall sides, a blocked center, jumps or missed input keep guidance
-off until the next fix. A static export cannot tell whether glass is intact.
+Jumps, missed input or ambiguous wall sides keep guidance off until the next fix.
+
+If the center itself is inside an obstacle, the app normally waits for a new
+fix. One exception is a low, closed prop near its edge. The app checks for
+a separate, continuous floor across the full 0.90 m reach of the player
+disc, a clear path and enough headroom above the prop. Input must take the
+marker out through the nearest side and clear the whole prop by 0.30 m.
+Only then can guidance resume. A turn back still encounters the same prop.
+The floor check never changes the reported height or moves the marker to
+the top of the object. Later steps use the same height as the initial fix.
+Static surfaces can be incomplete or overlap, and a camera fix can select
+a different surface from a log correction at the same X/Z.
 
 ### Check player starts against the export
 
@@ -386,11 +405,11 @@ npm run geometry:spawns -- --build --markers dist/lab/scene-markers.json --manif
 npm run test:export -- --jobs 4
 ```
 
-The optional scan reads active scene markers and reports standard and co-op
-groups separately. Their player-category flags are unavailable. If event
-data is absent, any borrowed base-map probes appear in their own group.
-Rebuild both the SPT cache and scene scan to include optional spawn IDs
-for matching moved points. Existing caches without IDs still work.
+The optional scan reports active standard and co-op scene markers separately.
+These diagnostic groups cannot establish which starts the server selects.
+If event data is absent, borrowed base-map probes appear in their own group.
+Rebuild the SPT cache, scene scan and combined file for the new comparisons.
+Older caches still work. Existing geometry and indexes from 0.1.6 can be reused.
 Each walk lasts two seconds at 3 m/s with 50 ms steps. A missing heading
 gets four cardinal directions. The scorer excludes overlapping and unsupported
 starts and records them for diagnosis. Floor support allows a walkable surface
@@ -408,6 +427,8 @@ checks separate from them.
   feeds, an agreed height at the exact same X/Z, or a vertical drop of up to
   4 m onto a continuous, open terrain footprint. Each candidate records its
   basis and source index. A simulated drop is a hypothesis about the floor.
+  For archived Scav overlaps, a separate `zonePose` retry can test a
+  corroborated position when IDs differ. Its limits are described below.
 - **Departures** compare the rest of an original walk only after both solvers
   agree on a clear, supported position. Movement before that step follows
   unadjusted input.
@@ -419,6 +440,16 @@ checks separate from them.
 Use the report's `review` totals for a count without overlap. Each flagged
 row is assigned its first applicable result in order of a successful retry,
 departure on an original walk, departure on an alternate heading, or unresolved.
+
+The optional `zoneMarkers` list comes from linked, active Scav triggers in
+the layout's AI scenes. These markers supply evidence only. They add no
+player records or collision surfaces. A retry requires at least three
+members of the same named zone and a unique pairing in both directions
+within 1 m for every member. Heading, trigger radius, spawn delay and
+roles must agree. All three feeds must also agree on a clear position for
+every member. The local trigger radius is unrelated to the 0.30 m player
+radius. A `zonePose` result shows that the current pose works. It does
+not prove continuity of a changed ID or replace a live fix.
 
 To compare recorded fixes, create a local JSON file mapping recording folder
 names to exact export names, for example `{"test-run":"factory-night"}`.

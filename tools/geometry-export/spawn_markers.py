@@ -5,6 +5,7 @@ Close the game. With the exporter's dependencies installed, run from the repo ro
     node scripts/lab/player-spawns.js --build --markers dist/lab/scene-markers.json
 
 The marker groups do not establish which starts the server will select.
+Optional zoneMarkers are for independent location comparisons only.
 Keep the generated JSON private alongside the geometry export.
 """
 
@@ -28,9 +29,13 @@ OUTPUT = Path(__file__).resolve().parents[2] / "dist/lab/scene-markers.json"
 # bot zone or arbitrary prefab is not evidence of a player start.
 GROUPS = {"spawns": "standard", "spawns!": "standard", "spawns_true": "standard", "spawns_coop": "coop"}
 GUID_FIELD = re.compile(rb"\x24\x00\x00\x00([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", re.I)
+# Quaternion, side/category words, empty infiltration string, local BotZone
+# reference, delay, core number and local SphereCollider reference.
+ZONE_FIELDS = struct.Struct("<4fIIIiqfiiq")
+ZONE_MASKS = {3, 7, 65, 259}
 
 
-def placement(rows, owner):
+def placement(rows, owner, *, ancestry=None):
     """Resolve the complete active Transform chain from a local GameObject."""
     transform_id = next(c["component"]["m_PathID"] for c in owner["m_Component"]
                         if not c["component"]["m_FileID"] and
@@ -42,6 +47,10 @@ def placement(rows, owner):
             raise ValueError("Cycle in spawn marker transforms")
         visited.add(transform_id)
         transform = rows[transform_id].read_typetree()
+        if ancestry is not None:
+            if transform["m_GameObject"]["m_FileID"]:
+                raise ValueError("External marker owner")
+            ancestry.append(transform["m_GameObject"]["m_PathID"])
         game_object = rows[transform["m_GameObject"]["m_PathID"]].read_typetree()
         if not game_object["m_IsActive"]:
             return None, None
@@ -64,7 +73,7 @@ def pose(world):
     return {"x": x, "y": y, "z": z, "yaw": math.degrees(math.atan2(dx, dz)) % 360}
 
 
-def spawn_id(obj, owner, point):
+def marker_fields(obj, owner, point):
     """Only trust a unique Unity GUID/name/position sequence on a known spawn script."""
     try:
         raw = obj.get_raw_data()
@@ -94,17 +103,27 @@ def spawn_id(obj, owner, point):
             continue
         if result is not None:
             return None
-        result = value
+        result = value, raw, coords + 12
     return result
+
+
+def spawn_id(obj, owner, point):
+    fields = marker_fields(obj, owner, point)
+    return fields[0] if fields else None
+
+
+def script_slots(file, ids):
+    return {i: (ref.local_serialized_file_index, ref.local_identifier_in_file)
+            for i, ref in enumerate(file.script_types) if ref.local_identifier_in_file in ids
+            and ref.local_serialized_file_index > 0
+            and file.externals[ref.local_serialized_file_index - 1].name == "globalgamemanagers.assets"}
 
 
 def scan_level(data, number, ids):
     result = {"standard": [], "coop": [], "skipped": Counter()}
     # Read each level's script table first. Most levels have no spawn markers.
     file = objects(data / f"level{number}")[0].assets_file
-    scripts = {i for i, ref in enumerate(file.script_types) if ref.local_identifier_in_file in ids
-               and ref.local_serialized_file_index > 0
-               and file.externals[ref.local_serialized_file_index - 1].name == "globalgamemanagers.assets"}
+    scripts = script_slots(file, ids)
     if not scripts:
         return result
     for obj in file.objects.values():
@@ -127,10 +146,96 @@ def scan_level(data, number, ids):
     return result
 
 
+def attached(owner, path_id):
+    refs = (entry["component"] for entry in owner["m_Component"])
+    return sum(not ref["m_FileID"] and ref["m_PathID"] == path_id for ref in refs) == 1
+
+
+def zone_point(rows, obj, owner, point, ancestry, zone_slots):
+    """Confirm both linked components, the orientation and the entire serialized suffix."""
+    fields = marker_fields(obj, owner, point)
+    if not fields:
+        return None
+    guid, raw, start = fields
+    if len(raw) != start + ZONE_FIELDS.size:
+        return None
+    x, y, z, w, side, mask, label, zfile, zid, delay, _, sfile, sid = ZONE_FIELDS.unpack_from(raw, start)
+    if side != 4 or mask not in ZONE_MASKS or label or zfile or sfile or not zid or not sid:
+        return None
+    if not math.isfinite(delay) or delay < 0 or not math.isclose(math.hypot(x, y, z, w), 1, abs_tol=1e-5):
+        return None
+    dx, dz = 2 * (x*z + w*y), 1 - 2 * (x*x + y*y)
+    yaw = math.degrees(math.atan2(dx, dz))
+    if math.hypot(dx, dz) < 1e-6 or abs(math.remainder(yaw - point["yaw"], 360)) > 0.001:
+        return None
+
+    zone, sphere = rows.get(zid), rows.get(sid)
+    if (zone is None or sphere is None or zone.type.name != "MonoBehaviour" or
+            sphere.type.name != "SphereCollider" or not attached(owner, sid) or not attached(owner, obj.path_id)):
+        return None
+    head = zone.parse_monobehaviour_head()
+    if (not head.m_Enabled or head.m_GameObject.file_id or head.m_GameObject.path_id != ancestry[-1] or
+            not attached(rows[ancestry[-1]].read_typetree(), zid) or
+            zone_slots.get(zone.serialized_type.script_type_index) != (head.m_Script.file_id, head.m_Script.path_id)):
+        return None
+    shape = sphere.read_typetree()
+    parent = shape["m_GameObject"]
+    radius = shape["m_Radius"]
+    if (parent["m_FileID"] or parent["m_PathID"] != ancestry[0] or not shape["m_IsTrigger"] or
+            not shape["m_Enabled"] or any(shape["m_Center"][k] != 0 for k in "xyz") or
+            not math.isfinite(radius) or radius <= 0):
+        return None
+    # This is local trigger metadata, never a permissible movement radius.
+    return {**point, "spawnId": guid, "categoryMask": mask, "delay": delay, "radius": radius}
+
+
+def scan_zones(data, numbers, marker_ids, zone_ids):
+    """Keep only complete, unambiguous groups for the separate zone audit."""
+    groups, owners, invalid = {}, {}, set()
+    for number in numbers:
+        file = objects(data / f"level{number}")[0].assets_file
+        markers, zones = script_slots(file, marker_ids), script_slots(file, zone_ids)
+        if not markers or not zones:
+            return []
+        for obj in file.objects.values():
+            if obj.type.name != "MonoBehaviour" or obj.serialized_type.script_type_index not in markers:
+                continue
+            head = obj.parse_monobehaviour_head()
+            if not head.m_Enabled:
+                continue
+            if (head.m_GameObject.file_id or markers[obj.serialized_type.script_type_index] !=
+                    (head.m_Script.file_id, head.m_Script.path_id)):
+                return []
+            ancestry = []
+            owner = head.m_GameObject.read_typetree()
+            _, world = placement(file.objects, owner, ancestry=ancestry)
+            if world is None:
+                continue
+            name = file.objects[ancestry[-1]].read_typetree()["m_Name"]
+            root = number, ancestry[-1]
+            if (not name.strip() or owners.setdefault(name, root) != root or
+                    ancestry[0] != head.m_GameObject.path_id):
+                invalid.add(name)
+                continue
+            point = zone_point(file.objects, obj, owner, pose(world), ancestry, zones)
+            if point is None:
+                invalid.add(name)
+                continue
+            groups.setdefault(name, []).append({**point, "level": number, "pathId": str(obj.path_id), "zone": name})
+
+    points = [p for group in groups.values() for p in group]
+    for key in (lambda p: p["spawnId"], lambda p: (p["x"], p["y"], p["z"])):
+        counts = Counter(map(key, points))
+        invalid.update(p["zone"] for p in points if counts[key(p)] > 1)
+    return [p for p in points if p["zone"] not in invalid]
+
+
 def collect(data):
     levels, _, unity = settings(data)
-    ids = {obj.path_id for obj in objects(data / "globalgamemanagers.assets")
-           if obj.type.name == "MonoScript" and obj.read().m_ClassName == "SpawnPointMarker"}
+    scripts = {obj.path_id: obj.read().m_ClassName for obj in objects(data / "globalgamemanagers.assets")
+               if obj.type.name == "MonoScript"}
+    ids = {key for key, name in scripts.items() if name == "SpawnPointMarker"}
+    zone_ids = {key for key, name in scripts.items() if name == "BotZone"}
     if not ids:
         raise ValueError("No SpawnPointMarker script in this installation")
     gc.collect()
@@ -153,6 +258,18 @@ def collect(data):
             row["standard"].extend(level["standard"])
             row["coop"].extend(level["coop"])
             row["skipped"].update(level["skipped"])
+        if zone_ids:
+            try:
+                numbers = [levels[key] for key in scene_keys(bundle, ai_only=True)]
+                zones = scan_zones(data, numbers, ids, zone_ids)
+                if zones:
+                    row["zoneMarkers"] = zones
+            except (MemoryError, OverflowError):
+                raise
+            except Exception as exc:
+                # Optional evidence cannot invalidate the normal marker scan.
+                print(preset, "zone comparison unavailable:", type(exc).__name__, file=sys.stderr)
+            gc.collect()
         maps[preset] = row
         print(preset, len(row["standard"]), "standard,", len(row["coop"]), "co-op,",
               row["missingScenes"], "missing scenes", flush=True)

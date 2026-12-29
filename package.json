@@ -1,13 +1,13 @@
 {
   "name": "tarkov-minimap",
   "productName": "Tarkov Minimap",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Floating minimap for Escape from Tarkov driven by screenshot filenames and game logs",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/run-tests.js && node test/tracking.test.js && node test/collisions.test.js && node test/world.test.js && node test/stamina.test.js && node test/spt-simulator.test.js && node test/spt-data.test.js && node test/spawn-check.test.js && node test/lab.test.js && node test/extract.test.js && node test/map-routes.test.js && node test/tgeo.test.js && node test/replay.test.js && node test/capture.test.js && node test/raid-tests.js && node test/raidexits.test.js && node test/plan.test.js && node test/party.test.js && node test/raidclock.test.js && node test/exitpanel.test.js && node test/route.test.js && node test/data.test.js && node test/activity.test.js && node test/packet-summary.test.js && node test/packet-capture.test.js && node --test test/tgeo-index.test.js test/map-geometry.test.js test/live-geometry.test.js test/player-spawns.test.js test/check-export-spawns.test.js",
+    "test": "node test/run-tests.js && node test/tracking.test.js && node test/collisions.test.js && node test/world.test.js && node test/stamina.test.js && node test/spt-simulator.test.js && node test/spt-data.test.js && node test/spawn-check.test.js && node test/lab.test.js && node test/extract.test.js && node test/map-routes.test.js && node test/tgeo.test.js && node test/replay.test.js && node test/capture.test.js && node test/raid-tests.js && node test/raidexits.test.js && node test/plan.test.js && node test/party.test.js && node test/raidclock.test.js && node test/exitpanel.test.js && node test/route.test.js && node test/data.test.js && node test/activity.test.js && node test/packet-summary.test.js && node test/packet-capture.test.js && node --test test/tgeo-index.test.js test/map-geometry.test.js test/low-prop.test.js test/live-geometry.test.js test/player-spawns.test.js test/check-export-spawns.test.js",
     "activity": "node scripts/activity.js",
     "lab": "node scripts/lab/server.js",
     "geometry": "node scripts/lab/geometry.js",

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { importData, readData } = require('../scripts/lab/spt-data');
+const { importData, readData, normalize } = require('../scripts/lab/spt-data');
 
 const ids = ['bigmap', 'factory4_day', 'factory4_night', 'interchange', 'laboratory', 'labyrinth', 'lighthouse',
   'rezervbase', 'sandbox', 'sandbox_high', 'shoreline', 'tarkovstreets', 'terminal', 'woods'];
@@ -80,6 +80,21 @@ test('retain optional stable player IDs without treating arbitrary labels as IDs
   await importData(dir, file);
   const poses = readData(file).locations.find(l => l.id === 'woods').spawns;
   assert.deepEqual(poses.map(p => p.spawnId), [undefined, spawnId, undefined, undefined]);
+});
+
+test('only centered Scav spheres carry zone evidence and incomplete neighbours stay visible', () => {
+  const props = { Center: { x: 0, y: 0, z: 0 }, Radius: 50 };
+  const marker = { ...location('woods').SpawnPointParams[1], Sides: ['Savage'], BotZoneName: 'Camp',
+    DelayToCanSpawnSec: 3, ColliderParams: { _parent: 'SpawnSphereParams', _props: props } };
+  const variations = [{}, { Sides: ['Pmc'] }, { Sides: ['Savage', 'Pmc'] }, { DelayToCanSpawnSec: -1 },
+    { ColliderParams: { ...marker.ColliderParams, _parent: 'SpawnBoxParams' } },
+    { ColliderParams: { ...marker.ColliderParams, _props: { ...props, Center: { x: 1, y: 0, z: 0 } } } },
+    { ColliderParams: { ...marker.ColliderParams, _props: { ...props, Radius: 0 } } }];
+  const { spawns } = normalize('woods', { SpawnPointParams: variations.map(v => ({ ...marker, ...v })) });
+  assert.equal(spawns.length, variations.length);
+  assert.ok(spawns.every(p => p.zoneName === 'Camp'));
+  assert.deepEqual(spawns[0].scav, { radius: 50, delay: 3, categories: ['Bot', 'Player'] });
+  assert.ok(spawns.slice(1).every(p => p.scav === undefined));
 });
 
 test('explicit fetch reads a single pinned SPT revision and rejects missing files', async t => {

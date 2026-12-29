@@ -43,7 +43,7 @@ test('preserve distinct sources and raw player positions, duplicates, sides and 
   assert.equal(locations[0].spawns[0].yaw, 0);
   for (const { spawns } of locations.slice(1)) {
     assert.deepEqual(spawns.map(p => p.sides[0]), ['scav', 'scav', 'pmc', 'all', 'none']);
-    assert.deepEqual(spawns[0], { ...position, yaw: null, sides: ['scav'], zoneName: 'a' });
+    assert.deepEqual(spawns[0], { ...position, yaw: null, sides: ['scav'], categories: player.categories, zoneName: 'a' });
     assert.equal(spawns[4].y, null);
     assert.equal(spawns[4].yaw, null);
   }
@@ -92,6 +92,27 @@ test('scene and co-op markers add separate diagnostics while retaining gaps in p
   assert.throws(withMarkers, /Invalid player spawn/);
   event.scene = 'maps/factory_night_preset.bundle';
   assert.throws(withMarkers, /Invalid marker group/);
+});
+
+test('zone evidence remains separate from player records and requires a complete matching layout', () => {
+  const marker = { ...position, yaw: 270, level: 2, pathId: '4', zone: 'Scav zone',
+    spawnId: 'abcd1234-1111-2222-3333-111122223333', delay: 0, radius: 20, categoryMask: 3 };
+  const ordinary = feeds([map('factory4_night', 'factory_night_preset')]);
+  function read(override = {}, missingScenes = 0) {
+    const row = { scene: 'maps/factory_night_preset.bundle', standard: [], coop: [],
+      zoneMarkers: [{ ...marker, ...override }], missingScenes };
+    return collect(spt, ordinary, null, JSON.stringify({
+      version: 1, unity: 'test', levels: 1, maps: { 'factory-night': row },
+    })).locations;
+  }
+  const [legacy, ...publicModes] = read();
+  assert.deepEqual(legacy.zoneMarkers, [marker]);
+  assert.deepEqual(legacy.spawns, spt.locations[0].spawns);
+  assert.equal(publicModes.length, 3);
+  assert.ok(publicModes.every(l => l.zoneMarkers === undefined && l.spawns.length === 1));
+  assert.equal(read({}, 1)[0].zoneMarkers, undefined);
+  for (const bad of [{ spawnId: 'label' }, { zone: ' ' }, { delay: null }, { radius: 0 },
+    { level: -1 }, { pathId: 'invalid' }, { categoryMask: 2 }]) assert.throws(() => read(bad), /Invalid zone/);
 });
 
 test('explicit fetch caches the three map feeds, offline runs are read-only and failures preserve output', async t => {

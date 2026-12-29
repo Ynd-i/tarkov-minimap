@@ -26,6 +26,18 @@ function normalize(id, { Enabled, Scene, SpawnPointParams }) {
     const { x, y, z } = point.Position || {};
     const spawn = { x, y, z, yaw: point.Rotation };
     if (validSpawnId(point.Id)) spawn.spawnId = point.Id.toLowerCase();
+    // Keep even incomplete members of a named zone. A partial set must
+    // not look like a complete match against the installed scene.
+    if (typeof point.BotZoneName === 'string' && point.BotZoneName.trim()) {
+      spawn.zoneName = point.BotZoneName;
+      const { _parent, _props } = point.ColliderParams || {};
+      const center = _props?.Center, radius = _props?.Radius, delay = point.DelayToCanSpawnSec;
+      if (Array.isArray(point.Sides) && point.Sides.length === 1 && point.Sides[0] === 'Savage' &&
+          _parent === 'SpawnSphereParams' && center?.x === 0 && center.y === 0 && center.z === 0 &&
+          Number.isFinite(radius) && radius > 0 && Number.isFinite(delay) && delay >= 0) {
+        spawn.scav = { radius, delay, categories: point.Categories };
+      }
+    }
     spawns.push(spawn);
   }
   return { id, map: maps[id], enabled: Enabled, scene: Scene?.path, spawns };
@@ -97,4 +109,4 @@ if (require.main === module) {
   }).catch(e => { console.error(e.message); process.exitCode = 1; });
 }
 
-module.exports = { readData, importData, validSpawnId };
+module.exports = { readData, importData, validSpawnId, normalize };

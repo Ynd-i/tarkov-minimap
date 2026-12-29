@@ -256,7 +256,10 @@ function checkPreset(index, locations) {
         nearestFloorGapM: ref.nearestFloor === null ? null : round(ref.nearestFloor),
         referenceClearanceM: ref.clearance === null ? null : round(ref.clearance),
         supportGapM: ref.support === null ? null : round(ref.support), overlap, referenceOverlap: ref.overlap });
-      if (status === 'overlap') record.clearDirections = directions;
+      if (status === 'overlap') {
+        record.clearDirections = directions;
+        if (assist.lowProp) record.lowProp = true;
+      }
       for (const yaw of record.yaw === null ? CARDINALS : [record.yaw]) record.walks.push(simulate(yaw));
     }
   }
@@ -273,7 +276,7 @@ function metrics(values) {
 // A stale pose may have both a verified replacement and a way to walk
 // clear at its old coordinates. Count each source row only once here.
 function reviewFlags(locations, retries) {
-  const counts = { flagged: 0, currentMarker: 0, publishedHeight: 0, aboveTerrain: 0,
+  const counts = { flagged: 0, currentMarker: 0, zonePose: 0, publishedHeight: 0, aboveTerrain: 0,
     originalDeparture: 0, alternateOnly: 0, unresolved: 0 };
   const key = (l, i) => JSON.stringify([l.preset, l.source, l.id, i]);
   const verified = new Map();
@@ -294,7 +297,7 @@ function summarize(locations) {
   const positions = new Set(), baseline = [], errors = [], bounded = [], first = [];
   const counts = { records: 0, distinctXYZ: 0, missingYaw: 0, missingHeight: 0, missingGeometry: 0,
     noNearby: 0, unsupported: 0, overlap: 0, trackerOverlap: 0, referenceOverlap: 0, groundSupport: 0,
-    startable: 0, startableDisagreements: 0,
+    startable: 0, startableDisagreements: 0, unresolved: 0,
     scored: 0, walks: 0, scoredWalks: 0, bothContact: 0, bothClear: 0, trackerOnly: 0, referenceOnly: 0,
     better: 0, worse: 0, unchanged: 0, boundedBetter: 0, boundedWorse: 0, boundedUnchanged: 0,
     boundedContacts: 0, peakAdjustmentM: 0 };
@@ -302,6 +305,7 @@ function summarize(locations) {
     for (const r of records) {
       counts.records++;
       counts[r.status]++;
+      if (r.review === 'unresolved') counts.unresolved++;
       if (r.y !== null) positions.add([preset, r.x, r.y, r.z].join(','));
       if (r.yaw === null) counts.missingYaw++;
       if (r.overlap) counts.trackerOverlap++;
@@ -426,7 +430,7 @@ async function check(data, root, jobs) {
   const review = reviewFlags(results.flatMap(r => r.locations), retries);
   const overlaps = results.flatMap(r => r.locations.flatMap(l => l.records.filter(p => p.status === 'overlap')));
   const cleared = overlaps.flatMap(p => p.walks.map(w => w.departure).filter(Boolean));
-  const byBasis = ['currentMarker', 'publishedHeight', 'aboveTerrain'].map(basis => ({
+  const byBasis = ['currentMarker', 'zonePose', 'publishedHeight', 'aboveTerrain'].map(basis => ({
     basis, ...summarize(retries.map(l => ({ ...l, records: l.records.filter(p => p.basis === basis) }))),
   }));
   return { version: 1, exportCreated: manifest.created, sources: data.sources, unavailable: data.unavailable,
@@ -436,8 +440,10 @@ async function check(data, root, jobs) {
       endpoints: 'baselineM compares unobstructed walking, errorM uses hard collisions, boundedErrorM uses the assisted marker.',
       floorGap: 'Spawn Y minus nearest surface Y within four metres. Negative values are below that surface.',
       referenceClearance: 'Distance to the nearest projected barrier edge within reach minus player radius.',
-      retries: 'Separate retries for a verified current ID, exact X/Z with unanimous published Y, or a drop to open terrain.',
+      retries: 'Separate retries for a current ID, a correlated Scav zone pose, exact X/Z with unanimous Y, or a drop to open terrain.',
+      zonePose: 'Every member of the named zone must match in both directions within 1 m and agree with all feeds. IDs may differ.',
       departures: 'For overlaps only, start the comparison from the first supported clear step. No correction until then.',
+      lowProp: 'Requires continuous ground and unadjusted movement clear of the nearest side of a low closed prop within one diameter.',
       directionStepDeg: DIRECTION_STEP,
       review: 'Count each flagged source row once, in order of verified retry, original walk departure, alternate heading, unresolved.',
       score: 'Supported, non-overlapping starts only. Static, constant-height simulation. No raid observations.' },
@@ -486,6 +492,13 @@ async function main() {
     console.log('Alternate headings:', directions.clearHeadings, 'of', directions.headings, 'from',
       directions.rowsWithClearDirection, 'overlap records.');
     console.table([result.review]);
+    if (result.review.unresolved) {
+      const remaining = GROUPS.flatMap(g => result[g].locations.filter(l => l.totals.unresolved).map(l => ({
+        preset: l.preset, source: l.source, unresolved: l.totals.unresolved,
+        indices: l.records.filter(r => r.review === 'unresolved').map(r => r.index).join(', '),
+      })));
+      console.table(remaining);
+    }
     console.log(result.rules.score, values.out);
   }
   const missing = result.published.byPreset.filter(p => p.missingIndex);

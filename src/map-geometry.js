@@ -1,6 +1,7 @@
 'use strict';
 
 const { HALF_WIDTH: R } = require('./collisions');
+const { lowProp } = require('./low-prop');
 
 // Only estimate standing-height barriers. Projecting terrain or stair treads
 // onto the map would stop the player on ordinary walkable slopes.
@@ -165,7 +166,7 @@ function inside(l, x, z) {
 // rewinds can check the floor without fetching another page of geometry.
 function prepareDeparture(index, y, x, z, reach, lines) {
   const faces = [];
-  let first = Infinity, insideSolid = false;
+  let first = Infinity, insideSolid = false, seed;
   index.query(x, z, reach, (ax, ay, az, bx, by, bz, cx, cy, cz) => {
     if (Math.max(ay, by, cy) < y - 1) return;
     const ux = bx - ax, uy = by - ay, uz = bz - az;
@@ -178,14 +179,19 @@ function prepareDeparture(index, y, x, z, reach, lines) {
     if (s >= -EPS && t >= -EPS && s + t <= 1 + EPS && h >= LOW) {
       // An upward-facing first hit above the body can be the top of
       // a solid containing the fix. Treat ambiguous seams conservatively.
-      if (h < first - EPS) { first = h; insideSolid = ny > 0; }
-      else if (h <= first + EPS && ny > 0) insideSolid = true;
+      if (h < first - EPS) {
+        first = h; insideSolid = ny > 0;
+        seed = insideSolid ? [ax, ay, az] : null;
+      } else if (h <= first + EPS && ny > 0) insideSolid = true;
     }
     if (Math.min(ay, by, cy) > y + HIGH) return;
     const floor = ny * ny >= (uy * vz - uz * vy) ** 2 + (ux * vy - uy * vx) ** 2;
     faces.push({ sx, sz, tx, tz, s, t, h, uy, vy, floor });
   });
-  if (insideSolid || first <= HIGH) return null;
+  if (insideSolid || first <= HIGH) {
+    if (!insideSolid || first >= HIGH) return null;
+    return lowProp(index, x, y, z, seed, { reach, low: LOW, high: HIGH, steep: MAX_NORMAL_Y, tolerance: SIDE_TOLERANCE });
+  }
 
   // Clip each face to the full movement segment in barycentric coordinates.
   // Its height along that segment is linear. Reject anything passing through

@@ -97,7 +97,7 @@ def runtime_presets(presets):
     return selected
 
 
-def scene_keys(bundle):
+def scene_keys(bundle, *, ai_only=False):
     presets = {}
     for obj in objects(bundle):
         if obj.type.name != "MonoBehaviour":
@@ -119,9 +119,12 @@ def scene_keys(bundle):
             continue
         for resource in data.get("_scenesResourceKeys", []) or []:
             key = normalized(resource["path"])
-            if key and not key.endswith("_ai.unity"):
+            # The AI marker audit is separate. Preserve the exporter's
+            # original scene list, including any _ai_high scene it read.
+            include = key.endswith(("_ai.unity", "_ai_high.unity")) if ai_only else not key.endswith("_ai.unity")
+            if key and include:
                 keys[key] = None
-    if not keys:
+    if not keys and not ai_only:
         raise ValueError("Preset contains no readable scene references")
     return list(keys)
 

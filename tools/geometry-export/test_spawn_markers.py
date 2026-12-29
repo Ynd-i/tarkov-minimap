@@ -41,6 +41,52 @@ def marker_fields(guid=GUID, name="marker", xyz=(13, 4, 0)):
     return field(guid) + field(name) + struct.pack("<fff", *xyz)
 
 
+def zone_fixture(mask=3, side=4, angle=135, delay=4, zone=5, collider=7, second=None):
+    rows = fixture("ZoneA")
+    rows[1].read_typetree()["m_Component"] = [{"component": ref(k)} for k in (2, 5)]
+    rows[3].read_typetree()["m_Component"] += [{"component": ref(k)} for k in (6, 7)]
+
+    def script(pid, owner, index):
+        target = SimpleNamespace(file_id=0, path_id=owner, read_typetree=rows[owner].read_typetree)
+        head = SimpleNamespace(m_GameObject=target, m_Enabled=True,
+                               m_Script=SimpleNamespace(file_id=1, path_id=11 + index))
+        return SimpleNamespace(type=SimpleNamespace(name="MonoBehaviour"), path_id=pid,
+                               serialized_type=SimpleNamespace(script_type_index=index),
+                               parse_monobehaviour_head=lambda: head)
+
+    def sphere(owner):
+        return row({"m_GameObject": ref(owner), "m_IsTrigger": True, "m_Enabled": True, "m_Radius": 50,
+                    "m_Center": dict.fromkeys("xyz", 0)}, "SphereCollider")
+
+    def payload(sid, guid, x):
+        half = math.radians(angle) / 2
+        return (bytes(28) + marker_fields(guid=guid, xyz=(x, 4, 0))
+                + struct.pack("<4f", 0, math.sin(half), 0, math.cos(half))
+                + struct.pack("<IIIiqfiiq", side, mask, 0, 0, zone, delay, 9, 0, sid))
+
+    rows[5] = script(5, 1, 1)
+    rows[6] = script(6, 3, 0)
+    rows[6].get_raw_data = lambda: payload(collider, GUID, 13)
+    rows[7] = sphere(3)
+    if second:
+        rows[8] = row({"m_IsActive": True, "m_Name": "marker",
+                       "m_Component": [{"component": ref(k)} for k in (9, 10, 11)]})
+        rows[9] = transform(8, 2, z=5, yaw=45)
+        rows[10] = script(10, 8, 0)
+        rows[10].get_raw_data = lambda: payload(11, second, 15)
+        rows[11] = sphere(8)
+    rows[1].assets_file = SimpleNamespace(
+        objects=rows,
+        script_types=[SimpleNamespace(local_identifier_in_file=i, local_serialized_file_index=1) for i in (11, 12)],
+        externals=[SimpleNamespace(name="globalgamemanagers.assets")])
+    return rows
+
+
+def scan_zone(rows):
+    with patch.object(spawn_markers, "objects", return_value=list(rows.values())):
+        return spawn_markers.scan_zones(Path("."), [42], {11}, {12})
+
+
 class MarkerTests(unittest.TestCase):
     def test_world_height_rotation_and_groups(self):
         for root, group in (("spawns!", "standard"), ("SPAWNS", "standard"), ("SPAWNS_true", "standard"),
@@ -119,3 +165,59 @@ class MarkerTests(unittest.TestCase):
             ignored = spawn_markers.scan_level(Path("."), 4, {11})
         self.assertEqual(ignored["standard"] + ignored["coop"], [])
         self.assertEqual(ignored["skipped"]["other"], 1)
+
+    def test_ai_keys_are_separate_and_default_scene_list_is_unchanged(self):
+        preset = row({"_scenesResourceKeys": [{"path": p} for p in
+                      ("Area.unity", "Area_AI.unity", "Area_AI_high.unity")]}, "MonoBehaviour")
+        preset.path_id = 1
+        with patch("scene.objects", return_value=[preset]):
+            self.assertEqual(spawn_markers.scene_keys(None), ["area.unity", "area_ai_high.unity"])
+            self.assertEqual(spawn_markers.scene_keys(None, ai_only=True), ["area_ai.unity", "area_ai_high.unity"])
+
+    def test_zone_evidence_requires_the_linked_active_local_scripts_and_trigger(self):
+        for mask in (3, 7, 65, 259):
+            point, = scan_zone(zone_fixture(mask=mask))
+            self.assertEqual((point["zone"], point["spawnId"], point["level"], point["pathId"]),
+                             ("ZoneA", GUID.lower(), 42, "6"))
+            self.assertEqual((point["categoryMask"], point["radius"], point["delay"]), (mask, 50, 4))
+            self.assertAlmostEqual(point["x"], 13)
+            self.assertAlmostEqual(point["yaw"], 135)
+        for options in ({"mask": 2}, {"side": 3}, {"angle": 134}, {"delay": -1},
+                        {"delay": math.nan}, {"zone": 13}, {"collider": 3}):
+            with self.subTest(options=options):
+                self.assertEqual(scan_zone(zone_fixture(**options)), [])
+        for attr, value in (("m_Enabled", False), ("m_IsTrigger", False), ("m_Radius", math.inf),
+                            ("m_Radius", 0), ("m_GameObject", ref(1)), ("m_Center", dict(x=1, y=0, z=0))):
+            rows = zone_fixture()
+            rows[7].read_typetree()[attr] = value
+            self.assertEqual(scan_zone(rows), [])
+        for index in (5, 6):
+            rows = zone_fixture()
+            rows[index].parse_monobehaviour_head().m_Script.path_id = 90
+            self.assertEqual(scan_zone(rows), [])
+            rows = zone_fixture()
+            rows[index].parse_monobehaviour_head().m_GameObject.file_id = 1
+            self.assertEqual(scan_zone(rows), [])
+            rows = zone_fixture()
+            rows[index].parse_monobehaviour_head().m_Enabled = False
+            self.assertEqual(scan_zone(rows), [])
+        for owner, component in ((1, 5), (3, 6), (3, 7)):
+            rows = zone_fixture()
+            refs = rows[owner].read_typetree()["m_Component"]
+            refs.remove({"component": ref(component)})
+            self.assertEqual(scan_zone(rows), [])
+            refs.extend([{"component": ref(component)}] * 2)
+            self.assertEqual(scan_zone(rows), [])
+
+    def test_incomplete_or_duplicate_zone_is_not_partially_exported(self):
+        rows = zone_fixture(second="ac222222-f898-47d3-aa88-e23761765001")
+        self.assertEqual(len(scan_zone(rows)), 2)
+        raw = rows[10].get_raw_data()
+        for malformed in (raw[:-1], raw + bytes(8), bytes(8), raw + raw):
+            rows[10].get_raw_data = lambda: malformed
+            self.assertEqual(scan_zone(rows), [])
+        self.assertEqual(scan_zone(zone_fixture(second=GUID)), [])
+        # A distinct GUID at the very same position is also ambiguous.
+        rows[9] = transform(8, 2, z=3, yaw=45)
+        rows[10].get_raw_data = lambda: raw.replace(struct.pack("<fff", 15, 4, 0), struct.pack("<fff", 13, 4, 0))
+        self.assertEqual(scan_zone(rows), [])

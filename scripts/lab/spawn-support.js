@@ -113,14 +113,84 @@ function currentMarker(locations, location, p) {
   return { ...point, yaw: scene.yaw, basis: 'currentMarker', spawnId: id, markerIndex: scene.index };
 }
 
+const separation = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const scavRoles = new Map([[3, ['Player', 'Bot']], [7, ['Player', 'Bot', 'Boss']],
+  [65, ['Player', 'BotPmc']], [259, ['Player', 'Bot']]]);
+
+function sameTrigger(old, marker, roles) {
+  const data = old.scav;
+  const rotation = old.yaw - marker.yaw;
+  return roles && Array.isArray(data?.categories) && data.categories.length === roles.length &&
+    roles.every(role => data.categories.includes(role)) &&
+    Number.isFinite(data.radius) && Math.abs(data.radius - marker.radius) <= 0.001 &&
+    Number.isFinite(data.delay) && data.delay === marker.delay &&
+    Math.abs(rotation - 360 * Math.round(rotation / 360)) <= 0.001;
+}
+
+// Some Scav IDs changed between builds. Test a current pose only if the
+// *whole named zone* can be paired without choosing among neighbours. This
+// is weaker evidence than a stable ID and never replaces an original row.
+function zonePose(locations, location, records, markers, p) {
+  const zone = p.zoneName;
+  if (!Array.isArray(markers) || !p.scav || typeof zone !== 'string' || !zone.trim()) return null;
+  const prior = records.filter(r => r.zoneName === zone);
+  const current = markers.filter(m => m.zone === zone);
+  if (prior.length < 3 || current.length !== prior.length) return null;
+  const feeds = [];
+  for (const mode of MODES) {
+    const matches = locations.filter(l => l.source === mode && !l.borrowedFrom &&
+      l.preset === location.preset && l.id.toLowerCase() === location.id.toLowerCase());
+    if (matches.length !== 1) return null;
+    const rows = matches[0].records.filter(r => r.zoneName === zone);
+    if (rows.length !== prior.length) return null;
+    feeds.push(rows);
+  }
+  const used = new Set(), before = new Set();
+  let candidate;
+  for (const old of prior) {
+    // The trigger radius is metadata only. Require exactly one match in
+    // a fixed one-metre neighbourhood in both directions.
+    const choices = current.filter(m => separation(old, m) <= 1);
+    if (choices.length !== 1) return null;
+    const m = choices[0], roles = scavRoles.get(m.categoryMask);
+    if (!sameTrigger(old, m, roles) || !validSpawnId(m.spawnId) || !validSpawnId(old.spawnId) ||
+        prior.filter(r => separation(r, m) <= 1).length !== 1 || used.has(m.spawnId) || before.has(old.spawnId)) return null;
+    // Never override a contradictory stable ID, including one in a
+    // different zone on this same layout.
+    if (old.spawnId !== m.spawnId && (records.some(r => r.spawnId === m.spawnId) ||
+        markers.some(r => r.spawnId === old.spawnId))) return null;
+    before.add(old.spawnId);
+    used.add(m.spawnId);
+    const rows = feeds.map(feed => feed.filter(r => separation(m, r) <= 0.001));
+    if (rows.some(matches => matches.length !== 1)) return null;
+    const [point] = rows[0];
+    for (const [r] of rows) {
+      if (r.x !== point.x || r.y !== point.y || r.z !== point.z || !Array.isArray(r.sides) || r.sides.length !== 1 ||
+          r.sides[0] !== 'scav' || !Array.isArray(r.categories) ||
+          !roles.every(role => r.categories.includes(role.toLowerCase())) ||
+          current.filter(n => separation(n, r) <= 0.001).length !== 1 ||
+          r.status !== 'scored' || !r.startable || !r.referenceStartable) return null;
+    }
+    if (old === p && m.categoryMask === 3) {
+      candidate = { x: point.x, y: point.y, z: point.z, yaw: m.yaw, basis: 'zonePose', zoneName: zone,
+        zoneSize: prior.length, spawnId: m.spawnId, previousId: old.spawnId, level: m.level, pathId: m.pathId,
+        feedIndices: Object.fromEntries(MODES.map((mode, i) => [mode, rows[i][0].index])) };
+    }
+  }
+  return candidate ?? null;
+}
+
 function retryCandidates(index, locations, ranges) {
   const candidates = [];
-  for (const { records, ...location } of locations) {
+  for (const { records, zoneMarkers, ...location } of locations) {
     if (location.borrowedFrom) continue;
     const spawns = [];
     for (const p of records) {
       if (!['overlap', 'unsupported', 'noNearby'].includes(p.status)) continue;
       let proposal = location.source === 'spt' ? currentMarker(locations, location, p) : null;
+      if (!proposal && location.source === 'spt' && p.status === 'overlap') {
+        proposal = zonePose(locations, location, records, zoneMarkers, p);
+      }
       if (!proposal && p.status === 'overlap') continue;
       if (!proposal && location.source === 'spt') {
         const same = published(locations, location, r => r.x === p.x && r.z === p.z);

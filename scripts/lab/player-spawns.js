@@ -35,7 +35,7 @@ function feedLocations(source, payload) {
       if (!spawn.categories.some(c => /^player$/i.test(c))) continue;
       const { x, y, z } = spawn.position || {};
       // The public maps feed supplies no rotation. Keep the missing value distinct from north.
-      players.push({ x, y: y ?? null, z, yaw: null, sides: spawn.sides, zoneName: spawn.zoneName });
+      players.push({ x, y: y ?? null, z, yaw: null, sides: spawn.sides, categories: spawn.categories, zoneName: spawn.zoneName });
     }
     return { source, id, mapId, scene: scene ?? null, preset: presetFor(scene), spawns: players };
   });
@@ -56,6 +56,11 @@ function addMarkers(text, sources, locations, manifest) {
       if (presetFor(scene) !== preset || !Array.isArray(spawns)) throw new Error('Invalid marker group in ' + preset);
       if ((meta?.unity && meta.unity !== unity) || (meta?.scenes && meta.scenes !== row.scenes)) {
         throw new Error('Scene markers do not match exported geometry for ' + preset);
+      }
+      if (source === 'scene' && row.zoneMarkers !== undefined && missingScenes === 0) {
+        // AI scenes corroborate archived Scav positions. They are never
+        // added to the player population or used as collision geometry.
+        for (const l of locations) if (l.source === 'spt' && l.preset === preset) l.zoneMarkers = row.zoneMarkers;
       }
       if (spawns.length) locations.push({ source, id: preset, scene, preset, missingScenes, spawns });
     }
@@ -99,7 +104,7 @@ function validate(data) {
     throw new Error('Invalid player spawn dataset or sources');
   }
   const seen = new Set();
-  for (const { id, source, scene, preset, spawns } of locations) {
+  for (const { id, source, scene, preset, spawns, zoneMarkers } of locations) {
     const key = source + '/' + id;
     const marker = Object.hasOwn(groups, source);
     if (typeof id !== 'string' || !id || !Object.hasOwn(sources, source) || seen.has(key) ||
@@ -109,6 +114,11 @@ function validate(data) {
       throw new Error('Invalid player spawn location ' + key);
     }
     seen.add(key);
+    if (zoneMarkers !== undefined && (source !== 'spt' || !sources.scene || !Array.isArray(zoneMarkers) ||
+        zoneMarkers.some(m => !m || !validSpawnId(m.spawnId) || !Number.isInteger(m.level) || m.level < 0 ||
+          !/^-?\d+$/.test(m.pathId) || typeof m.zone !== 'string' || !m.zone.trim() ||
+          ![3, 7, 65, 259].includes(m.categoryMask) || ![m.x, m.y, m.z, m.yaw, m.radius, m.delay].every(Number.isFinite) ||
+          m.radius <= 0 || m.delay < 0))) throw new Error('Invalid zone markers in ' + key);
     for (const [i, p] of spawns.entries()) {
       if (!p || ![p.x, p.z].every(Number.isFinite) ||
           (p.spawnId != null && !validSpawnId(p.spawnId)) ||

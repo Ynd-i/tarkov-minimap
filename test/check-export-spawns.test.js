@@ -200,7 +200,7 @@ test('moved markers require a unique same-layout identity in the scene and every
   assert.equal(original[0].records[0].z, 0);
   const retries = checkPreset(index, retryCandidates(index, original, []));
   assert.ok(original[0].records[0].clearDirections.length);
-  assert.deepEqual(reviewFlags(original, retries), { flagged: 1, currentMarker: 1, publishedHeight: 0,
+  assert.deepEqual(reviewFlags(original, retries), { flagged: 1, currentMarker: 1, zonePose: 0, publishedHeight: 0,
     aboveTerrain: 0, originalDeparture: 0, alternateOnly: 0, unresolved: 0 });
   assert.equal(original[0].records[0].review, 'currentMarker');
   retries[0].records[0].startable = false;
@@ -213,6 +213,64 @@ test('moved markers require a unique same-layout identity in the scene and every
     const changed = structuredClone(original);
     change(changed);
     assert.deepEqual(retryCandidates(index, changed, []), []);
+  }
+});
+
+function matchingZone() {
+  const guid = n => '80000000-3111-4111-8111-00000000000' + n;
+  const index = map(floor, ...barrier(0.1));
+  const prior = [point(0, 0, 0, 359.9999), point(-4, 0, 3, 10), point(4, 0, 3, 20)].map((p, i) => ({
+    ...p, spawnId: guid(i), zoneName: 'Camp', scav: { radius: 80, delay: 3, categories: ['Player', i === 1 ? 'BotPmc' : 'Bot'] },
+  }));
+  const zoneMarkers = prior.map(({ x, y, z, yaw }, i) => ({ x, y, z: i ? z : -0.5, yaw: i ? yaw : 0,
+    level: 2, pathId: String(10 + i), categoryMask: [3, 65, 259][i], zone: 'Camp', spawnId: guid(5 + i), radius: 80, delay: 3 }));
+  const feeds = ['regular', 'pve', 'pvp-season'].map((source, mode) => ({
+    ...location(...zoneMarkers.map(({ x, y, z }, i) => ({
+      ...point(x, y, z + 0.00001, null), zoneName: 'Camp', sides: ['scav'],
+      categories: ['player', i === 1 ? 'botpmc' : 'bot', ...(mode === 2 ? ['boss'] : [])],
+    }))), source,
+  }));
+  return { index, rows: checkPreset(index, [{ ...location(...prior), zoneMarkers }, ...feeds]) };
+}
+
+test('a corroborated zone retry preserves the archived pose and both IDs without assuming identity', () => {
+  const { index, rows } = matchingZone();
+  const snapshot = structuredClone(rows);
+  const candidates = retryCandidates(index, rows, []);
+  assert.deepEqual(rows, snapshot);
+  assert.equal(candidates.length, 1);
+  const [p] = candidates[0].spawns;
+  assert.equal(candidates[0].spawns.length, 1);
+  assert.deepEqual([p.basis, p.zoneName, p.zoneSize, p.yaw, p.z], ['zonePose', 'Camp', 3, 0, -0.49999]);
+  assert.equal(p.previousId, rows[0].records[0].spawnId);
+  assert.equal(p.spawnId, rows[0].zoneMarkers[0].spawnId);
+  assert.deepEqual(p.feedIndices, { regular: 0, pve: 0, 'pvp-season': 0 });
+  const retry = checkPreset(index, candidates);
+  assert.equal(reviewFlags(rows, retry).zonePose, 1);
+  assert.equal(summarize(rows).unresolved, 0);
+  assert.equal(rows[0].records[0].status, 'overlap');
+  retry[0].records[0].referenceStartable = false;
+  assert.equal(reviewFlags(rows, retry).zonePose, 0);
+});
+
+test('ambiguous neighbours, mismatched controls and missing feeds veto the entire Scav zone', () => {
+  const { index, rows } = matchingZone();
+  const changes = [
+    l => { delete l.zoneMarkers; }, l => { l.zoneMarkers.pop(); }, l => { l.records[0].zoneName = ''; },
+    l => { l.zoneMarkers[2].zone = 'Other'; }, l => { delete l.records[1].scav; },
+    l => { l.zoneMarkers[2].spawnId = l.records[0].spawnId; }, l => { l.zoneMarkers[1].spawnId = l.zoneMarkers[2].spawnId; },
+    l => { l.zoneMarkers[0].categoryMask = 259; }, l => { l.zoneMarkers[2].categoryMask = 7; },
+    l => { l.zoneMarkers[2].radius += 0.1; }, l => { l.zoneMarkers[1].delay = 9; },
+    l => { l.zoneMarkers[1].yaw += 0.02; }, l => { l.zoneMarkers[2].x += 1.01; },
+    l => { Object.assign(l.records[1], { x: 0, z: 0.2 }); },
+    (_, r) => { r.pop(); }, (_, r) => { r[1].borrowedFrom = 'factory-night'; },
+    (_, r) => { r[3].records[1].categories = ['player']; }, (_, r) => { r[3].records[2].sides = ['pmc']; },
+    (_, r) => { r[1].records[1].z += 0.0001; }, (_, r) => { r[2].records[0].referenceStartable = false; },
+  ];
+  for (const change of changes) {
+    const copy = structuredClone(rows);
+    change(copy[0], copy);
+    assert.deepEqual(retryCandidates(index, copy, []), [], String(change));
   }
 });
 
