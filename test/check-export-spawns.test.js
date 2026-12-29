@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { buildIndex } = require('../scripts/lab/index-tgeo');
-const { checkPreset, summarize, reviewFlags, tasks, check, reference, move } = require('../scripts/lab/check-export-spawns');
+const { checkPreset, summarize, reviewFlags, layoutComparisons, tasks, check, reference, move } = require('../scripts/lab/check-export-spawns');
 const { retryCandidates, terrainRanges } = require('../scripts/lab/spawn-support');
 
 const floor = [-20, 0, -20, 20, 0, -20, 0, 0, 20];
@@ -201,7 +201,7 @@ test('moved markers require a unique same-layout identity in the scene and every
   const retries = checkPreset(index, retryCandidates(index, original, []));
   assert.ok(original[0].records[0].clearDirections.length);
   assert.deepEqual(reviewFlags(original, retries), { flagged: 1, currentMarker: 1, zonePose: 0, publishedHeight: 0,
-    aboveTerrain: 0, originalDeparture: 0, alternateOnly: 0, unresolved: 0 });
+    aboveTerrain: 0, capsuleSupport: 0, originalDeparture: 0, alternateOnly: 0, unresolved: 0 });
   assert.equal(original[0].records[0].review, 'currentMarker');
   retries[0].records[0].startable = false;
   assert.equal(reviewFlags(original, retries).alternateOnly, 1);
@@ -283,6 +283,28 @@ test('borrow base coordinates only on an available event preset with no publishe
   const known = tasks([base, event], meta).find(t => t.preset === event.preset);
   assert.deepEqual(known.locations, [event]);
   assert.equal(tasks([{ ...base, preset: 'the-lab' }], meta).find(t => t.preset === 'laboratory-event').locations.length, 0);
+});
+
+test('only a complete co-op formation can supply other-layout controls, never a new score', () => {
+  const roster = (preset, records) => ({ status: 'exported',
+    locations: [{ source: 'scene-coop', missingScenes: 0, preset, records }] });
+  const a = { ...point(0, 0, 0, 359.9999), index: 0, status: 'noNearby', review: 'unresolved' };
+  const b = { ...point(0, 0, 1), index: 1, status: 'scored', startable: true, referenceStartable: true };
+  const original = roster('first', [a, b]);
+  const copy = roster('other', [{ ...b, index: 0 }, { ...b, z: 0.0001 }]);
+  assert.deepEqual(layoutComparisons([original, copy]), [{ source: 'scene-coop', preset: 'first', otherPreset: 'other',
+    matched: 2, controls: [{ sourceIndex: 0, otherIndex: 1 }] }]);
+  assert.equal(a.review, 'unresolved');
+  for (const change of [
+    l => { l.missingScenes = 1; }, l => { l.borrowedFrom = 'first'; }, l => { l.source = 'scene'; },
+    l => { l.preset = 'first'; }, l => { l.records.shift(); }, l => { l.records[0].y = 1; },
+    l => { l.records[0].yaw = 1; }, l => { l.records[0].z = 0; }, l => { l.records[1].referenceStartable = false; },
+  ]) {
+    const altered = structuredClone(copy);
+    change(altered.locations[0]);
+    assert.deepEqual(layoutComparisons([original, altered]), []);
+  }
+  assert.deepEqual(layoutComparisons([original, { ...copy, status: 'partial' }]), []);
 });
 
 test('parallel and serial reports agree on indexed partial, absent, failed and borrowed presets', async t => {

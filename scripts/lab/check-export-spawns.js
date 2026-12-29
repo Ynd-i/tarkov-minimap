@@ -14,6 +14,7 @@ const { startAssist, MAX_ADJUSTMENT } = require('../../src/wall-assist');
 const { openIndex } = require('../../src/tgeo-index');
 const { readPlayerSpawns } = require('./player-spawns');
 const { terrainRanges, retryCandidates } = require('./spawn-support');
+const { archiveClusters } = require('./archive-cluster');
 
 const LAB = path.resolve(__dirname, '../../dist/lab');
 const R = 0.30, LOW = 0.45, HIGH = 1.65, STEEP = 0.30;
@@ -259,6 +260,7 @@ function checkPreset(index, locations) {
       if (status === 'overlap') {
         record.clearDirections = directions;
         if (assist.lowProp) record.lowProp = true;
+        if (assist.overhead) record.overhead = true;
       }
       for (const yaw of record.yaw === null ? CARDINALS : [record.yaw]) record.walks.push(simulate(yaw));
     }
@@ -276,7 +278,7 @@ function metrics(values) {
 // A stale pose may have both a verified replacement and a way to walk
 // clear at its old coordinates. Count each source row only once here.
 function reviewFlags(locations, retries) {
-  const counts = { flagged: 0, currentMarker: 0, zonePose: 0, publishedHeight: 0, aboveTerrain: 0,
+  const counts = { flagged: 0, currentMarker: 0, zonePose: 0, publishedHeight: 0, aboveTerrain: 0, capsuleSupport: 0,
     originalDeparture: 0, alternateOnly: 0, unresolved: 0 };
   const key = (l, i) => JSON.stringify([l.preset, l.source, l.id, i]);
   const verified = new Map();
@@ -291,6 +293,38 @@ function reviewFlags(locations, retries) {
     counts[p.review]++;
   }
   return counts;
+}
+
+// Two presets may share an entire co-op formation even when one omits the
+// road or has a different boundary. Show the other test as a control only.
+// Enforce a unique match for every pose, independent of order and GUIDs.
+function layoutComparisons(results) {
+  const rows = results.filter(r => r.status === 'exported' && !r.missingIndex).flatMap(r => r.locations)
+    .filter(l => !l.borrowedFrom && l.source === 'scene-coop' && l.missingScenes === 0 && l.records.length);
+  const comparisons = [];
+  for (const l of rows) {
+    if (!l.records.some(r => r.review === 'unresolved')) continue;
+    for (const other of rows) {
+      if (other.preset === l.preset || other.records.length !== l.records.length) continue;
+      const pairs = l.records.map(a => other.records.filter(b => {
+        const yaw = a.yaw - b.yaw;
+        return Number.isFinite(a.yaw) && Number.isFinite(b.yaw) &&
+          Math.abs(yaw - 360 * Math.round(yaw / 360)) <= 0.001 &&
+          Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= 0.001;
+      }));
+      if (pairs.some(pair => pair.length !== 1) || new Set(pairs.flat()).size !== pairs.length) continue;
+      const controls = [];
+      for (const [i, [b]] of pairs.entries()) {
+        const a = l.records[i];
+        if (a.review === 'unresolved' && b.status === 'scored' && b.startable && b.referenceStartable) {
+          controls.push({ sourceIndex: a.index, otherIndex: b.index });
+        }
+      }
+      if (controls.length) comparisons.push({ source: l.source, preset: l.preset, otherPreset: other.preset,
+        matched: pairs.length, controls });
+    }
+  }
+  return comparisons;
 }
 
 function summarize(locations) {
@@ -378,7 +412,16 @@ function runPreset(root, task) {
     }
     const checked = checkPreset(index, locations);
     const retries = index ? checkPreset(index, retryCandidates(index, checked, task.terrain)) : [];
-    return { preset, status, missingIndex, locations: checked, retries };
+    const review = reviewFlags(checked, retries);
+    // Keep comparisons with a whole current zone out of both the player
+    // population and the individual retries. No member gets an inferred ID.
+    const clusters = index && review.unresolved ? archiveClusters(checked.map(l => {
+      if (l.source !== 'spt' || !l.zoneMarkers?.length ||
+          !l.records.some(r => r.review === 'unresolved' && r.core > 0 && r.zoneName === '')) return l;
+      const [zone] = checkPreset(index, [{ spawns: l.zoneMarkers }]);
+      return { ...l, checkedZoneMarkers: zone.records };
+    })) : [];
+    return { preset, status, missingIndex, locations: checked, retries, review, clusters };
   } finally { index?.close(); }
 }
 
@@ -427,10 +470,11 @@ async function check(data, root, jobs) {
     return { totals: summarize(locations), byPreset, bySource, locations };
   }
   const retries = results.flatMap(r => r.retries);
-  const review = reviewFlags(results.flatMap(r => r.locations), retries);
+  const review = reviewFlags([], []);
+  for (const result of results) for (const k of Object.keys(review)) review[k] += result.review[k];
   const overlaps = results.flatMap(r => r.locations.flatMap(l => l.records.filter(p => p.status === 'overlap')));
   const cleared = overlaps.flatMap(p => p.walks.map(w => w.departure).filter(Boolean));
-  const byBasis = ['currentMarker', 'zonePose', 'publishedHeight', 'aboveTerrain'].map(basis => ({
+  const byBasis = ['currentMarker', 'zonePose', 'publishedHeight', 'aboveTerrain', 'capsuleSupport'].map(basis => ({
     basis, ...summarize(retries.map(l => ({ ...l, records: l.records.filter(p => p.basis === basis) }))),
   }));
   return { version: 1, exportCreated: manifest.created, sources: data.sources, unavailable: data.unavailable,
@@ -440,14 +484,19 @@ async function check(data, root, jobs) {
       endpoints: 'baselineM compares unobstructed walking, errorM uses hard collisions, boundedErrorM uses the assisted marker.',
       floorGap: 'Spawn Y minus nearest surface Y within four metres. Negative values are below that surface.',
       referenceClearance: 'Distance to the nearest projected barrier edge within reach minus player radius.',
-      retries: 'Separate retries for a current ID, a correlated Scav zone pose, exact X/Z with unanimous Y, or a drop to open terrain.',
+      retries: 'Separate retries for a current ID, a Scav zone pose, unanimous Y, a terrain drop or a modeled capsule on a closed surface.',
+      capsuleSupport: 'Same X/Z and yaw. A full-radius rounded foot on a closed, terrain-embedded surface under open sky. Offline only.',
       zonePose: 'Every member of the named zone must match in both directions within 1 m and agree with all feeds. IDs may differ.',
+      archiveClusters: 'A complete current group can pass without an individual mapping. Ambiguous source records remain unresolved.',
+      layoutComparisons: 'Other layouts with an identical co-op formation. Passing controls cannot replace the original scene.',
       departures: 'For overlaps only, start the comparison from the first supported clear step. No correction until then.',
       lowProp: 'Requires continuous ground and unadjusted movement clear of the nearest side of a low closed prop within one diameter.',
+      overhead: 'Requires continuous ground and unadjusted movement fully clear of a single projecting edge within one diameter.',
       directionStepDeg: DIRECTION_STEP,
       review: 'Count each flagged source row once, in order of verified retry, original walk departure, alternate heading, unresolved.',
       score: 'Supported, non-overlapping starts only. Static, constant-height simulation. No raid observations.' },
-    review, retries: { totals: summarize(retries), byBasis, locations: retries },
+    review, archiveClusters: results.flatMap(r => r.clusters), layoutComparisons: layoutComparisons(results),
+    retries: { totals: summarize(retries), byBasis, locations: retries },
     directions: { overlapRows: overlaps.length, rowsWithClearDirection: overlaps.filter(p => p.clearDirections.length).length,
       headings: overlaps.length * 360 / DIRECTION_STEP,
       clearHeadings: overlaps.reduce((n, p) => n + p.clearDirections.length, 0) },
@@ -498,6 +547,14 @@ async function main() {
         indices: l.records.filter(r => r.review === 'unresolved').map(r => r.index).join(', '),
       })));
       console.table(remaining);
+      for (const group of result.archiveClusters) {
+        console.log(group.preset, 'archived SPT indices', group.unresolvedIndices.join(', '),
+          'have no unique match.', group.members.length, 'current poses passed in', group.zone);
+      }
+      for (const pair of result.layoutComparisons) {
+        console.log(pair.preset, 'shares', pair.matched, 'co-op poses with', pair.otherPreset + '.',
+          pair.controls.length, 'unresolved poses pass there. Source results unchanged.');
+      }
     }
     console.log(result.rules.score, values.out);
   }
@@ -511,4 +568,4 @@ if (require.main === module) {
   else main().catch(e => { console.error(e.message); process.exitCode = 1; });
 }
 
-module.exports = { checkPreset, summarize, reviewFlags, tasks, check, reference, move };
+module.exports = { checkPreset, summarize, reviewFlags, layoutComparisons, tasks, check, reference, move };

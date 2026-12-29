@@ -218,4 +218,4 @@ function lowProp(index, x, y, z, seed, limits) {
   return Object.assign(clear, { lowProp: true });
 }
 
-module.exports = { lowProp };
+module.exports = { lowProp, continuousFloor };

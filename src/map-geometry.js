@@ -2,6 +2,7 @@
 
 const { HALF_WIDTH: R } = require('./collisions');
 const { lowProp } = require('./low-prop');
+const { overhead } = require('./overhead');
 
 // Only estimate standing-height barriers. Projecting terrain or stair treads
 // onto the map would stop the player on ordinary walkable slopes.
@@ -25,7 +26,7 @@ function floorAt(x, z, ax, ay, az, ux, uy, uz, vx, vy, vz, ny, area2) {
 // coordinates are already near the feet. Only lower the collision plane,
 // never the position reported to the renderer or used for quests.
 function createPhotoGeometry(index, { x, y, z }) {
-  let floor = null;
+  let floor = null, upward = null;
   index.query(x, z, 0, (ax, ay, az, bx, by, bz, cx, cy, cz) => {
     if (Math.max(ay, by, cy) < y - 1.95 || Math.min(ay, by, cy) > y - 0.15) return;
     const ux = bx - ax, uy = by - ay, uz = bz - az;
@@ -33,9 +34,21 @@ function createPhotoGeometry(index, { x, y, z }) {
     const ny = uz * vx - ux * vz;
     const area2 = (uy * vz - uz * vy) ** 2 + ny * ny + (ux * vy - uy * vx) ** 2;
     const h = floorAt(x, z, ax, ay, az, ux, uy, uz, vx, vy, vz, ny, area2);
-    if (h !== null && h <= y - 0.15 && h >= y - 1.95 && (floor === null || h > floor)) floor = h;
+    if (h === null || h > y - 0.15 || h < y - 1.95) return;
+    if (floor === null || h > floor) floor = h;
+    if (ny > 0 && (upward === null || h > upward)) upward = h;
   });
-  return floor === null ? null : createGeometry(index, floor);
+  if (floor === null) return null;
+  const nearest = createGeometry(index, floor);
+  // A camera may be just above a projecting underside. Mixed winding in
+  // older exports makes a downward normal alone inconclusive. Keep any
+  // usable plane, and require the complete exposed-edge proof below it.
+  if (index.queryFaces && upward !== null && floor - upward > 2 * LOW && floor - upward < HIGH &&
+      !nearest.startable(x, z) && !nearest.departure(x, z, 2 * R)) {
+    const ground = createGeometry(index, upward);
+    if (!ground.startable(x, z) && ground.departure(x, z, 2 * R)?.overhead) return ground;
+  }
+  return nearest;
 }
 
 function slice(index, y, x, z, radius, emitLine) {
@@ -166,7 +179,7 @@ function inside(l, x, z) {
 // rewinds can check the floor without fetching another page of geometry.
 function prepareDeparture(index, y, x, z, reach, lines) {
   const faces = [];
-  let first = Infinity, insideSolid = false, seed;
+  let first = Infinity, insideSolid = false, seed, ambiguous;
   index.query(x, z, reach, (ax, ay, az, bx, by, bz, cx, cy, cz) => {
     if (Math.max(ay, by, cy) < y - 1) return;
     const ux = bx - ax, uy = by - ay, uz = bz - az;
@@ -181,16 +194,18 @@ function prepareDeparture(index, y, x, z, reach, lines) {
       // a solid containing the fix. Treat ambiguous seams conservatively.
       if (h < first - EPS) {
         first = h; insideSolid = ny > 0;
-        seed = insideSolid ? [ax, ay, az] : null;
-      } else if (h <= first + EPS && ny > 0) insideSolid = true;
+        seed = [ax, ay, az];
+        ambiguous = false;
+      } else if (h <= first + EPS && (!insideSolid || ny < 0)) ambiguous = true;
     }
     if (Math.min(ay, by, cy) > y + HIGH) return;
     const floor = ny * ny >= (uy * vz - uz * vy) ** 2 + (ux * vy - uy * vx) ** 2;
     faces.push({ sx, sz, tx, tz, s, t, h, uy, vy, floor });
   });
   if (insideSolid || first <= HIGH) {
-    if (!insideSolid || first >= HIGH) return null;
-    return lowProp(index, x, y, z, seed, { reach, low: LOW, high: HIGH, steep: MAX_NORMAL_Y, tolerance: SIDE_TOLERANCE });
+    if (ambiguous || first >= HIGH) return null;
+    const resolve = insideSolid ? lowProp : overhead;
+    return resolve(index, x, y, z, seed, { reach, low: LOW, high: HIGH, steep: MAX_NORMAL_Y, tolerance: SIDE_TOLERANCE });
   }
 
   // Clip each face to the full movement segment in barycentric coordinates.
