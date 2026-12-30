@@ -82,9 +82,13 @@ pub struct Device {
 
 impl Device {
     /// HWND must remain live until this device is dropped.
-    pub unsafe fn new(hwnd: HWND, width: u32, height: u32, dpi: f32) -> Result<Self> {
-        Self::create(hwnd, width, height, dpi, D3D_DRIVER_TYPE_HARDWARE)
-            .or_else(|_| Self::create(hwnd, width, height, dpi, D3D_DRIVER_TYPE_WARP))
+    pub unsafe fn new(hwnd: HWND, width: u32, height: u32, dpi: f32, on_cpu: bool) -> Result<Self> {
+        let mut drivers = [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP];
+        if on_cpu {
+            drivers.reverse();
+        }
+        Self::create(hwnd, width, height, dpi, drivers[0])
+            .or_else(|_| Self::create(hwnd, width, height, dpi, drivers[1]))
     }
 
     unsafe fn create(

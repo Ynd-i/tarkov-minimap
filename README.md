@@ -24,6 +24,12 @@ cache has filled, `--offline` disables downloads and squad sharing. The
 [Windows comparison](desktop/bench/README.md) explains how to replay the same
 Customs route in both versions and measure RAM, CPU and GPU usage.
 
+The default renderer uses the GPU. If your game needs more GPU time, try
+**Settings > Overlay > Render the map on the CPU**. Windows then uses its
+software renderer (WARP) for Direct2D. This uses more CPU while the map moves.
+Windows still uses the GPU to compose the desktop. Turn the option off to
+prefer hardware rendering again. The change takes effect immediately.
+
 ## What's new in v0.1.7
 
 - Wall guidance can resume when your movement takes you clear of a low

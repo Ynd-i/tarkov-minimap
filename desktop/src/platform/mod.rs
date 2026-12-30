@@ -254,12 +254,14 @@ impl<'a> App<'a> {
             self.session.preview_route(k);
         }
         if self.display.is_none() {
-            self.display = Some(Display::new(
+            let display = Display::new(
                 &self.window,
                 self.cache.clone(),
                 self.jobs.post.clone(),
                 &self.session.ui,
-            )?);
+            )?;
+            self.session.ui["status"]["softwareRendering"] = display.device.software.into();
+            self.display = Some(display);
         }
         let display = self.display.as_mut().unwrap();
         let t = now();

@@ -24,6 +24,7 @@ impl App<'_> {
             return;
         }
         match name {
+            "renderOnCpu" => self.display = None,
             "locked" | "alwaysOnTop" | "opacity" => {
                 self.window.style(&self.session.profile.settings)
             }

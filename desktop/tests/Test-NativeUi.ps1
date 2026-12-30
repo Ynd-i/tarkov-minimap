@@ -20,6 +20,10 @@ $steps=@'
   {"type":"key","vk":27},
   {"type":"click","x":272,"y":15},
   {"type":"capture","name":"settings"},
+  {"type":"click","x":310,"y":260},
+  {"type":"capture","name":"software"},
+  {"type":"click","x":310,"y":260},
+  {"type":"capture","name":"hardware"},
   {"type":"wheel","x":200,"y":158,"delta":1800},
   {"type":"capture","name":"facing"},
   {"type":"key","vk":27},
@@ -76,6 +80,9 @@ foreach ($name in @(($steps|ConvertFrom-Json)|Where-Object type -EQ 'capture'|Fo
 if ($states.opening.items -ne 56 -or $states.opening.exits.Count -ne 13 -or $states.opening.map.detectedKey -ne 'customs') {throw 'Unexpected Customs scene'}
 if ($states.menu.panel -ne 'Map' -or $states.menu.panelHits.title -notcontains 'Factory') {throw 'Missing map menu'}
 if ($states.settings.panelHits.title -notcontains 'Opacity' -or $states.facing.panelHits.title -notcontains 'Move my marker with the movement keys between screenshots') {throw 'Settings did not scroll'}
+if ($states.software.panelHits.title -notcontains 'Render the map on the CPU' -or
+    $states.software.engine.features.gpu_compositing -ne 'software' -or
+    $states.hardware.engine.features.gpu_compositing -ne 'enabled') {throw 'Switching rendering adapters failed'}
 if ($states.active.items -le $states.opening.items -or $states.quests.panelHits.title -notcontains 'Stop showing this quest') {throw 'Activation did not display quest marker'}
 if ($states.chooser.panelHits.title -notcontains 'Factory' -or $states.another.panel -ne 'Quests' -or $states.another.map.key -ne 'factory') {throw 'Map change closed Quests'}
 if ($states.all.panelHits.title -notcontains 'Search quests or traders' -or $states.search.panelHits.title -notcontains 'Chumming' -or

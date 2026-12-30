@@ -211,9 +211,11 @@ impl Driver {
                 if self.original.is_null()
                     || !app.window.visible()
                     || !app.session.in_raid()
+                    || display.device.software != app.options.has("bench-warp")
                     || display.device.software
+                        != (app.session.profile.settings["renderOnCpu"] == true)
                 {
-                    return Err("Missing visible hardware-rendered raid state".into());
+                    return Err("Missing visible raid state or unexpected rendering adapter".into());
                 }
                 app.draw(Some(&self.output.join("static.png")))?;
                 self.due = elapsed() + if self.pilot { 2000 } else { 4500 };

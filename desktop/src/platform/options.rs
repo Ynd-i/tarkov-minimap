@@ -61,6 +61,9 @@ impl Options {
             return Err("Use a separate test profile".into());
         }
         let mut profile = Profile::load(path)?;
+        if self.bench.is_some() && self.has("bench-warp") {
+            profile.settings["renderOnCpu"] = true.into();
+        }
         for (arg, key) in [
             ("screens-dir", "screenshotsDir"),
             ("logs-dir", "logsDir"),

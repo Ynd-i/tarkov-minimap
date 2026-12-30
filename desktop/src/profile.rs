@@ -20,7 +20,7 @@ pub fn defaults() -> Value {
         },
         "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot",
         "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,
-        "compact":true,"exitBox":false,"exitRead":true,"indoorZoom":true,"raidView":"auto",
+        "compact":true,"exitBox":false,"exitRead":true,"indoorZoom":true,"raidView":"auto","renderOnCpu":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
         "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,
         "liveGeometry":true,"geometryDir":null,"autoShot":false,"autoShotSeconds":60,
@@ -232,6 +232,8 @@ mod tests {
         assert_eq!(profile.settings["raidView"], "auto");
         assert_eq!(profile.settings["show"]["clock"], true);
         assert_eq!(profile.settings["show"]["labels"], false);
+        assert_eq!(profile.settings["renderOnCpu"], false);
+        assert!(profile.set("renderOnCpu", true.into()));
         assert!(profile.set("raidView", json!(160)));
         assert!(profile.set("autoShotSeconds", json!(2)));
         assert!(!profile.set("autoShot", json!("yes")));
@@ -241,6 +243,7 @@ mod tests {
         profile.save_quests().unwrap();
         let reloaded = Profile::load(dir.clone()).unwrap();
         assert_eq!(reloaded.settings["show"]["future"], 1);
+        assert_eq!(reloaded.settings["renderOnCpu"], true);
         assert_eq!(reloaded.settings["raidView"], 160);
         assert_eq!(reloaded.quests["auto"]["Regular"]["test"], 1);
         assert_eq!(reloaded.settings["zoom"]["woods"], 4.3);

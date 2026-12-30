@@ -47,6 +47,16 @@ impl Ui<'_> {
         );
         self.toggle("Locked map only (hide bars)", "compact");
         self.toggle("Start with Windows, hidden in the tray", "startWithWindows");
+        self.toggle("Render the map on the CPU", "renderOnCpu");
+        if s["renderOnCpu"] == true {
+            if status["softwareRendering"] == false {
+                self.note("CPU rendering is unavailable. Using the GPU.", BAD);
+            } else {
+                self.note("Uses more CPU to leave GPU time for the game. Windows still composites the overlay.", MUTED);
+            }
+        } else if status["softwareRendering"] == true {
+            self.note("Hardware rendering is unavailable. Using the CPU.", MUTED);
+        }
         self.action_row(
             "Click-through lock",
             "Lock now",

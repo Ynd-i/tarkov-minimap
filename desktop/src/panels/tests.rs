@@ -442,6 +442,7 @@ fn settings_cover_all_toggles_options_and_folders() {
         "raidShow",
         "compact",
         "startWithWindows",
+        "renderOnCpu",
         "follow",
         "show.clock",
         "indoorZoom",
@@ -510,6 +511,10 @@ fn settings_cover_all_toggles_options_and_folders() {
     assert_eq!(
         click(&mut m, &s, "Always on top"),
         vec![Action::Set("alwaysOnTop".into(), json!(false))]
+    );
+    assert_eq!(
+        click(&mut m, &s, "Render the map on the CPU"),
+        vec![Action::Set("renderOnCpu".into(), json!(true))]
     );
     assert_eq!(
         click(&mut m, &s, "Follow the map the game loads"),

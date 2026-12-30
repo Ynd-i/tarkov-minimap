@@ -88,8 +88,15 @@ impl Pointer {
 
 impl Display {
     pub fn new(window: &Window, cache: Cache, post: Post<Background>, ui: &Value) -> Result<Self> {
-        let device =
-            unsafe { Device::new(window.hwnd, window.width, window.height, window.dpi as f32) }?;
+        let device = unsafe {
+            Device::new(
+                window.hwnd,
+                window.width,
+                window.height,
+                window.dpi as f32,
+                ui["settings"]["renderOnCpu"] == true,
+            )
+        }?;
         let mut missing_drawings = Vec::new();
         let scene = map_scene(&ui["bundle"], &cache, window, &mut missing_drawings);
         Ok(Self {

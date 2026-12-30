@@ -59,12 +59,15 @@ fn cached_markers_match_direct_draws_at_multiple_dpis() {
             true,
         ),
     ];
-    for dpi in [96, 120, 144, 168, 192] {
+    for (dpi, software) in [false, true]
+        .into_iter()
+        .flat_map(|cpu| [96, 120, 144, 168, 192].map(|dpi| (dpi, cpu)))
+    {
         let n = dpi;
-        let mut device = unsafe { Device::new(hwnd, n, n, dpi as f32) }.unwrap();
-        assert!(!device.software);
+        let mut device = unsafe { Device::new(hwnd, n, n, dpi as f32, software) }.unwrap();
+        assert_eq!(device.software, software);
         let mut render = |name: &str, cached: bool| {
-            let path = dir.join(format!("{name}-{dpi}.png"));
+            let path = dir.join(format!("{name}-{dpi}-{software}.png"));
             device.begin();
             if !cached {
                 device.map_layer = false;
@@ -95,7 +98,7 @@ fn cached_markers_match_direct_draws_at_multiple_dpis() {
                 }
             }
             let error = diff as f64 / ink as f64;
-            eprintln!("{dpi} dpi {symbol} error {error:.3}");
+            eprintln!("{dpi} dpi software={software} {symbol} error {error:.3}");
             // DirectWrite uses grayscale on transparent targets. Rotated
             // symbols and fractional positions also have different coverage.
             let limit = if symbol == "exit" { 0.40 } else { 0.20 };

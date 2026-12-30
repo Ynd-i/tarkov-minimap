@@ -33,7 +33,7 @@ fn fixture(root: &Path, cache: Option<&Path>) {
     let dir = root.join("mapdata");
     let mut settings = json!({
         "raidView":160, "show":{"future":true}, "manualMap":"removed", "liveGeometry":false,
-        "exitRead":false, "zoom":{"factory":1.25}
+        "exitRead":false, "zoom":{"factory":1.25}, "renderOnCpu":false
     });
     if let Some(cache) = cache {
         fs::create_dir(&dir).unwrap();
