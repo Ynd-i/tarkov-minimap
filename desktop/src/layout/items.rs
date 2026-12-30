@@ -1,0 +1,824 @@
+//! Translate the shared map/raid/task payloads once per content change. The
+//! hot path works on these map objects without touching the map SVG or JSON.
+use super::geo::Place;
+use super::paint::*;
+use super::{array, distance, epoch, number, rounded, text, MapView, Point};
+use crate::content::exits::{short_name, visible};
+use chrono::{Local, TimeZone};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+pub fn needs_short(key: &str) -> &str {
+    match key {
+        "coop" => "co-op",
+        "nopack" => "no backpack",
+        _ => key,
+    }
+}
+
+pub fn exit_label(name: &str, tag: &str) -> String {
+    if tag.is_empty() || name.to_lowercase().contains(&format!("({tag})")) {
+        name.to_owned()
+    } else {
+        format!("{name} · {tag}")
+    }
+}
+
+fn needs_description(key: &str) -> &str {
+    match key {
+        "paid" => "car, costs money",
+        "coop" => "needs a Scav and a PMC together",
+        "flare" => "needs a green flare",
+        "switch" => "needs the power or a switch first",
+        "nopack" => "no backpack allowed",
+        "train" => "train, leaves on its timetable",
+        "gear" => "needs special gear",
+        "secret" => "secret, has to be found first",
+        _ => key,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Target {
+    pub id: String,
+    pub title: String,
+    pub objective: Option<String>,
+    pub x: f64,
+    pub z: f64,
+}
+
+#[derive(Default, Debug)]
+pub(super) struct Quest {
+    pub objective: String,
+    pub optional: bool,
+    pub stop: bool,
+    pub out: bool,
+    pub next: bool,
+    pub on_route: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct Exit {
+    pub id: String,
+    pub number: i64,
+    pub conditional: bool,
+    pub short: String,
+    pub tag: String,
+    pub can_hide: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct Item {
+    pub id: String,
+    pub kind: Kind,
+    pub place: Place,
+    pub no_floor: bool,
+    pub label: String,
+    pub color: Color,
+    title: String,
+    detail: String,
+    pub glyph: String,
+    pub quest: Option<Quest>,
+    pub exit: Option<Exit>,
+    pub faded: bool,
+    pub ring: f64,
+    pub outline: Vec<Point>,
+}
+
+impl Item {
+    fn new(kind: Kind, id: String, place: Place, color: Color) -> Self {
+        Self {
+            id,
+            kind,
+            place,
+            color,
+            no_floor: true,
+            label: String::new(),
+            title: String::new(),
+            detail: String::new(),
+            glyph: String::new(),
+            quest: None,
+            exit: None,
+            faded: false,
+            ring: 0.,
+            outline: Vec::new(),
+        }
+    }
+
+    pub fn pos(&self) -> Point {
+        self.place.pos
+    }
+    pub fn number(&self) -> i64 {
+        self.exit.as_ref().map_or(0, |e| e.number)
+    }
+    pub fn conditional(&self) -> bool {
+        self.exit.as_ref().is_some_and(|e| e.conditional)
+    }
+    pub fn live_quest(&self) -> Option<&Quest> {
+        self.quest.as_ref().filter(|_| !self.faded)
+    }
+    pub fn level(&self, player_y: Option<f64>, off: bool, grid: bool) -> &'static str {
+        let Some((height, reference)) = self.place.height.zip(player_y) else {
+            return "";
+        };
+        let gap = if off {
+            1.5
+        } else if self.kind == Kind::Quest || grid {
+            3.
+        } else {
+            return "";
+        };
+        if height > reference + gap {
+            "▲"
+        } else if height < reference - gap {
+            "▼"
+        } else {
+            ""
+        }
+    }
+
+    pub fn priority(&self, target: bool) -> i32 {
+        match self.kind {
+            Kind::Quest if target => -2,
+            Kind::Pack => -1,
+            Kind::Quest => 0,
+            Kind::Extract => 1,
+            Kind::Transit => 2,
+            Kind::Place => 3,
+            _ => 4,
+        }
+    }
+
+    pub fn z_index(&self, target: bool) -> i32 {
+        match self.kind {
+            Kind::Pack => 5,
+            Kind::Quest if self.quest.as_ref().is_some_and(|q| q.selected) => 6,
+            Kind::Quest if target || self.quest.as_ref().is_some_and(|q| q.stop) => 4,
+            Kind::Quest if !self.faded => 3,
+            Kind::Quest | Kind::Extract => 2,
+            Kind::Transit | Kind::Start => 0,
+            _ => 1,
+        }
+    }
+
+    pub fn hit(&self, rect: super::Rect, player: Option<Point>) -> Hit {
+        let mut detail = self.detail.clone();
+        let mut tip = "";
+        let mut action = Action::Info;
+        if let Some(q) = &self.quest {
+            if let Some(p) = player {
+                detail.push_str(&format!(" · {}", distance(self.pos().distance(p))));
+            }
+            tip = if self.faded {
+                "Probably done already · Right-click: done"
+            } else {
+                "Click: set as destination · Right-click: done"
+            };
+            action = Action::Pin(q.objective.clone());
+        } else if let Some(exit) = self.exit.as_ref().filter(|e| e.can_hide) {
+            tip = "Right-click to hide this exit for the raid";
+            action = Action::Exit(exit.id.clone());
+        } else if self.kind == Kind::Pack {
+            tip = "Right-click: remove";
+            action = Action::Pack;
+        }
+        Hit {
+            rect,
+            title: self.title.clone(),
+            detail,
+            action,
+            tip: tip.to_owned(),
+        }
+    }
+
+    fn destination(&self) -> Target {
+        Target {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            objective: self.quest.as_ref().map(|q| q.objective.clone()),
+            x: self.pos().x,
+            z: self.pos().y,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub(super) struct Contents {
+    pub items: Vec<Item>,
+    pub route: Vec<Point>,
+    pub dim: bool,
+    pub count: usize,
+    pub spawn_until: Option<i64>,
+    pub near_active: bool,
+    pub exit_target: Option<String>,
+}
+
+fn mark_key(id: &str, p: Point) -> String {
+    format!("{id}:{}:{}", rounded(p.x), rounded(p.y))
+}
+
+fn places(bundle: &Value, mini: bool) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (i, p) in array(&bundle["def"]["labels"]).iter().enumerate() {
+        let Some(pos) = Point::game(p) else {
+            continue;
+        };
+        let range = p["top"]
+            .as_f64()
+            .zip(p["bottom"].as_f64())
+            .filter(|_| !mini);
+        let height = range.map(|(t, b)| (t + b) / 2.);
+        let place = Place::new(pos, height, range.map(|v| v.0), range.map(|v| v.1));
+        let id = if mini {
+            format!("pl{i}")
+        } else {
+            format!("pl:{i}")
+        };
+        let mut it = Item::new(Kind::Place, id, place, fade(WHITE, 0.78));
+        it.no_floor = range.is_none();
+        it.label = text(&p["text"]).to_owned();
+        items.push(it);
+    }
+    items
+}
+
+impl Contents {
+    pub fn read(state: &Value, raid: &Value, waiting: bool, now: i64) -> Self {
+        let bundle = &state["bundle"];
+        let key = text(&state["map"]["key"]);
+        let settings = &state["settings"];
+        let show = &settings["show"];
+        let mut data = Self {
+            items: places(bundle, false),
+            ..Self::default()
+        };
+        if !waiting {
+            data.exits(bundle, raid, settings);
+        }
+        if show["transits"] != false {
+            for t in array(&bundle["transits"]) {
+                let Some(place) = Place::read(t) else {
+                    continue;
+                };
+                let mut it = Item::new(
+                    Kind::Transit,
+                    format!("tr:{}", text(&t["id"])),
+                    place,
+                    TRANSIT,
+                );
+                it.label = text(&t["name"]).to_owned();
+                it.title = it.label.clone();
+                it.detail = "Transit".into();
+                data.items.push(it);
+            }
+        }
+        if show["bosses"] != false {
+            for (i, b) in array(&bundle["bosses"]).iter().enumerate() {
+                let Some(place) = Place::read(b) else {
+                    continue;
+                };
+                let mut it = Item::new(Kind::Boss, format!("boss:{i}"), place, BOSS);
+                it.title = text(&b["boss"]).to_owned();
+                let who = array(&b["who"]);
+                let rolls = who
+                    .iter()
+                    .map(|w| {
+                        let name = if who.len() > 1 {
+                            format!("{} ", text(&w["boss"]))
+                        } else {
+                            String::new()
+                        };
+                        let after = number(&w["after"]);
+                        let when = if w["trigger"] == true {
+                            " after a trigger".into()
+                        } else if after >= 60. {
+                            format!(" after {} min", rounded(after / 60.))
+                        } else if after > 0. {
+                            format!(" after {after} s")
+                        } else {
+                            String::new()
+                        };
+                        format!("{name}{}% on this map{when}", number(&w["chance"]))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                it.detail = format!("Possible spawn · {rolls}");
+                data.items.push(it);
+            }
+        }
+        let pack = &state["pack"];
+        if pack["key"] == key {
+            if let Some(place) = Place::read(pack) {
+                let mut it = Item::new(Kind::Pack, "pack".into(), place, PACK);
+                it.label = "Backpack".into();
+                it.title = it.label.clone();
+                it.ring = number(&pack["r"]);
+                let clock = epoch(&pack["t"])
+                    .and_then(|t| Local.timestamp_millis_opt(t).single())
+                    .map(|t| t.format("%H:%M").to_string())
+                    .unwrap_or_else(|| "--:--".into());
+                it.detail = format!("Dropped {clock}");
+                if it.ring > 1.5 {
+                    it.detail
+                        .push_str(&format!(" · within about {} m", rounded(it.ring)));
+                }
+                if pack["pending"] == true {
+                    it.detail
+                        .push_str(" · place gets exact with the next screenshot");
+                }
+                data.items.push(it);
+            }
+        }
+        if show["spawns"] != false {
+            let secs = number(&settings["spawnSeconds"]);
+            if secs > 0. && !super::ended(raid) {
+                data.spawn_until = epoch(&raid["startT"])
+                    .filter(|t| *t > 0)
+                    .map(|t| t.saturating_add((secs * 1000.) as i64));
+            }
+            if data.spawn_until.is_none_or(|t| t > now) {
+                let spawns = array(&bundle["spawns"]);
+                let sides = spawns
+                    .iter()
+                    .map(|p| text(&p["zone"]))
+                    .collect::<HashSet<_>>();
+                for (i, sp) in spawns.iter().enumerate() {
+                    let Some(pos) = Point::game(sp) else {
+                        continue;
+                    };
+                    let mut it = Item::new(
+                        Kind::Spawn,
+                        format!("sp:{i}"),
+                        Place {
+                            pos,
+                            ..Place::default()
+                        },
+                        SPAWN,
+                    );
+                    it.title = "PMC spawn".into();
+                    it.detail = "Players can start the raid here".into();
+                    let zone = text(&sp["zone"]);
+                    if sides.len() > 1 && !zone.is_empty() {
+                        it.detail.push_str(&format!(" · {zone} side"));
+                    }
+                    data.items.push(it);
+                }
+            } else {
+                data.spawn_until = None;
+            }
+        }
+        let route = &state["route"];
+        let route = if route["key"] == key {
+            route
+        } else {
+            &Value::Null
+        };
+        data.quests(&state["quests"], route, settings);
+        data
+    }
+
+    fn exits(&mut self, bundle: &Value, raid: &Value, settings: &Value) {
+        let show = &settings["show"];
+        let mine = !raid.is_null() && !super::ended(raid) && settings["myExits"] != false;
+        let side = text(&raid["side"]);
+        for e in array(&bundle["extracts"]) {
+            if !visible(e, if mine { raid } else { &Value::Null }, show) {
+                continue;
+            }
+            let Some(place) = Place::read(e) else {
+                continue;
+            };
+            let id = text(&e["id"]);
+            let name = text(&e["name"]);
+            let faction = text(&e["faction"]);
+            let needs = if faction == "scav" {
+                ""
+            } else {
+                text(&raid["needs"][id])
+            };
+            let chance = raid["chance"][id].as_f64().filter(|_| faction != "scav");
+            if !mine && !needs.is_empty() && show["exitsExtra"] == false {
+                continue;
+            }
+            let number = if mine {
+                raid["numbers"][id].as_i64().unwrap_or(0)
+            } else {
+                0
+            };
+            let mut notes = Vec::new();
+            if number > 0 {
+                let source = if raid["listed"] == true {
+                    "this raid"
+                } else {
+                    "(saved order)"
+                };
+                notes.push(format!("EXFIL{number:02} {source}"));
+            }
+            notes.push(
+                match faction {
+                    "pmc" => "PMC exit",
+                    "scav" => "Scav exit",
+                    "shared" => "Exit for PMCs and Scavs",
+                    _ => "Exit",
+                }
+                .to_owned(),
+            );
+            if !needs.is_empty() {
+                notes.push(needs_description(needs).to_owned());
+            }
+            if let Some(chance) = chance {
+                notes.push(format!("not open every raid ({} in 100)", rounded(chance)));
+            }
+            let shown = if mine && !side.is_empty() && faction == "shared" && needs != "coop" {
+                side
+            } else {
+                faction
+            };
+            let color = match shown {
+                "scav" => SCAV,
+                "shared" => SHARED,
+                _ => PMC,
+            };
+            let tag = if !needs.is_empty() {
+                needs_short(needs).to_owned()
+            } else {
+                chance
+                    .map(|n| format!("{}%", rounded(n)))
+                    .unwrap_or_default()
+            };
+            let mut it = Item::new(Kind::Extract, format!("ex:{id}"), place, color);
+            it.title = name.to_owned();
+            it.label = if number > 0 {
+                format!("EX{number}")
+            } else {
+                name.to_owned()
+            };
+            it.detail = notes.join(" · ");
+            it.exit = Some(Exit {
+                id: id.into(),
+                number,
+                tag,
+                conditional: !needs.is_empty() || chance.is_some(),
+                short: short_name(name),
+                can_hide: mine
+                    && super::started(raid).is_some()
+                    && side == "pmc"
+                    && faction != "scav",
+            });
+            self.items.push(it);
+        }
+    }
+
+    fn quests(&mut self, quests: &Value, route: &Value, settings: &Value) {
+        let active: HashSet<_> = array(&quests["active"]).iter().map(text).collect();
+        let done: HashSet<_> = array(&quests["done"]).iter().map(text).collect();
+        let filter = &settings["questFilter"];
+        let trader = text(&filter["trader"]);
+        let show_route = settings["show"]["route"] == true;
+        let live = route["live"] == true;
+        let going: HashMap<_, _> = array(&route["quests"])
+            .iter()
+            .map(|q| (text(&q["id"]), q["in"] == true))
+            .collect();
+        self.near_active = live && settings["nearAlert"] != false;
+        let mut marks = HashMap::new();
+        let mut next = HashSet::new();
+        let mut remaining = false;
+        let stops = array(&route["stops"]);
+        if show_route {
+            for stop in stops {
+                let pending = stop["done"] != true;
+                for o in array(&stop["objs"]).iter().filter(|o| o["done"] != true) {
+                    let Some(pos) = Point::game(o) else {
+                        continue;
+                    };
+                    let key = mark_key(text(&o["id"]), pos);
+                    if pending && live && !remaining {
+                        next.insert(key.clone());
+                    }
+                    marks.insert(key, rounded(number(&stop["n"])));
+                }
+                if pending {
+                    remaining = true;
+                    if let Some(pos) = Point::game(stop) {
+                        self.route.push(pos);
+                    }
+                }
+            }
+            if let Some(pos) = Point::game(&route["exit"]) {
+                if remaining {
+                    self.route.push(pos);
+                } else if live && !stops.is_empty() {
+                    self.exit_target = Some(format!("ex:{}", text(&route["exit"]["id"])));
+                }
+            }
+        }
+        for task in array(&quests["mapTasks"]) {
+            let task_id = text(&task["id"]);
+            if !active.contains(task_id) {
+                continue;
+            }
+            self.count += 1;
+            if (!trader.is_empty() && task["trader"] != trader)
+                || (filter["loyalty"] == true && number(&task["repOwn"]) <= 0.)
+            {
+                continue;
+            }
+            let on_route = going.get(task_id) == Some(&true);
+            let out = show_route && going.get(task_id) == Some(&false);
+            for obj in array(&task["objectives"]) {
+                let id = text(&obj["id"]);
+                if done.contains(id) {
+                    continue;
+                }
+                let checked = array(&quests["checked"][id]);
+                let points = array(&obj["points"]);
+                for (i, point) in points.iter().enumerate() {
+                    let Some(place) = Place::read(point) else {
+                        continue;
+                    };
+                    let mut it =
+                        Item::new(Kind::Quest, format!("q:{task_id}:{id}:{i}"), place, QUEST);
+                    let key = mark_key(id, place.pos);
+                    if !checked.is_empty() {
+                        let spot = format!("{}:{}", rounded(place.pos.x), rounded(place.pos.y));
+                        it.faded = checked.iter().any(|v| text(v) == spot);
+                    }
+                    let n = if it.faded {
+                        0
+                    } else {
+                        marks.get(&key).copied().unwrap_or(0)
+                    };
+                    it.no_floor = false;
+                    it.label = text(&task["name"]).to_owned();
+                    it.title = it.label.clone();
+                    it.detail = text(&obj["text"]).to_owned();
+                    it.glyph = if it.faded {
+                        "✓".into()
+                    } else if n > 0 {
+                        n.to_string()
+                    } else if obj["anyOf"] == true && points.len() > 1 {
+                        "?".into()
+                    } else {
+                        String::new()
+                    };
+                    it.outline = array(&point["outline"])
+                        .iter()
+                        .filter_map(Point::pair)
+                        .collect();
+                    it.quest = Some(Quest {
+                        objective: id.to_owned(),
+                        optional: obj["optional"] == true,
+                        stop: n > 0,
+                        out: n == 0 && out,
+                        next: next.contains(&key),
+                        on_route,
+                        selected: false,
+                    });
+                    self.items.push(it);
+                }
+            }
+        }
+    }
+}
+#[derive(Default, Debug)]
+pub(super) struct Near {
+    pub since: i64,
+    pub current: String,
+    seen: HashSet<String>,
+}
+
+impl MapView {
+    pub fn target(&self) -> Option<&Target> {
+        self.hud.target.as_ref()
+    }
+    pub fn pin(&self) -> Option<&str> {
+        self.pin.as_deref()
+    }
+
+    pub fn set_pin(&mut self, id: Option<String>) {
+        self.pin = id.filter(|s| !s.is_empty());
+        self.update_target();
+    }
+
+    pub fn toggle_pin(&mut self, id: &str) {
+        self.set_pin((self.pin() != Some(id)).then(|| id.to_owned()));
+    }
+
+    pub fn navigate(&mut self, obj_id: &str) {
+        self.set_pin(Some(obj_id.to_owned()));
+        if self.player.is_none() {
+            if let (Some(t), Some(map)) = (self.target(), &self.map) {
+                self.nav.center = map.projection.project(t.x, t.z);
+            }
+        }
+    }
+
+    pub fn cycle_target(&mut self) {
+        let mut ids: Vec<(&str, f64)> = Vec::new();
+        for it in &self.contents.items {
+            let Some(q) = it.live_quest() else {
+                continue;
+            };
+            let d = self.player.map_or(0., |p| p.place.pos.distance(it.pos()));
+            if let Some((_, best)) = ids.iter_mut().find(|(id, _)| *id == q.objective) {
+                *best = best.min(d);
+            } else {
+                ids.push((&q.objective, d));
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let current = self.target().and_then(|t| t.objective.as_deref());
+        let next = ids
+            .iter()
+            .position(|(id, _)| Some(*id) == current)
+            .map_or(0, |i| (i + 1) % ids.len());
+        self.set_pin(Some(ids[next].0.to_owned()));
+    }
+
+    pub(super) fn update_target(&mut self) {
+        let items = &self.contents.items;
+        let mut best = None;
+        let mut best_rank = 0;
+        let mut nearest = f64::INFINITY;
+        for (index, it) in items.iter().enumerate() {
+            let Some(q) = it.live_quest() else {
+                continue;
+            };
+            let pinned = self.pin() == Some(&q.objective);
+            if !pinned && self.player.is_none() {
+                continue;
+            }
+            let rank = if pinned {
+                3
+            } else if q.next {
+                2
+            } else {
+                1
+            };
+            let d = self.player.map_or(0., |p| p.place.pos.distance(it.pos()));
+            if rank > best_rank || (rank == best_rank && d < nearest) {
+                best = Some(index);
+                best_rank = rank;
+                nearest = d;
+            }
+        }
+        if best_rank < 3 {
+            self.pin = None;
+            if let Some(id) = self
+                .contents
+                .exit_target
+                .as_ref()
+                .filter(|_| self.player.is_some())
+            {
+                if let Some(index) = items.iter().position(|it| &it.id == id && it.color != SCAV) {
+                    best = Some(index);
+                }
+            }
+        }
+        if self.tracked != best {
+            self.tracked = best;
+            self.hud.target = best.map(|i| items[i].destination());
+        }
+    }
+
+    pub(super) fn update_near(&mut self, now: i64) {
+        let current = &self.near.current;
+        let mut nearest = f64::INFINITY;
+        let mut hit = None;
+        if let Some(p) = self
+            .player
+            .filter(|_| self.hud.in_raid && self.contents.near_active)
+        {
+            for item in &self.contents.items {
+                let Some(q) = item.live_quest().filter(|q| !q.optional && q.on_route) else {
+                    continue;
+                };
+                let d = p.place.pos.distance(item.pos());
+                let reach = self.opts.near_meters * if &q.objective == current { 1.3 } else { 1. };
+                if d <= reach && d < nearest {
+                    nearest = d;
+                    hit = Some(&q.objective);
+                }
+            }
+        }
+        if let Some(id) = hit {
+            if &self.near.current != id {
+                if self.near.seen.insert(id.clone()) {
+                    self.near.since = now;
+                }
+                self.near.current.clone_from(id);
+            }
+        } else {
+            self.near.current.clear();
+            self.near.seen.clear();
+        }
+        self.hud.near = hit.is_some();
+        self.hud.blink = hit.is_some() && now.saturating_sub(self.near.since) < 12_000;
+    }
+
+    /// The noninteractive preview used by the route panel. Highlighting a
+    /// quest keeps the rest of the route dimly visible for context.
+    pub fn sync_mini(
+        &mut self,
+        bundle: &Value,
+        route: &Value,
+        selected_quest: Option<&str>,
+        style: &str,
+    ) {
+        let size = self.size;
+        *self = Self {
+            size,
+            ..Self::default()
+        };
+        self.map = super::geo::Map::read(bundle);
+        let Some(map) = self.map.as_ref() else {
+            return;
+        };
+        self.key = text(&bundle["key"]).into();
+        self.opts.mini = true;
+        self.opts.tile = style == "tile";
+        self.opts.labels = true;
+        self.opts.extract_labels = true;
+        self.nav.floor = -1;
+        self.nav.auto_floor = true;
+        let mut items = places(bundle, true);
+        let chosen: Vec<_> = array(&route["quests"])
+            .iter()
+            .find(|q| Some(text(&q["id"])) == selected_quest)
+            .into_iter()
+            .flat_map(|q| array(&q["objs"]))
+            .filter(|o| o["optional"] != true && o["done"] != true)
+            .flat_map(|o| array(&o["points"]))
+            .filter_map(|p| Some((Place::read(p)?, p)))
+            .collect();
+        let dim = !chosen.is_empty();
+        let mut line = Vec::new();
+        if let Some(from) = Point::game(&route["from"]) {
+            line.push(from);
+        }
+        for stop in array(&route["stops"]) {
+            let Some(place) = Place::read(stop) else {
+                continue;
+            };
+            line.push(place.pos);
+            let n = rounded(number(&stop["n"]));
+            let mut it = Item::new(Kind::Quest, format!("s{n}"), place, QUEST);
+            it.faded = stop["done"] == true;
+            it.glyph = if it.faded {
+                "✓".into()
+            } else {
+                n.to_string()
+            };
+            it.quest = Some(Quest {
+                stop: true,
+                out: dim,
+                ..Default::default()
+            });
+            items.push(it);
+        }
+        if let Some(place) = Place::read(&route["exit"]) {
+            line.push(place.pos);
+            let mut it = Item::new(Kind::Extract, "exit".into(), place, PMC);
+            it.label = text(&route["exit"]["name"]).to_owned();
+            items.push(it);
+        }
+        if let Some(place) = Place::read(&route["from"]) {
+            let mut it = Item::new(Kind::Start, "from".into(), place, ME);
+            it.label = "Spawn".into();
+            items.push(it);
+        }
+        let fit: Vec<_> = if dim {
+            chosen.iter().map(|(p, _)| p.pos).collect()
+        } else {
+            line.clone()
+        };
+        for (i, (place, p)) in chosen.into_iter().enumerate() {
+            let mut it = Item::new(Kind::Quest, format!("c{i}"), place, QUEST);
+            it.quest = Some(Quest {
+                selected: true,
+                ..Default::default()
+            });
+            it.outline = array(&p["outline"])
+                .iter()
+                .filter_map(Point::pair)
+                .collect();
+            items.push(it);
+        }
+        self.contents = Contents {
+            items,
+            route: line,
+            dim,
+            ..Default::default()
+        };
+        self.nav.fit_points =
+            super::Rect::enclosing(fit.iter().map(|p| map.projection.project(p.x, p.y)))
+                .map(|r| (r, if dim { 260. } else { 180. }));
+        self.fit();
+    }
+}

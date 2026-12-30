@@ -1,0 +1,253 @@
+//! Device independent paint list. The background and all primitives use the
+//! same viewport origin. Colors are straight-alpha ARGB and lengths are DIPs.
+use super::{Camera, Hud, Point, Rect};
+use serde::Serialize;
+
+pub type Color = u32;
+pub(super) const TEXT: Color = 0xffe4ece9;
+pub(super) const MUTED: Color = 0xff8fa29d;
+pub(super) const ACCENT: Color = 0xff46d3c8;
+pub(super) const QUEST: Color = 0xffffd23f;
+pub(super) const TRACKED: Color = 0xfffff3b8;
+pub(super) const PMC: Color = 0xff5fe08a;
+pub(super) const SCAV: Color = 0xfff0a35e;
+pub(super) const SHARED: Color = 0xff6fbcff;
+pub(super) const TRANSIT: Color = 0xffc9a6ff;
+pub(super) const BAD: Color = 0xffff7b6b;
+pub(super) const SPAWN: Color = 0xffff5d73;
+pub(super) const BOSS: Color = 0xffd58cff;
+pub(super) const PACK: Color = 0xffff9d2e;
+pub(super) const ME: Color = 0xff1fc3f5;
+pub(super) const WHITE: Color = 0xffffffff;
+pub(super) const STALE: Color = 0xffd3dddb;
+pub(super) const CHROME: Color = 0xff101b1e;
+
+pub(super) fn fade(color: Color, opacity: f64) -> Color {
+    let a = ((color >> 24) as f64 * opacity.clamp(0., 1.)).round() as u32;
+    (color & 0x00ff_ffff) | (a << 24)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Font {
+    pub size: f64,
+    pub weight: u16,
+}
+
+impl Font {
+    pub const fn new(size: f64, weight: u16) -> Self {
+        Self { size, weight }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Stroke {
+    pub color: Color,
+    pub width: f64,
+    /// Painted and empty lengths in DIPs, independent of the stroke width.
+    pub dash: Option<[f64; 2]>,
+}
+
+impl Stroke {
+    pub const fn new(color: Color, width: f64) -> Self {
+        Self {
+            color,
+            width,
+            dash: None,
+        }
+    }
+
+    pub const fn dashed(color: Color, width: f64, on: f64, off: f64) -> Self {
+        Self {
+            color,
+            width,
+            dash: Some([on, off]),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Paint {
+    Path {
+        points: Vec<Point>,
+        closed: bool,
+        fill: Option<Color>,
+        stroke: Option<Stroke>,
+    },
+    Rect {
+        rect: Rect,
+        radius: f64,
+        fill: Option<Color>,
+        stroke: Option<Stroke>,
+    },
+    Circle {
+        center: Point,
+        radius: f64,
+        fill: Option<Color>,
+        stroke: Option<Stroke>,
+    },
+    /// Single line, centered in both axes.
+    Text {
+        rect: Rect,
+        text: String,
+        font: Font,
+        color: Color,
+        halo: bool,
+    },
+    /// Clockwise radians from screen +X. The white radial gradient fades from
+    /// alpha .62 to .22 at 55% of its radius, then to transparent at the rim.
+    Cone {
+        center: Point,
+        angle: f64,
+        half_angle: f64,
+        radius: f64,
+    },
+}
+
+impl Paint {
+    pub fn line(points: Vec<Point>, stroke: Stroke) -> Self {
+        Self::Path {
+            points,
+            closed: false,
+            fill: None,
+            stroke: Some(stroke),
+        }
+    }
+
+    pub fn polygon(points: Vec<Point>, fill: Option<Color>, stroke: Option<Stroke>) -> Self {
+        Self::Path {
+            points,
+            closed: true,
+            fill,
+            stroke,
+        }
+    }
+
+    pub fn label(
+        rect: Rect,
+        text: impl Into<String>,
+        font: Font,
+        color: Color,
+        halo: bool,
+    ) -> Self {
+        Self::Text {
+            rect,
+            text: text.into(),
+            font,
+            color,
+            halo,
+        }
+    }
+
+    pub fn block(rect: Rect, radius: f64, fill: Color) -> Self {
+        Self::Rect {
+            rect,
+            radius,
+            fill: Some(fill),
+            stroke: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum Action {
+    Pin(String),
+    Exit(String),
+    Pack,
+    Floor,
+    Info,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Hit {
+    pub rect: Rect,
+    pub action: Action,
+    pub title: String,
+    pub detail: String,
+    pub tip: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Place,
+    Quest,
+    Extract,
+    Transit,
+    Spawn,
+    Boss,
+    Pack,
+    Friend,
+    Player,
+    Start,
+}
+
+/// All map objects, including offscreen ones. Each rectangle is the space
+/// occupied by that part of the marker, if drawn.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Marker {
+    pub id: String,
+    pub kind: Kind,
+    pub center: Point,
+    pub icon: Option<Rect>,
+    pub label: Option<Rect>,
+    pub edge: Option<Rect>,
+    pub text: String,
+    pub edge_text: String,
+    pub off_floor: bool,
+    pub tracked: bool,
+    pub faded: bool,
+}
+
+impl Marker {
+    pub(super) fn at(id: String, kind: Kind, center: Point, text: String) -> Self {
+        Self {
+            id,
+            kind,
+            center,
+            text,
+            icon: None,
+            label: None,
+            edge: None,
+            edge_text: String::new(),
+            off_floor: false,
+            tracked: false,
+            faded: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Frame {
+    pub camera: Option<Camera>,
+    pub paint: Vec<Paint>,
+    pub hits: Vec<Hit>,
+    pub markers: Vec<Marker>,
+    pub hud: Hud,
+    /// True if another animation frame is needed before the next timer tick.
+    pub animating: bool,
+}
+
+impl Frame {
+    pub fn hit(&self, p: Point) -> Option<&Hit> {
+        self.hits.iter().rev().find(|h| h.rect.contains(p))
+    }
+}
+
+pub(super) type Measure<'a> = dyn FnMut(&str, Font) -> f64 + 'a;
+
+pub(super) fn rotated(at: Point, angle: f64, scale: f64, points: &[(f64, f64)]) -> Vec<Point> {
+    let (sin, cos) = angle.sin_cos();
+    points
+        .iter()
+        .map(|(x, y)| at.offset((x * cos - y * sin) * scale, (x * sin + y * cos) * scale))
+        .collect()
+}
+
+pub(super) fn arrow(center: Point, angle: f64, scale: f64) -> Vec<Point> {
+    rotated(
+        center,
+        angle,
+        scale,
+        &[(8.5, 0.), (-6., -6.), (-2.5, 0.), (-6., 6.)],
+    )
+}
