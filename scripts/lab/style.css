@@ -93,6 +93,7 @@ h3 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spa
 label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; padding: 2px 0; }
 label[hidden] { display: none; }
 form select { padding: 4px 6px; width: 90px; margin: 0; }
+form select[name=guidance] { width: 138px; }
 input[type=number] { width: 90px; padding: 4px 6px; text-align: right; }
 @media (min-width: 961px) {
   aside { max-height: max(580px, calc(100dvh - 106px)); overflow-y: auto; }

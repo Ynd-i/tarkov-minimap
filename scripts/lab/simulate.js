@@ -3,14 +3,18 @@
 const { KEY } = require('../../src/motion');
 const { quatOfYaw, wrap180 } = require('../../src/facing');
 const { createTracker, turnView, correctPose } = require('../../src/tracking');
+const { createPhotoGeometry } = require('../../src/map-geometry');
+const { startAssist } = require('../../src/wall-assist');
 const { velocityOf } = require('../../src/velocity');
 const { clean, SEND_MOVING_MS } = require('../../src/party');
 const { Glide } = require('../../renderer/glide');
 const { step, toss, STEP_MS, DEFAULTS } = require('./world');
 const { SPT, updateStamina, turnFactor } = require('./stamina');
+const { syntheticScene } = require('./synthetic-geometry');
 
 const W = KEY.forward, S = KEY.back, A = KEY.left, D = KEY.right, RUN = W | KEY.sprint;
 const controls = { W, A, S, D, Shift: KEY.sprint, C: KEY.duck, E: KEY.aim };
+const closedDoor = { x1: -8, x2: 8, z1: 2.4, z2: 2.5, height: 2 };
 const yard = [
   { x1: -3, x2: 2.5, z1: 6, z2: 7, height: 3 },
   { x1: 9, x2: 11, z1: 2, z2: 13, height: 2 },
@@ -27,6 +31,13 @@ const scenarios = [
     id: 'wall', name: 'Blocked sprint', walls: yard,
     description: 'Sprint into a wall, keep W held, then slide right and walk around it.',
     inputs: tape([2500, RUN], [1500, W | D], [2000, W], [1000, D], [1000, 0]),
+  },
+  {
+    id: 'door', name: 'Open door',
+    description: 'Walk through a 2 m gap. The tracker sees a wall across the opening.',
+    walls: [{ ...closedDoor, x2: -1 }, { ...closedDoor, x1: 1 }], knownWalls: [closedDoor],
+    defaults: { guidance: 1, fixMs: 10000 },
+    inputs: tape([10000, W]),
   },
   {
     id: 'turns', name: 'Turn comparison', walls: [],
@@ -67,6 +78,7 @@ const fields = {
   sprintScale: field('Sprint multiplier', DEFAULTS.sprintScale, 0.1, 1, 0.01),
   sprintCap: field('Sprint cap °/s', DEFAULTS.sprintCap, 50, 900, 10),
   sprintDelay: field('Sprint delay ms', DEFAULTS.sprintDelay, 0, 1000, STEP_MS),
+  guidance: field('Wall response', 0, 0, 1, 1),
   wallOffset: field('Tracker wall offset Z (m)', 0, -3, 3, 0.1),
   spt: field('Sprint response', 0, 0, 1, 1),
   startPercent: field('World start %', 100, 0, 100, 1),
@@ -86,7 +98,17 @@ const defaults = Object.fromEntries(Object.entries(fields).map(([key, f]) => [ke
 const friendInputs = tape([2000, W], [2000, D], [2000, S], [2000, A]);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
-function tracker(profile, knownWalls, predictStamina = false) {
+function wallGuide(walls, start, friend) {
+  const lines = walls.flatMap(({ x1, x2, z1, z2 }) => [
+    [x1, z1, x2, z1, 0], [x1, z2, x2, z2, 0], [x1, z1, x1, z2, 0], [x2, z1, x2, z2, 0],
+  ]);
+  // Cover both starts and a full 30 s recording at 10 m/s, including distant map patches.
+  const extent = Math.max(Math.abs(start.x), Math.abs(start.z), Math.abs(friend.x), Math.abs(friend.z)) + 320;
+  const index = syntheticScene({ lines, extent });
+  return photo => startAssist(createPhotoGeometry(index, photo), photo.x, photo.z) || [];
+}
+
+function tracker(profile, wallsAt, predictStamina = false) {
   const { motion, facing } = createTracker({ facing: { k: profile.trackerK } }, { aim: 'hold', duck: 'hold' });
   facing.setAim(0.5 / 0.7);
   let stamina = SPT.capacity * profile.trackerPercent / 100;
@@ -101,7 +123,10 @@ function tracker(profile, knownWalls, predictStamina = false) {
     }
     if (counts) turnView(facing, motion, counts, t, predictStamina ? turnFactor(stamina, SPT) : 1);
     else if (t) motion.advance(t);
-    if (capture) correctPose(facing, motion, capture, t ? profile.lagMs : 0, knownWalls);
+    if (capture) {
+      const walls = wallsAt ? () => wallsAt(capture) : undefined;
+      correctPose(facing, motion, capture, t ? profile.lagMs : 0, walls);
+    }
     const { x, z, r, blocked } = motion.estimate();
     if (predictStamina) {
       if (!(keys & KEY.sprint)) exhausted = false;
@@ -115,8 +140,8 @@ function tracker(profile, knownWalls, predictStamina = false) {
   };
 }
 
-function actor(start, walls, profile, knownWalls) {
-  const mapped = tracker(profile, knownWalls, profile.spt === 1), baseline = tracker(profile);
+function actor(start, walls, profile, wallsAt) {
+  const mapped = tracker(profile, wallsAt, profile.spt === 1), baseline = tracker(profile);
   let pose = { ...start, sprintMs: 0, sprinting: false, blocked: false };
   if (profile.spt === 1) {
     pose.stamina = profile.capacity * profile.startPercent / 100;
@@ -127,7 +152,7 @@ function actor(start, walls, profile, knownWalls) {
   return function sample(t, [keys, counts], nextKeys) {
     if (t) pose = step(pose, keys, counts, walls, profile);
     if (!t || (profile.fixMs && t % profile.fixMs === 0)) {
-      captures.push({ x: pose.x, z: pose.z, q: quatOfYaw(pose.yaw), t: t ? t + profile.lagMs : 0 });
+      captures.push({ x: pose.x, y: 1.5, z: pose.z, q: quatOfYaw(pose.yaw), t: t ? t + profile.lagMs : 0 });
     }
     const capture = captures[0]?.t === t ? captures.shift() : null;
     return { pose, fix: !!capture, mapped: mapped(t, counts, nextKeys, capture), baseline: baseline(t, counts, nextKeys, capture) };
@@ -153,12 +178,13 @@ function friendMarker(delay) {
 
 function simulate(scenario, options = {}, inputs = scenario.inputs) {
   const profile = { ...defaults, ...scenario.defaults, ...options };
-  const { walls } = scenario;
-  const knownWalls = walls.map(({ x1, x2, z1, z2 }) => ({
+  const { walls, start = { x: 0, z: 0, yaw: 0 }, friend: peerStart = { x: -7, z: 0, yaw: 0 } } = scenario;
+  const knownWalls = (scenario.knownWalls || walls).map(({ x1, x2, z1, z2 }) => ({
     x1, x2, z1: z1 + profile.wallOffset, z2: z2 + profile.wallOffset,
   }));
-  const player = actor(scenario.start || { x: 0, z: 0, yaw: 0 }, walls, profile, knownWalls);
-  const friend = actor(scenario.friend || { x: -7, z: 0, yaw: 0 }, walls, profile, knownWalls);
+  const wallsAt = profile.guidance === 1 ? wallGuide(knownWalls, start, peerStart) : () => knownWalls;
+  const player = actor(start, walls, profile, wallsAt);
+  const friend = actor(peerStart, walls, profile, wallsAt);
   const mappedMarker = friendMarker(profile.friendLag), baselineMarker = friendMarker(profile.friendLag);
   const frames = [];
   for (let i = 0; i <= inputs.length; i++) {

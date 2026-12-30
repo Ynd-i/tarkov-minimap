@@ -9,7 +9,7 @@ const colors = getComputedStyle(document.documentElement);
 const color = name => colors.getPropertyValue('--' + name).trim();
 const meters = distance => distance == null ? '—' : distance.toFixed(2) + ' m';
 const seconds = frame => (frame.t / 1000).toFixed(2);
-let frames = [], walls = [], knownWalls = [], tape = [];
+let frames = [], walls = [], differentWalls = [], tape = [];
 let layer, drawing, mapTape, target, scene;
 let timer, recording = false, pending = false, queued;
 let stepMs, scenarios, trackerCapacity;
@@ -55,7 +55,7 @@ function drawMap(f) {
     const cx = (target[0] + target[2]) / 2, cz = (target[1] + target[3]) / 2;
     points.push({ x: cx - 16, z: cz - 16 }, { x: cx + 16, z: cz + 16 });
   }
-  for (const wall of [...walls, ...knownWalls]) points.push({ x: wall.x1, z: wall.z1 }, { x: wall.x2, z: wall.z2 });
+  for (const wall of [...walls, ...differentWalls]) points.push({ x: wall.x1, z: wall.z1 }, { x: wall.x2, z: wall.z2 });
   const xs = points.map(p => p.x), zs = points.map(p => p.z);
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.max(...zs), bottom = Math.min(...zs);
   const m = Math.min((w - 84) / Math.max(12, right - left), (h - 104) / Math.max(12, top - bottom));
@@ -105,10 +105,10 @@ function drawMap(f) {
     c.strokeRect(x - 16 * m, y - 16 * m, 32 * m, 32 * m);
     c.setLineDash([]);
   }
-  if (model.value === 'mapped' && fields.elements.wallOffset.valueAsNumber) {
+  if (model.value === 'mapped' && differentWalls.length) {
     c.strokeStyle = color('estimate');
     c.setLineDash([5, 3]);
-    for (const wall of knownWalls) c.strokeRect(X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m);
+    for (const wall of differentWalls) c.strokeRect(X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m);
     c.setLineDash([]);
   }
 
@@ -191,7 +191,7 @@ function show(index) {
   if (layer) $('coords').textContent = 'X ' + f.actual.x.toFixed(2) + ' · Z ' + f.actual.z.toFixed(2);
   const baseline = model.value === 'baseline';
   const other = baseline ? frame : frame.baseline;
-  const label = baseline ? (frame.actual.stamina == null ? 'With walls ' : 'SPT tracker ') : 'Baseline ';
+  const label = baseline ? model.options[0].text + ' ' : 'Baseline ';
   $('otherError').textContent = label + meters(other.error);
   $('otherYaw').textContent = label + other.yawError.toFixed(2) + '°';
   $('otherFriend').textContent = label + meters(other.friendError);
@@ -262,15 +262,15 @@ function currentRun() {
   return run;
 }
 
-function showStaminaFields() {
-  if (!fields.elements.spt) return;
+function showTrackerSettings() {
   const off = fields.elements.spt.value !== '1';
   $('assumption').hidden = off;
   for (const row of fields.querySelectorAll('.stamina')) {
     row.hidden = off;
     row.querySelector('input').disabled = off;
   }
-  model.options[0].text = off ? 'Collision-aware' : 'SPT + collisions';
+  const response = fields.elements.guidance.selectedOptions[0].text;
+  model.options[0].text = off ? response : 'SPT + ' + response.toLowerCase();
 }
 
 function applyDefaults() {
@@ -279,7 +279,7 @@ function applyDefaults() {
 }
 
 function describeScenario() {
-  showStaminaFields();
+  showTrackerSettings();
   scene = scenarios.find(s => s.id === scenario.value);
   $('description').textContent = scene.description;
   layer = scene.map ? scene : null;
@@ -318,7 +318,9 @@ async function update(seek, file) {
       mapTape = !manual() && run.inputs;
       describeScenario();
     }
-    ({ frames, walls, knownWalls } = data);
+    ({ frames, walls } = data);
+    differentWalls = data.knownWalls.filter((wall, i) =>
+      ['x1', 'x2', 'z1', 'z2'].some(key => wall[key] !== walls[i]?.[key]));
     target = data.target;
     if (layer) {
       if (!area.options.length) {
@@ -437,6 +439,7 @@ async function init() {
     scenario.append(group);
   }
   const groups = { k: 'Movement', spt: 'Stamina', fixMs: 'Timing', skill: 'Throw' };
+  const choices = { guidance: ['Hard stops', 'Bounded guide'], spt: ['Fixed', 'SPT'] };
   let group;
   for (const [name, { label, min, max, step, value }] of Object.entries(config.fields)) {
     if (groups[name]) {
@@ -447,11 +450,10 @@ async function init() {
     }
     const row = document.createElement('label');
     row.textContent = label;
-    const input = document.createElement(name === 'spt' ? 'select' : 'input');
+    const input = document.createElement(choices[name] ? 'select' : 'input');
     input.name = name;
-    if (name === 'spt') {
-      input.add(new Option('Fixed', '0'));
-      input.add(new Option('SPT', '1'));
+    if (choices[name]) {
+      choices[name].forEach((text, i) => input.add(new Option(text, i)));
     } else {
       if (group === 'spt') row.className = 'stamina';
       Object.assign(input, { type: 'number', min, max, step, defaultValue: value, required: true });
@@ -467,10 +469,11 @@ async function init() {
     }
     applyDefaults();
     describeScenario();
-    update(layer ? 2000 / stepMs : scenario.value === 'wall' ? 3500 / stepMs :
-      scenario.value === 'stamina' ? 25000 / stepMs : manual() ? tape.length : 0);
+    const previewMs = { wall: 3500, door: 1200, stamina: 25000 };
+    const ms = layer ? 2000 : previewMs[scenario.value] || 0;
+    update(manual() ? tape.length : ms / stepMs);
   };
-  fields.onchange = () => { stop(); showStaminaFields(); update(time.valueAsNumber); };
+  fields.onchange = () => { stop(); showTrackerSettings(); update(time.valueAsNumber); };
   $('defaults').onclick = () => { fields.reset(); applyDefaults(); fields.onchange(); };
   const requested = new URLSearchParams(location.search).get('scenario');
   scenario.value = scenarios.some(s => s.id === requested) ? requested : 'wall';
