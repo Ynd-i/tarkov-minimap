@@ -9,16 +9,18 @@ mod items;
 mod labels;
 mod paint;
 mod squad;
+mod zoom;
 
 #[cfg(test)]
 mod tests;
 
 pub use camera::Camera;
 pub use geo::{Layers, Point, Projection, Rect};
-pub(crate) use hud::shot_error;
 pub use hud::Hud;
+pub(crate) use hud::{screenshot_action, shot_error};
 pub use items::{exit_label, needs_short, Target};
 pub use paint::{Action, Color, Font, Frame, Hit, Kind, Marker, Paint, Stroke};
+pub(crate) use squad::friend_status;
 
 use camera::{Navigation, Player};
 use geo::{Map, Place};
@@ -86,8 +88,6 @@ struct Options {
     follow: bool,
     rotate: bool,
     tile: bool,
-    span: f64,
-    indoor_zoom: bool,
     look: bool,
     arrow: bool,
     edges: bool,
@@ -117,8 +117,6 @@ impl Options {
             follow: s["follow"] == true,
             rotate: s["rotate"] == true,
             tile: s["style"] == "tile",
-            span: camera::raid_span(&s["raidView"], text(&state["map"]["key"])),
-            indoor_zoom: s["indoorZoom"] != false,
             look: state["look"] == true,
             arrow: s["marker"] == "arrow",
             edges: show["edges"] != false,
@@ -185,6 +183,7 @@ pub struct MapView {
     hint_height: f64,
     opts: Options,
     nav: Navigation,
+    zoom: zoom::RaidZoom,
     hud: Hud,
     player: Option<Player>,
     walls: Option<Walls>,
@@ -228,19 +227,26 @@ impl MapView {
                 .as_ref()
                 .zip(map.as_ref())
                 .is_some_and(|(a, b)| a.projection != b.projection || a.map_rect != b.map_rect);
+        let style_changed = self.opts.tile != (state["settings"]["style"] == "tile")
+            || self
+                .map
+                .as_ref()
+                .zip(map.as_ref())
+                .is_some_and(|(a, b)| a.has_svg != b.has_svg || a.svg_rect != b.svg_rect);
         self.key = key.to_owned();
         self.map = map;
         self.opts = Options::read(state);
+        let width_changed = self.zoom.configure(state, raid, changed);
+        let saved = if self.overview() || (!raid.is_null() && self.span() > 0.) {
+            None
+        } else {
+            Some(number(&state["settings"]["zoom"][key])).filter(|&ppm| ppm > 0.)
+        };
         if changed {
             self.pin = None;
             self.near = Near::default();
             self.hint_height = 0.;
-            let ppm = if !raid.is_null() && self.opts.span > 0. {
-                0.
-            } else {
-                number(&state["settings"]["zoom"][key])
-            };
-            self.on_map(ppm);
+            self.on_map(saved);
         }
 
         let old = self.player;
@@ -275,12 +281,14 @@ impl MapView {
         {
             self.set_floor(-1, true);
         }
-        self.on_refocus(now);
-        self.apply_follow(changed || old.is_none());
-        self.on_raid(started(raid));
-        if !self.hud.in_raid {
-            self.indoor_check(false, now);
+        let new_raid = self.on_raid(started(raid));
+        if width_changed || new_raid {
+            self.reset_width(saved);
+        } else if style_changed && self.nav.fitted {
+            self.fit();
         }
+        self.on_refocus(now);
+        self.apply_follow(changed || old.is_none() || width_changed || new_raid);
         self.set_walls(&state["wallLayer"]);
         self.contents = if self.map.is_some() {
             Contents::read(state, raid, waiting, now)
@@ -289,7 +297,7 @@ impl MapView {
         };
         self.tracked = None;
         self.update_target();
-        self.update_friends(&state["friends"], now);
+        self.update_friends(state, now);
         self.update_near(now);
     }
 
@@ -317,13 +325,13 @@ impl MapView {
         });
     }
 
-    pub fn update_friends(&mut self, peers: &Value, now: i64) {
+    pub fn update_friends(&mut self, state: &Value, now: i64) {
         let map = if self.map.is_some() {
             self.key.as_str()
         } else {
             ""
         };
-        self.squad.update(peers, map, now);
+        self.squad.update(state, map, now);
     }
 
     pub fn set_reduced_motion(&mut self, reduced: bool) {

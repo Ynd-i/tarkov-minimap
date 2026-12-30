@@ -6,7 +6,6 @@ use super::paint::*;
 use super::squad::Friend;
 use super::{compact_distance, Camera, Hud, MapView, Point, Rect};
 
-const EDGE_PAD: f64 = 15.;
 const LABEL_FONT: Font = Font::new(10., 600);
 const EDGE_FONT: Font = Font::new(9., 700);
 
@@ -110,6 +109,7 @@ fn name_box(
 
 struct Space<'a> {
     w: f64,
+    scale: MarkerScale,
     bottom: f64,
     info_left: f64,
     info_height: f64,
@@ -123,6 +123,7 @@ impl<'a> Space<'a> {
         let w = camera.width;
         Self {
             w,
+            scale: MarkerScale::new(camera),
             bottom: camera.height - hud.inset_bottom,
             info_left: hud
                 .raid_info
@@ -147,7 +148,7 @@ impl<'a> Space<'a> {
                 .min(self.w - p.x)
                 .min(p.y - self.info_height)
                 .min(self.bottom - p.y)
-                < EDGE_PAD
+                < self.scale.edge_pad()
         {
             return false;
         }
@@ -176,10 +177,11 @@ pub(super) fn place(
     let items = &view.contents.items;
     markers.reserve(items.len() + friends.len() + 1);
     let space = Space::new(view, camera, &frame.hud);
+    let scale = space.scale;
     let mut placed = Vec::new();
     let from = view.player.map(|p| camera.game(p.place.pos));
     if let Some(p) = from {
-        placed.push(Rect::at(p, 18., 18.));
+        placed.push(Rect::at(p, 18. * scale.icon, 18. * scale.icon));
     }
     placed.extend(space.panels.iter().map(|r| r.expand(4.)));
     if space.info_left.is_finite() {
@@ -187,6 +189,7 @@ pub(super) fn place(
     }
     let mut order = Vec::new();
     let mut dots = Vec::new();
+    let mut spawns = Vec::new();
     let viewport = Rect::new(-8., -8., camera.width + 8., camera.height + 8.);
     for (i, it) in items.iter().enumerate() {
         let p = camera.game(it.pos());
@@ -195,13 +198,15 @@ pub(super) fn place(
         marker.tracked = tracked;
         marker.faded = it.faded;
         marker.off_floor = !it.no_floor && !map.visible(camera.floor, it.place);
-        let dot = it.kind != Kind::Place && (it.kind != Kind::Spawn || map.grid);
         let mut own = None;
-        if dot && !marker.off_floor && viewport.contains(p) {
-            let b = Rect::at(p, 12., 12.);
+        if it.kind != Kind::Place && !marker.off_floor && viewport.contains(p) {
+            let size = 12. * scale.symbol(&it.glyph);
+            let b = Rect::at(p, size, size);
             if it.number() > 0 {
                 own = Some(placed.len());
                 placed.push(b);
+            } else if it.kind == Kind::Spawn && !map.grid {
+                spawns.push(b);
             } else {
                 dots.push((i, b));
             }
@@ -214,7 +219,7 @@ pub(super) fn place(
     for f in friends {
         let p = camera.game(f.pos);
         if viewport.contains(p) {
-            placed.push(Rect::at(p, 12., 12.));
+            placed.push(Rect::at(p, 12. * scale.icon, 12. * scale.icon));
         }
         let mut marker = Marker::at(f.id.clone(), Kind::Friend, p, f.label.clone());
         marker.faded = f.stale;
@@ -236,10 +241,10 @@ pub(super) fn place(
         }
         let font = Font::new(if f.close { 11.5 } else { 10. }, 700);
         let padding = if f.close { 10. } else { 2. };
-        let width = measure(&f.label, font).ceil() + padding;
+        let width = (measure(&f.label, font).ceil() + padding) * scale.label;
         let mut label = name_box(p, width, space.w, space.bottom, &placed, 12., false);
         if label.is_none() {
-            let short = measure(&f.edge, font).ceil() + padding;
+            let short = (measure(&f.edge, font).ceil() + padding) * scale.label;
             label = name_box(p, short, space.w, space.bottom, &placed, 12., true);
             marker.text.clone_from(&f.edge);
         }
@@ -271,26 +276,31 @@ pub(super) fn place(
                 .ok()
                 .map(|j| first_dot + j)
         });
-        let half = width / 2. + 2.;
+        let tracked = marker.tracked && it.kind == Kind::Quest;
+        let half = width * scale.label * if tracked { 1.1 } else { 1. } / 2. + 2.;
         let mut x = p.x;
         if 2. * half < space.w - 4. {
             x = x.clamp(2. + half, space.w - 2. - half);
         }
         let exit = matches!(it.kind, Kind::Extract | Kind::Transit);
-        let below = if exit {
-            5.
-        } else if marker.tracked && it.kind == Kind::Quest {
-            11.
-        } else {
-            8.
-        };
-        let mut tops = [p.y + below, p.y - 21., 0., 0.];
+        let size = scale.symbol(&it.glyph);
+        let line = 14. * scale.label;
+        let below = match it.kind {
+            Kind::Quest if tracked => 11.,
+            Kind::Quest | Kind::Pack => 9.,
+            Kind::Extract | Kind::Transit => 5.,
+            Kind::Boss => 6.,
+            Kind::Start => 7.,
+            _ => 8.,
+        } * size;
+        let above = 7. * size + line;
+        let mut tops = [p.y + below, p.y - above, 0., 0.];
         let mut n = 2;
         if it.kind == Kind::Place {
-            tops[0] = p.y - 7.;
+            tops[0] = p.y - line / 2.;
             n = 1;
         }
-        if exit && p.x + half > space.info_left && p.y - 21. < space.info_height {
+        if exit && p.x + half > space.info_left && p.y - above < space.info_height {
             tops[n] = p.y + 21.;
             n += 1;
         }
@@ -299,16 +309,21 @@ pub(super) fn place(
             tops[n] = p.y - 31.;
             n += 1;
         }
-        let shifts: &[f64] = if grid {
-            &[0., -12., 12., -24., 24.]
-        } else {
+        let shifts: &[f64] = if it.kind == Kind::Place {
             &[0.]
+        } else {
+            &[0., -12., 12., -24., 24.]
         };
         let mut label = None;
+        let mut over_spawn = None;
         let mut fallback = None;
         'rows: for y in &tops[..n] {
             for shift in shifts {
-                let rect = Rect::new(x + shift - half, *y, x + shift + half, y + 14.);
+                let center = x + shift;
+                if *shift != 0. && !grid && (center - p.x).abs() > half - 4. {
+                    continue;
+                }
+                let rect = Rect::new(center - half, *y, center + half, y + line);
                 if !space.fits(rect) {
                     continue;
                 }
@@ -322,12 +337,19 @@ pub(super) fn place(
                 {
                     continue;
                 }
+                // Remember the first slot clear of everything except a
+                // spawn. Reuse it if no fully unobstructed slot exists.
+                if spawns.iter().any(|b| b.overlaps(rect)) {
+                    over_spawn.get_or_insert(rect);
+                    continue;
+                }
                 label = Some(rect);
                 break 'rows;
             }
         }
+        label = label.or(over_spawn);
         if label.is_none() && numbered {
-            label = name_box(p, 2. * half, space.w, space.bottom, &placed, 14., true);
+            label = name_box(p, 2. * half, space.w, space.bottom, &placed, line, true);
         }
         if label.is_none() && (numbered || marker.tracked) {
             label = fallback;
@@ -353,32 +375,43 @@ struct Spot {
     side: Side,
     bounds: Rect,
     text: Rect,
+    icon_scale: f64,
 }
 
 impl Spot {
-    fn new(at: Point, side: Side, length: f64, w: f64) -> Self {
+    fn new(at: Point, side: Side, length: f64, w: f64, scale: MarkerScale) -> Self {
         let Point { x, y } = at;
+        let r = scale.edge_radius();
+        let gap = r + 3.;
         let (bounds, text) = match side {
             Side::Top | Side::Bottom => {
-                let half = (length / 2.).max(9.);
+                let half = (length / 2.).max(r);
                 let c = x.clamp((half + 2.).min(w / 2.), (w - half - 2.).max(w / 2.));
-                let top = if side == Side::Top { y - 9. } else { y - 21. };
+                let top = if side == Side::Top {
+                    y - r
+                } else {
+                    y - r - 12.
+                };
                 let b = Rect::new(
-                    (c - half).min(x - 9.),
+                    (c - half).min(x - r),
                     top,
-                    (c + half).max(x + 9.),
-                    top + 30.,
+                    (c + half).max(x + r),
+                    top + 2. * r + 12.,
                 );
-                let ty = if side == Side::Top { y + 9. } else { y - 20. };
+                let ty = if side == Side::Top {
+                    y + r
+                } else {
+                    y - r - 11.
+                };
                 (b, Rect::new(c - length / 2., ty, c + length / 2., ty + 11.))
             }
             Side::Right => (
-                Rect::new(x - 12. - length, y - 9., x + 9., y + 9.),
-                Rect::new(x - 12. - length, y - 5.5, x - 12., y + 5.5),
+                Rect::new(x - gap - length, y - r, x + r, y + r),
+                Rect::new(x - gap - length, y - 5.5, x - gap, y + 5.5),
             ),
             Side::Left => (
-                Rect::new(x - 9., y - 9., x + 12. + length, y + 9.),
-                Rect::new(x + 12., y - 5.5, x + 12. + length, y + 5.5),
+                Rect::new(x - r, y - r, x + gap + length, y + r),
+                Rect::new(x + gap, y - 5.5, x + gap + length, y + 5.5),
             ),
         };
         Self {
@@ -386,6 +419,7 @@ impl Spot {
             side,
             bounds,
             text,
+            icon_scale: scale.icon,
         }
     }
 
@@ -400,13 +434,16 @@ impl Spot {
     ) {
         let friend = marker.kind == Kind::Friend;
         let stale = friend && marker.faded;
-        let shape = arrow(self.at, angle, 1.);
+        let shape = arrow(self.at, angle, self.icon_scale);
         let (fill, stroke) = if stale {
-            (Some(CHROME), Some(Stroke::new(color, 1.6)))
+            (
+                Some(CHROME),
+                Some(Stroke::new(color, 1.6 * self.icon_scale)),
+            )
         } else if exit.is_some_and(|e| e.conditional) {
-            (None, Some(Stroke::new(color, 2.)))
+            (None, Some(Stroke::new(color, 2. * self.icon_scale)))
         } else {
-            (Some(color), Some(Stroke::new(0xb0000000, 1.)))
+            (Some(color), Some(Stroke::new(0xb0000000, self.icon_scale)))
         };
         paint.push(Paint::polygon(shape, fill, stroke));
         if let Some(exit) = exit {
@@ -452,6 +489,7 @@ impl Spot {
 
 struct Perimeter {
     rect: Rect,
+    scale: MarkerScale,
     center: Point,
     length: f64,
 }
@@ -518,7 +556,7 @@ impl Perimeter {
         while off <= reach {
             for sign in [1., -1.] {
                 let (p, side) = self.at(q + sign * off);
-                let spot = Spot::new(p, side, lw, self.rect.x1 + EDGE_PAD);
+                let spot = Spot::new(p, side, lw, self.rect.x1 + self.rect.x0, self.scale);
                 let b = spot.bounds;
                 if !placed.iter().any(|r| {
                     b.x0 < r.x1 + 3. && b.x1 > r.x0 - 3. && b.y0 < r.y1 + 2. && b.y1 > r.y0 - 2.
@@ -549,17 +587,19 @@ fn draw_edges(
         return paint;
     };
     let viewport_h = view.viewport().y;
+    let pad = space.scale.edge_pad();
     let rect = Rect::new(
-        EDGE_PAD,
-        EDGE_PAD + space.info_height,
-        space.w - EDGE_PAD,
-        space.bottom - EDGE_PAD,
+        pad,
+        pad + space.info_height,
+        space.w - pad,
+        space.bottom - pad,
     );
     if rect.width() < 30. || rect.height() < 30. {
         return paint;
     }
     let perimeter = Perimeter {
         rect,
+        scale: space.scale,
         center: if space.follow { from } else { rect.center() },
         length: 2. * (rect.width() + rect.height()),
     };
@@ -629,13 +669,28 @@ fn draw_edges(
         };
         let mut spot = perimeter.free_spot(q, lw, step, rank < 0, placed);
         if spot.is_none() && exit.is_some() {
-            if let Some(b) = name_box(point, 21. + lw, space.w, space.bottom, placed, 18., true) {
+            let r = space.scale.edge_radius();
+            if let Some(b) = name_box(
+                point,
+                2. * r + 3. + lw,
+                space.w,
+                space.bottom,
+                placed,
+                2. * r,
+                true,
+            ) {
                 let (x, side) = if b.x0 + b.x1 < space.w {
-                    (b.x0 + 9., Side::Left)
+                    (b.x0 + r, Side::Left)
                 } else {
-                    (b.x1 - 9., Side::Right)
+                    (b.x1 - r, Side::Right)
                 };
-                spot = Some(Spot::new(Point::new(x, b.y0 + 9.), side, lw, space.w));
+                spot = Some(Spot::new(
+                    Point::new(x, b.y0 + r),
+                    side,
+                    lw,
+                    space.w,
+                    space.scale,
+                ));
             }
         }
         let Some(spot) = spot else {

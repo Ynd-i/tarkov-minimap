@@ -51,7 +51,8 @@ impl App<'_> {
                 }
             }
             "language" => self.refresh(true),
-            "liveFacing" | "liveMove" | "packMark" | "exitRead" | "autoShot" => self.controls(),
+            "autoShot" | "autoShotKey" => self.refresh_binding(),
+            "liveFacing" | "liveMove" | "packMark" | "exitRead" => self.controls(),
             k if k.starts_with("hotkeys.") => self.hotkeys(),
             _ => {}
         }
@@ -212,6 +213,7 @@ impl App<'_> {
                 _ => {}
             },
             "navigate" => self.view.navigate(id),
+            "fit" => self.view.fit(),
             "open" if !self.options.isolated => system::open_link(self.window.hwnd, id),
             "chooseDir" => self.choose(id),
             "refreshData" if self.options.offline => {
@@ -299,6 +301,7 @@ impl App<'_> {
             Button::Floor => self.panel(Panel::Floor),
             Button::Quests => self.panel(Panel::Quests),
             Button::Settings => self.panel(Panel::Settings),
+            Button::Follow | Button::Rotate if self.view.overview() => {}
             Button::Follow => self.toggle("follow"),
             Button::Rotate => self.toggle("rotate"),
             Button::Lock => {
@@ -392,6 +395,7 @@ impl App<'_> {
         let stage = self.stage();
         let local = |p: Point| p.offset(-stage.x0, -stage.y0);
         let locked = self.session.profile.settings["locked"] == true;
+        let settings_open = self.panels.open() == Some(Panel::Settings);
         match event {
             Event::Quit => self.quit = true,
             Event::Show => self.show(true),
@@ -538,6 +542,11 @@ impl App<'_> {
                 self.redraw = true;
             }
             _ => {}
+        }
+        if settings_open && self.panels.open().is_none() {
+            if let Some(d) = self.display.as_mut() {
+                d.chrome.focus = Some(Button::Settings);
+            }
         }
     }
 }

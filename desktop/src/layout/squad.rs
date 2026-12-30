@@ -134,7 +134,7 @@ struct Peer {
     radius: f64,
     report: Option<Report>,
     glide: Option<Glide>,
-    elsewhere: &'static str,
+    elsewhere: String,
 }
 
 #[derive(Debug)]
@@ -165,9 +165,34 @@ pub(super) struct SquadFrame {
     pub tip: String,
 }
 
+pub(crate) fn friend_status(state: &Value, friend: &Value) -> String {
+    let name = text(&friend["name"]);
+    if friend["inRaid"] != true {
+        return format!("{name} · no raid detected");
+    }
+    let key = text(&friend["map"]);
+    let location = if key.is_empty() {
+        "in raid"
+    } else if state["map"]["key"] == key {
+        "on this map"
+    } else {
+        array(&state["maps"])
+            .iter()
+            .find(|m| m["key"] == key)
+            .and_then(|m| m["name"].as_str())
+            .unwrap_or(key)
+    };
+    let waiting = if friend["x"].is_null() {
+        " · waiting for position"
+    } else {
+        ""
+    };
+    format!("{name} · {location}{waiting}")
+}
+
 impl Squad {
-    pub fn update(&mut self, data: &Value, map: &str, now: i64) {
-        let mut peers: Vec<_> = array(data).iter().collect();
+    pub fn update(&mut self, state: &Value, map: &str, now: i64) {
+        let mut peers: Vec<_> = array(&state["friends"]).iter().collect();
         peers.sort_by(|a, b| crate::content::compare_name(text(&a["id"]), text(&b["id"])));
         let old = std::mem::take(&mut self.peers);
         for f in &peers {
@@ -218,12 +243,10 @@ impl Squad {
                 radius: number(&f["r"]),
                 report,
                 glide,
-                elsewhere: if f["inRaid"] != true {
-                    "not in a raid"
-                } else if f["map"] != map {
-                    "in another raid"
+                elsewhere: if report.is_none() {
+                    friend_status(state, f)
                 } else {
-                    "waiting for position"
+                    String::new()
                 },
             });
         }
@@ -246,7 +269,7 @@ impl Squad {
                 frame.tip.push('\n');
             }
             let Some(report) = f.report else {
-                frame.tip.push_str(&format!("{} · {}", f.name, f.elsewhere));
+                frame.tip.push_str(&f.elsewhere);
                 continue;
             };
             let stale = report.stale(now);

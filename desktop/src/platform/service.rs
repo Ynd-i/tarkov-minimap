@@ -397,14 +397,19 @@ impl App<'_> {
         }
     }
 
-    fn auto_shot(&mut self, t: i64) {
-        if t >= self.timers.bind {
-            self.timers.bind = t + 5000;
-            let controls = read_controls(&self.control_file());
-            self.session
-                .shots
-                .bind(controls.as_ref().map_err(|e| *e), true);
+    pub(super) fn refresh_binding(&mut self) {
+        if self.options.isolated {
+            return;
         }
+        self.timers.bind = ticks() + 5000;
+        let controls = read_controls(&self.control_file());
+        self.session.shots.bind(
+            controls.as_ref().map_err(|e| *e),
+            &self.session.profile.settings,
+        );
+    }
+
+    fn auto_shot(&mut self, t: i64) {
         if t < self.timers.shot && self.session.shots.next_panel().is_none_or(|due| due > t) {
             return;
         }
@@ -412,16 +417,15 @@ impl App<'_> {
         if self.pressed.is_none() && self.session.shot_request(t, now()).is_some() {
             // Re-read immediately before using the binding. A failed parse or
             // an unsupported chord must never fall back to a previously saved key.
-            let controls = read_controls(&self.control_file());
-            self.session
-                .shots
-                .bind(controls.as_ref().map_err(|e| *e), true);
+            self.refresh_binding();
             if let Some(vk) = self.session.shot_request(ticks(), now()) {
                 let result = input::ScreenshotPress::begin(vk).and_then(|key| {
                     let at = now();
                     self.pressed = Some(input::release_after_frame(key).map_err(|_| "key")?);
                     Ok(at)
                 });
+                // Register the press on this thread before the next drain
+                // of the file watcher, even if the image arrived immediately.
                 self.session.shots.result(ticks(), result);
             }
         }
@@ -434,7 +438,7 @@ impl App<'_> {
         if self.party.poll() {
             self.session.ui["status"]["party"] = self.party.status();
             self.session.ui["friends"] = self.party.peers(t);
-            self.view.update_friends(&self.session.ui["friends"], t);
+            self.view.update_friends(&self.session.ui, t);
             self.redraw = true;
         }
     }
@@ -460,10 +464,17 @@ impl App<'_> {
         if self.session.ui["status"]["party"]["on"] == true && t >= self.timers.party {
             self.party_tick(t);
         }
-        if !self.options.isolated && self.session.profile.settings["autoShot"] == true {
-            self.auto_shot(t);
+        let automatic = self.session.profile.settings["autoShot"] == true;
+        if !self.options.isolated && (t >= self.timers.bind || automatic) {
+            // Manual mode still displays the current key and console warning.
+            if t >= self.timers.bind {
+                self.refresh_binding();
+            }
+            if automatic {
+                self.auto_shot(t);
+            }
             let previous = &self.session.ui["status"]["autoShot"];
-            if ["state", "key", "bindingError"]
+            if ["state", "key", "keys", "consoleConflict", "bindingError"]
                 .iter()
                 .any(|&k| previous[k] != self.session.shots.info[k])
             {
@@ -473,7 +484,9 @@ impl App<'_> {
         if t >= self.timers.indoor {
             self.timers.indoor = t + 500;
             if let Some(display) = &self.display {
-                if self.view.indoor_check(display.scene.inside(&self.view), t) {
+                if self.view.watching_buildings()
+                    && self.view.indoor_check(display.scene.inside(&self.view), t)
+                {
                     self.zooms += 1;
                     self.redraw = true;
                 }

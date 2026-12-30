@@ -22,6 +22,43 @@ pub(super) const WHITE: Color = 0xffffffff;
 pub(super) const STALE: Color = 0xffd3dddb;
 pub(super) const CHROME: Color = 0xff101b1e;
 
+/// Scale only screen-space symbols. World-space margins and trails still
+/// follow the projection, and names and route numbers stay legible.
+#[derive(Clone, Copy)]
+pub(super) struct MarkerScale {
+    pub icon: f64,
+    pub label: f64,
+}
+
+impl MarkerScale {
+    pub fn new(camera: &Camera) -> Self {
+        let short = camera.width.min(camera.height);
+        let small = ((320. - short) / 100.).clamp(0., 1.);
+        let far = ((4. - camera.ppm()) / 2.).clamp(0., 1.);
+        let icon = 1. - 0.4 * small * far;
+        Self {
+            icon,
+            label: icon.max(0.9),
+        }
+    }
+
+    pub fn symbol(self, glyph: &str) -> f64 {
+        if glyph.is_empty() {
+            self.icon
+        } else {
+            self.icon.max(0.75)
+        }
+    }
+
+    pub fn edge_radius(self) -> f64 {
+        (9. * self.icon).max(6.)
+    }
+
+    pub fn edge_pad(self) -> f64 {
+        self.edge_radius() + 6.
+    }
+}
+
 pub(super) fn fade(color: Color, opacity: f64) -> Color {
     let a = ((color >> 24) as f64 * opacity.clamp(0., 1.)).round() as u32;
     (color & 0x00ff_ffff) | (a << 24)

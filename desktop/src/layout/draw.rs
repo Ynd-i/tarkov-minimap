@@ -17,6 +17,8 @@ pub(super) fn map(
     let items = &view.contents.items;
     let viewport = Rect::new(0., 0., camera.width, camera.height);
     let ppm = camera.ppm();
+    let scale = MarkerScale::new(camera);
+    let icon = scale.icon;
     let player = view.player.map(|p| p.place.pos);
     if let Some(walls) = view.walls.as_ref().filter(|w| {
         view.opts.walls
@@ -145,9 +147,21 @@ pub(super) fn map(
             m.off_floor,
             map.grid,
         );
-        marker(cmd, m, it, level);
+        marker(cmd, m, it, level, scale);
         if let Some(rect) = m.icon.filter(|_| !view.opts.mini) {
-            frame.hits.push(it.hit(rect, player));
+            // A small map shrinks the artwork without shrinking the click
+            // target below the minimum for this type of symbol.
+            let hit = if icon < 1. {
+                let min = match it.kind {
+                    Kind::Quest if it.quest.as_ref().is_some_and(|q| q.stop) => 18.,
+                    Kind::Quest | Kind::Pack => 16.,
+                    _ => 10.,
+                };
+                Rect::at(m.center, rect.width().max(min), rect.height().max(min))
+            } else {
+                rect
+            };
+            frame.hits.push(it.hit(hit, player));
         }
     }
 
@@ -162,22 +176,22 @@ pub(super) fn map(
                 cmd,
                 m.center,
                 angle,
-                28. * 26. / 24.,
+                28. * 26. / 24. * icon,
                 17_f64.atan2(22.),
                 fade(f.color, 0.22),
             );
         }
         let (fill, stroke) = if f.stale {
-            (CHROME, Stroke::new(f.color, 1.6 * 26. / 24.))
+            (CHROME, Stroke::new(f.color, 1.6 * 26. / 24. * icon))
         } else if f.close {
-            (f.color, Stroke::new(WHITE, 1.6 * 26. / 24.))
+            (f.color, Stroke::new(WHITE, 1.6 * 26. / 24. * icon))
         } else {
-            (f.color, Stroke::new(0xff06200a, 1.1 * 26. / 24.))
+            (f.color, Stroke::new(0xff06200a, 1.1 * 26. / 24. * icon))
         };
-        m.icon = Some(Rect::at(m.center, 13., 13.));
+        m.icon = Some(Rect::at(m.center, 13. * icon, 13. * icon));
         cmd.push(Paint::Circle {
             center: m.center,
-            radius: 5.2 * 26. / 24.,
+            radius: 5.2 * 26. / 24. * icon,
             fill: Some(fill),
             stroke: Some(stroke),
         });
@@ -195,7 +209,7 @@ pub(super) fn map(
             cmd.push(Paint::label(
                 rect,
                 &m.text,
-                Font::new(if f.close { 11.5 } else { 10. }, 700),
+                Font::new(if f.close { 11.5 } else { 10. } * scale.label, 700),
                 color,
                 !f.close,
             ));
@@ -206,18 +220,25 @@ pub(super) fn map(
         let mut me = Marker::at("player".into(), Kind::Player, center, String::new());
         let angle = view.heading().map(|a| a + camera.theta);
         if let Some(angle) = angle.filter(|_| view.opts.arrow) {
-            sector(cmd, center, angle, 30., 9_f64.atan2(22.), fade(WHITE, 0.16));
+            sector(
+                cmd,
+                center,
+                angle,
+                30. * icon,
+                9_f64.atan2(22.),
+                fade(WHITE, 0.16),
+            );
             let head = rotated(
                 center,
                 angle + FRAC_PI_2,
-                1.25,
+                1.25 * icon,
                 &[(0., -9.), (6.5, 7.), (0., 3.6), (-6.5, 7.)],
             );
             me.icon = Rect::enclosing(head.iter().copied());
             cmd.push(Paint::polygon(
                 head,
                 Some(WHITE),
-                Some(Stroke::new(0xff05262a, 1.3 * 1.25)),
+                Some(Stroke::new(0xff05262a, 1.3 * 1.25 * icon)),
             ));
         } else {
             if let Some(angle) = angle {
@@ -225,15 +246,15 @@ pub(super) fn map(
                     center,
                     angle,
                     half_angle: 35.7_f64.atan2(45.7),
-                    radius: 72.5,
+                    radius: 72.5 * icon,
                 });
             }
-            me.icon = Some(Rect::at(center, 15.4, 15.4));
+            me.icon = Some(Rect::at(center, 15.4 * icon, 15.4 * icon));
             cmd.push(Paint::Circle {
                 center,
-                radius: 7.,
+                radius: 7. * icon,
                 fill: Some(ME),
-                stroke: Some(Stroke::new(0xff04222c, 1.375)),
+                stroke: Some(Stroke::new(0xff04222c, 1.375 * icon)),
             });
         }
         markers.push(me);
@@ -257,8 +278,11 @@ fn sector(
     cmd.push(Paint::polygon(points, Some(color), None));
 }
 
-fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
+fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: MarkerScale) {
     let p = m.center;
+    let size = scale.symbol(&it.glyph);
+    let bounds = |w: f64, h: f64| Rect::at(p, w * size, h * size);
+    let outline = |color, width: f64| Stroke::new(color, width * size);
     let q = it.quest.as_ref();
     let stop = q.is_some_and(|q| q.stop);
     let alpha = if q.is_some_and(|q| q.out) {
@@ -273,7 +297,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
     let tint = |c| fade(c, alpha);
     let mut label_color = tint(it.color);
     let mut font = Font::new(10., 600);
-    let shadow = Stroke::new(tint(0xcc000000), 1.2);
+    let shadow = outline(tint(0xcc000000), 1.2);
     match it.kind {
         Kind::Place => {}
         Kind::Quest => {
@@ -290,16 +314,16 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
             } else {
                 15.
             };
-            m.icon = Some(Rect::at(p, width, width));
+            m.icon = Some(bounds(width, width));
             if stop {
                 let stroke = if m.tracked {
-                    Stroke::new(tint(TRACKED), 2.)
+                    outline(tint(TRACKED), 2.)
                 } else {
                     shadow
                 };
                 cmd.push(Paint::Circle {
                     center: p,
-                    radius: 9.,
+                    radius: 9. * size,
                     fill: Some(tint(QUEST)),
                     stroke: Some(stroke),
                 });
@@ -316,7 +340,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
                 let points = rotated(
                     p,
                     0.,
-                    width / 2.,
+                    width * size / 2.,
                     &[(0., -1.), (1., 0.), (0., 1.), (-1., 0.)],
                 );
                 cmd.push(Paint::polygon(
@@ -333,9 +357,9 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
                 } else {
                     0xff241d00
                 };
-                let glyph_font = Font::new(if stop { 11. } else { 9. }, 800);
+                let glyph_font = Font::new(if stop { 11. } else { 9. } * size, 800);
                 cmd.push(Paint::label(
-                    Rect::at(p, width.max(22.), width),
+                    bounds(width.max(22.), width),
                     &it.glyph,
                     glyph_font,
                     tint(ink),
@@ -343,54 +367,54 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
                 ));
             }
             if m.tracked {
-                m.icon = Some(Rect::at(p, 30., 30.));
+                m.icon = Some(Rect::at(p, 30. * scale.icon, 30. * scale.icon));
                 cmd.push(Paint::Circle {
                     center: p,
-                    radius: 14.25,
+                    radius: 14.25 * scale.icon,
                     fill: None,
-                    stroke: Some(Stroke::new(tint(fade(QUEST, 0.75)), 1.5)),
+                    stroke: Some(Stroke::new(tint(fade(QUEST, 0.75)), 1.5 * scale.icon)),
                 });
             }
         }
         Kind::Extract | Kind::Transit => {
-            m.icon = Some(Rect::at(p, 9., 9.));
+            m.icon = Some(bounds(9., 9.));
             if it.conditional() {
                 cmd.push(Paint::Circle {
                     center: p,
-                    radius: 3.5,
+                    radius: 3.5 * size,
                     fill: None,
-                    stroke: Some(Stroke::new(tint(it.color), 2.)),
+                    stroke: Some(outline(tint(it.color), 2.)),
                 });
                 if it.number() == 0 {
                     font = Font::new(10., 500);
                     label_color = fade(label_color, 0.8);
                 }
             } else {
-                let stroke = Some(Stroke::new(0xff06100f, 1.5));
-                let rim = Some(Stroke::new(0x40ffffff, 1.));
+                let stroke = Some(outline(0xff06100f, 1.5));
+                let rim = Some(outline(0x40ffffff, 1.));
                 if it.kind == Kind::Transit {
                     cmd.push(Paint::Rect {
-                        rect: Rect::at(p, 10., 10.),
-                        radius: 2.,
+                        rect: bounds(10., 10.),
+                        radius: 2. * size,
                         fill: None,
                         stroke: rim,
                     });
                     cmd.push(Paint::Rect {
-                        rect: Rect::at(p, 7.5, 7.5),
-                        radius: 1.5,
+                        rect: bounds(7.5, 7.5),
+                        radius: 1.5 * size,
                         fill: Some(it.color),
                         stroke,
                     });
                 } else {
                     cmd.push(Paint::Circle {
                         center: p,
-                        radius: 5.,
+                        radius: 5. * size,
                         fill: None,
                         stroke: rim,
                     });
                     cmd.push(Paint::Circle {
                         center: p,
-                        radius: 3.75,
+                        radius: 3.75 * size,
                         fill: Some(it.color),
                         stroke,
                     });
@@ -404,27 +428,27 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
             let points = rotated(
                 p,
                 std::f64::consts::FRAC_PI_4,
-                3.25,
+                3.25 * size,
                 &[(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)],
             );
-            m.icon = Some(Rect::at(p, 11.3, 11.3));
+            m.icon = Some(bounds(11.3, 11.3));
             cmd.push(Paint::polygon(
                 points.clone(),
                 None,
-                Some(Stroke::new(0x8c000000, 3.5)),
+                Some(outline(0x8c000000, 3.5)),
             ));
             cmd.push(Paint::polygon(
                 points,
                 Some(fade(SPAWN, 0.28)),
-                Some(Stroke::new(SPAWN, 1.5)),
+                Some(outline(SPAWN, 1.5)),
             ));
         }
         Kind::Boss => {
-            m.icon = Some(Rect::at(p, 12., 12.));
+            m.icon = Some(bounds(12., 12.));
             let points = rotated(
                 p,
                 0.,
-                6.,
+                6. * size,
                 &[
                     (0., -1.),
                     (0.24, -0.28),
@@ -441,46 +465,50 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
             cmd.push(Paint::polygon(points, Some(BOSS), Some(shadow)));
         }
         Kind::Pack => {
-            m.icon = Some(Rect::at(p, 14., 16.));
+            m.icon = Some(bounds(14., 16.));
             font = Font::new(10., 700);
             cmd.push(Paint::Rect {
-                rect: Rect::at(p.offset(0., -9.), 6., 4.),
-                radius: 2.,
+                rect: Rect::at(p.offset(0., -9. * size), 6. * size, 4. * size),
+                radius: 2. * size,
                 fill: None,
-                stroke: Some(Stroke::new(PACK, 1.5)),
+                stroke: Some(outline(PACK, 1.5)),
             });
             cmd.push(Paint::Rect {
-                rect: Rect::at(p, 14., 16.),
-                radius: 3.5,
+                rect: bounds(14., 16.),
+                radius: 3.5 * size,
                 fill: Some(PACK),
                 stroke: Some(shadow),
             });
             cmd.push(Paint::block(
-                Rect::at(p.offset(0., -5.5), 13., 5.),
-                2.,
+                Rect::at(p.offset(0., -5.5 * size), 13. * size, 5. * size),
+                2. * size,
                 0x38000000,
             ));
             cmd.push(Paint::block(
-                Rect::at(p.offset(0., 6.), 13., 4.),
-                2.,
+                Rect::at(p.offset(0., 6. * size), 13. * size, 4. * size),
+                2. * size,
                 0x2effffff,
             ));
         }
         Kind::Start => {
-            m.icon = Some(Rect::at(p, 10., 10.));
+            m.icon = Some(bounds(10., 10.));
             font = Font::new(10., 700);
             cmd.push(Paint::Circle {
                 center: p,
-                radius: 4.25,
+                radius: 4.25 * size,
                 fill: Some(ME),
-                stroke: Some(Stroke::new(WHITE, 1.5)),
+                stroke: Some(outline(WHITE, 1.5)),
             });
         }
         Kind::Player | Kind::Friend => return,
     }
     if !level.is_empty() && it.kind != Kind::Place {
         cmd.push(Paint::label(
-            Rect::at(p.offset(10., -8.), 8., 10.),
+            Rect::at(
+                p.offset(4. + 6. * scale.icon, -2. - 6. * scale.icon),
+                8.,
+                10.,
+            ),
             level,
             Font::new(8., 700),
             tint(WHITE),
@@ -488,6 +516,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str) {
         ));
     }
     if let Some(rect) = m.label {
+        font.size *= scale.label;
         cmd.push(Paint::label(rect, &it.label, font, label_color, true));
         if it.faded {
             let y = rect.center().y;

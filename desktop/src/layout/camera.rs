@@ -117,10 +117,8 @@ pub(super) struct Navigation {
     pub auto_floor: bool,
     pub follow_ppm: Option<f64>,
     pub fitted: bool,
-    pub indoor: bool,
     pub started: Option<i64>,
     pub fit_points: Option<(Rect, f64)>,
-    indoor_votes: u8,
     span_due: bool,
     zoom: Option<Zoom>,
     look_until: Option<i64>,
@@ -197,7 +195,19 @@ impl MapView {
     }
 
     pub fn following(&self) -> bool {
-        self.opts.follow && self.nav.look_until.is_none()
+        !self.overview() && self.opts.follow && self.nav.look_until.is_none()
+    }
+
+    pub fn overview(&self) -> bool {
+        self.zoom.overview()
+    }
+
+    pub fn raid_span(&self) -> f64 {
+        self.zoom.outside_span
+    }
+
+    pub fn watching_buildings(&self) -> bool {
+        self.zoom.watch && self.player.is_some() && self.map.is_some()
     }
     pub fn heading(&self) -> Option<f64> {
         self.nav.heading
@@ -242,18 +252,40 @@ impl MapView {
     }
 
     pub(super) fn rescale(&mut self) {
-        if self.nav.fitted {
+        if self.nav.fitted || self.overview() {
             self.fit();
+        } else if self.following()
+            && self.player.is_some()
+            && self.span() > 0.
+            && self.nav.follow_ppm.is_none()
+        {
+            self.cancel_zoom();
+            self.set_ppm(self.default_follow_ppm());
         } else {
             self.set_ppm(self.ppm());
         }
     }
 
+    fn fit_rect(&self) -> Option<Rect> {
+        let map = self.map.as_ref()?;
+        let t = map.map_rect;
+        if !map.use_svg(self.opts.tile) {
+            return Some(t);
+        }
+        // The Terminal drawing extends beyond the tile bounds.
+        let s = map.svg_rect;
+        Some(Rect::new(
+            t.x0.min(s.x0),
+            t.y0.min(s.y0),
+            t.x1.max(s.x1),
+            t.y1.max(s.y1),
+        ))
+    }
+
     fn fit_ppm(&self) -> f64 {
-        let Some(map) = self.map.as_ref() else {
+        let Some((map, r)) = self.map.as_ref().zip(self.fit_rect()) else {
             return 1.;
         };
-        let r = map.map_rect;
         let size = self.viewport();
         (size.x / r.width()).min(size.y / r.height()) * 0.96 * map.projection.units_per_meter()
     }
@@ -269,24 +301,23 @@ impl MapView {
     }
 
     pub(super) fn span(&self) -> f64 {
-        let span = self.opts.span;
-        if self.nav.indoor && span > 120. {
-            (span * 0.6).min(110.)
+        self.zoom.span()
+    }
+
+    fn default_follow_ppm(&self) -> f64 {
+        let size = self.viewport();
+        let span = if self.span() > 0. {
+            self.span()
         } else {
-            span
-        }
+            DEFAULT_SPAN
+        };
+        (size.x.min(size.y) / span).max(self.fit_ppm()).min(MAX_PPM)
     }
 
     fn follow_ppm(&self) -> f64 {
-        self.nav.follow_ppm.unwrap_or_else(|| {
-            let size = self.viewport();
-            let span = if self.span() > 0. {
-                self.span()
-            } else {
-                DEFAULT_SPAN
-            };
-            (size.x.min(size.y) / span).max(self.fit_ppm()).min(MAX_PPM)
-        })
+        self.nav
+            .follow_ppm
+            .unwrap_or_else(|| self.default_follow_ppm())
     }
 
     pub(super) fn zoomed_in(&self) -> bool {
@@ -300,11 +331,10 @@ impl MapView {
     }
 
     pub fn fit(&mut self) {
-        let Some(map) = self.map.as_ref() else {
+        let Some((map, r)) = self.map.as_ref().zip(self.fit_rect()) else {
             return;
         };
         let units = map.projection.units_per_meter();
-        let r = map.map_rect;
         let mut center = Point::new(r.x0 + r.width() / 2., r.y0 + r.height() / 2.);
         let mut scale = self.fit_ppm() / units;
         if let Some((r, span)) = self.nav.fit_points {
@@ -319,12 +349,12 @@ impl MapView {
         nav.scale = scale;
         nav.theta = 0.;
         nav.fitted = true;
-        nav.zoom = None;
+        self.cancel_zoom();
     }
 
     pub fn reset_zoom(&mut self) {
         self.nav.follow_ppm = None;
-        self.nav.zoom = None;
+        self.cancel_zoom();
         self.nav.fitted = true;
         if self.player.is_some() && self.following() {
             self.apply_follow(true);
@@ -333,12 +363,12 @@ impl MapView {
         }
     }
 
-    pub(super) fn on_map(&mut self, saved_ppm: f64) {
+    pub(super) fn on_map(&mut self, saved_ppm: Option<f64>) {
         self.nav = Navigation {
             floor: -1,
             auto_floor: true,
             fitted: true,
-            follow_ppm: (saved_ppm > 0.).then_some(saved_ppm),
+            follow_ppm: saved_ppm,
             mouse: self.nav.mouse,
             started: self.nav.started,
             ..Default::default()
@@ -346,22 +376,30 @@ impl MapView {
         self.fit();
     }
 
-    pub(super) fn on_raid(&mut self, start: Option<i64>) {
+    pub(super) fn on_raid(&mut self, start: Option<i64>) -> bool {
         if self.map.is_none() || start.is_none() || self.nav.started == start {
-            return;
+            return false;
         }
         self.nav.started = start;
         self.nav.look_until = None;
-        if !self.opts.follow {
+        if self.zoom.enabled && !self.opts.follow {
             self.opts.follow = true;
             self.nav.follow_change = Some(true);
         }
-        if self.span() > 0. {
-            self.nav.follow_ppm = None;
-            self.nav.fitted = true;
-            self.nav.zoom = None;
+        true
+    }
+
+    pub(super) fn reset_width(&mut self, saved: Option<f64>) {
+        self.cancel_zoom();
+        self.nav.follow_ppm = saved;
+        if self.overview() {
+            self.nav.look_until = None;
         }
-        self.apply_follow(false);
+        if self.player.is_none() || self.overview() {
+            self.fit();
+        } else if !self.following() {
+            self.nav.span_due = true;
+        }
     }
 
     pub(super) fn apply_follow(&mut self, first: bool) {
@@ -379,7 +417,7 @@ impl MapView {
         self.nav.theta = self
             .nav
             .heading
-            .filter(|_| self.opts.rotate)
+            .filter(|_| self.opts.rotate && !self.overview())
             .map_or(0., |a| -FRAC_PI_2 - a);
         if !self.following() {
             return;
@@ -423,7 +461,7 @@ impl MapView {
             .and_then(|q| map.projection.heading(player.place.pos, q))
         {
             self.nav.heading = Some(a);
-            if self.opts.rotate {
+            if self.opts.rotate && !self.overview() {
                 self.nav.theta = -FRAC_PI_2 - a;
             }
         }
@@ -440,7 +478,7 @@ impl MapView {
         if !factor.is_finite() || factor <= 0. {
             return self.ppm();
         }
-        self.nav.zoom = None;
+        self.cancel_zoom();
         self.set_ppm(self.ppm() * factor);
         if let Some(p) = cursor.filter(|_| !self.following() || self.player.is_none()) {
             let before = camera.to_map(p);
@@ -471,7 +509,7 @@ impl MapView {
     }
 
     fn look_away(&mut self, now: i64) {
-        if !self.opts.follow {
+        if !self.opts.follow || self.overview() {
             return;
         }
         if self.hud.in_raid {
@@ -533,11 +571,16 @@ impl MapView {
         self.nav.drag.is_some_and(|d| d.moved)
     }
 
+    fn cancel_zoom(&mut self) {
+        self.nav.zoom = None;
+        self.nav.span_due = false;
+    }
+
     fn zoom_to_follow(&mut self, now: i64) {
+        self.cancel_zoom();
         let from = self.ppm();
         let to = self.clamp_ppm(self.follow_ppm());
-        if (to - from).abs() < from * 0.02 {
-            self.nav.zoom = None;
+        if (to - from).abs() < from * 0.02 || self.reduced_motion {
             self.set_ppm(to);
         } else {
             self.nav.zoom = Some(Zoom {
@@ -560,32 +603,35 @@ impl MapView {
     /// Call twice per second. Only bounded floor extents prove a building
     /// on a tile map. A height band alone also matches hills.
     pub fn indoor_check(&mut self, svg_hit: bool, now: i64) -> bool {
-        let inside =
-            self.hud.in_raid
-                && self.opts.indoor_zoom
-                && self.opts.span > 0.
-                && self.map.as_ref().zip(self.player).is_some_and(|(m, p)| {
-                    m.indoors(p.place) || (svg_hit && m.use_svg(self.opts.tile))
-                });
-        if inside == self.nav.indoor {
-            self.nav.indoor_votes = 0;
+        if !self.watching_buildings() {
             return false;
         }
-        self.nav.indoor_votes += 1;
-        if self.hud.in_raid && self.nav.indoor_votes < 3 {
-            return false;
-        }
-        self.nav.indoor_votes = 0;
+        let inside = self
+            .map
+            .as_ref()
+            .zip(self.player)
+            .is_some_and(|(m, p)| m.indoors(p.place) || (svg_hit && m.use_svg(self.opts.tile)));
         let was = self.span();
-        self.nav.indoor = inside;
-        let span = self.span();
-        if span <= 0. || span == was {
+        let overview = self.overview();
+        if !self.zoom.sample(inside) {
+            return false;
+        }
+        if overview || self.overview() {
+            self.reset_width(None);
+            self.apply_follow(true);
             return true;
         }
-        if let Some(ppm) = &mut self.nav.follow_ppm {
-            if was > 0. {
-                *ppm *= was / span;
+        let span = self.span();
+        if span == was {
+            // Repeated crossings in a single enabled direction must not
+            // multiply a custom zoom or undo a closer manual view.
+            let target = self.default_follow_ppm();
+            if (inside && self.ppm() >= target) || (!inside && self.ppm() <= target) {
+                return false;
             }
+            self.nav.follow_ppm = None;
+        } else if let Some(ppm) = &mut self.nav.follow_ppm {
+            *ppm *= was / span;
         }
         if self.player.is_some() && !self.nav.fitted {
             if self.following() {

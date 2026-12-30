@@ -385,6 +385,216 @@ fn satellite_ignores_svg_and_height_only_floors_for_indoor_zoom() {
     }
     assert!(frame(&mut v, NOW + 3000).hud.indoor);
 }
+
+fn cross_threshold(v: &mut MapView, inside: bool, t: i64) {
+    assert!(!v.indoor_check(inside, t));
+    assert!(!v.indoor_check(inside, t + 500));
+    v.indoor_check(inside, t + 1000);
+    frame(v, t + 1450);
+}
+
+#[test]
+fn independent_zoom_directions_survive_repeated_crossings_and_status_updates() {
+    for enter in [true, false] {
+        for leave in [true, false] {
+            let mut s = state();
+            s["settings"]["indoorZoom"] = enter.into();
+            s["settings"]["outdoorZoom"] = leave.into();
+            s["settings"]["raidView"] = "160".into();
+            let mut v = view(&s, 400., 320.);
+            assert_eq!(v.watching_buildings(), enter || leave);
+            for t in [NOW, NOW + 4000] {
+                cross_threshold(&mut v, true, t);
+                close(v.ppm(), 320. / if enter { 96. } else { 160. });
+                cross_threshold(&mut v, false, t + 2000);
+                v.sync(&s, t + 3500);
+                close(v.ppm(), 320. / if enter && !leave { 96. } else { 160. });
+            }
+        }
+    }
+}
+
+#[test]
+fn entry_only_does_not_compound_manual_zoom_or_cross_raid_boundaries() {
+    let mut s = state();
+    s["settings"]["outdoorZoom"] = false.into();
+    let mut v = view(&s, 400., 320.);
+    cross_threshold(&mut v, true, NOW);
+    let closer = v.zoom_by(1.25, None);
+    cross_threshold(&mut v, false, NOW + 2000);
+    cross_threshold(&mut v, true, NOW + 4000);
+    close(v.ppm(), closer);
+    cross_threshold(&mut v, false, NOW + 6000);
+    v.zoom_by(0.5, None);
+    cross_threshold(&mut v, true, NOW + 8000);
+    close(v.ppm(), 320. / 110.);
+    s["raid"]["startT"] = (NOW + 10000).into();
+    v.sync(&s, NOW + 10000);
+    close(v.ppm(), 320. / 200.);
+    assert!(!v.zoom.inside);
+    assert!(!v.indoor_check(true, NOW + 10500));
+    assert!(!v.indoor_check(true, NOW + 11000));
+    for name in ["map", "bundle", "raid"] {
+        s[name]["key"] = "woods".into();
+    }
+    s["map"]["detectedKey"] = "woods".into();
+    v.sync(&s, NOW + 11500);
+    assert!(!v.indoor_check(true, NOW + 11500));
+    close(v.ppm(), 320. / 295.);
+}
+
+#[test]
+fn stationary_overview_fits_the_whole_drawing_through_motion_and_resize() {
+    let defs: Value =
+        serde_json::from_str(include_str!("../../../data/maps.fallback.json")).unwrap();
+    let mut checked = 0;
+    for def in array(&defs)
+        .iter()
+        .flat_map(|group| array(&group["maps"]))
+        .filter(|m| m["projection"] == "interactive")
+    {
+        for tile in [true, false] {
+            let mut s = state();
+            s["bundle"]["def"] = def.clone();
+            s["bundle"]["def"]["hasSvg"] = true.into();
+            s["bundle"]["def"]["tilePath"] = "base".into();
+            s["settings"]["style"] = if tile { "tile" } else { "svg" }.into();
+            s["settings"]["autoZoom"] = false.into();
+            s["settings"]["rotate"] = true.into();
+            s["settings"]["zoom"] = json!({"customs":4.2});
+            let mut v = view(&s, 340., 322.);
+            assert!(v.overview() && !v.watching_buildings() && !v.following());
+            assert_eq!(v.take_follow_change(), None);
+            v.live_position(140., 80., 2.);
+            v.live_facing(&json!([0., 0.707, 0., 0.707]));
+            for (w, h) in [(240., 190.), (300., 600.), (640., 240.), (340., 322.)] {
+                v.resize(w, h);
+                let c = v.camera().unwrap();
+                assert_eq!(c.theta, 0.);
+                assert_eq!(c.use_svg, !tile);
+                let mut corners = c.map_rect.corners().to_vec();
+                if !tile {
+                    corners.extend(c.svg_rect.corners());
+                }
+                let rect = Rect::enclosing(corners).unwrap();
+                close(c.center.distance(rect.center()), 0.);
+                close(
+                    (rect.width() * c.scale / w).max(rect.height() * c.scale / h),
+                    0.96,
+                );
+                let manual = v.zoom_by(1.35, None);
+                v.sync(&s, NOW + 500);
+                close(v.ppm(), manual);
+                v.center_on(30., 10., NOW + 1000);
+                assert_eq!(v.take_follow_change(), None);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 10);
+}
+
+#[test]
+fn entering_a_small_building_can_override_a_fitted_start_and_fit_at_the_end() {
+    let mut s = state();
+    s["settings"]["zoomOnStart"] = false.into();
+    s["settings"]["raidView"] = 80.into();
+    let mut v = view(&s, 340., 320.);
+    assert!(v.overview() && v.watching_buildings());
+    let fitted = v.ppm();
+    cross_threshold(&mut v, true, NOW);
+    assert!(v.following());
+    close(v.ppm(), 4.);
+    cross_threshold(&mut v, false, NOW + 2000);
+    close(v.ppm(), fitted);
+    s["settings"]["zoomOnStart"] = true.into();
+    v.sync(&s, NOW + 4000);
+    assert!(!v.watching_buildings());
+    close(v.ppm(), 4.);
+    s["raid"]["endT"] = (NOW + 5000).into();
+    v.sync(&s, NOW + 5000);
+    assert!(!v.overview());
+    s["settings"]["zoomOnEnd"] = true.into();
+    v.sync(&s, NOW + 6000);
+    close(v.ppm(), fitted);
+    let manual = v.zoom_by(1.35, None);
+    v.sync(&s, NOW + 7000);
+    close(v.ppm(), manual);
+}
+
+#[test]
+fn changing_modes_or_manual_zoom_cancels_pending_camera_changes() {
+    let mut s = state();
+    let mut v = view(&s, 340., 320.);
+    for n in 0..3 {
+        v.indoor_check(true, NOW + n * 500);
+    }
+    assert!(frame(&mut v, NOW + 1050).animating);
+    s["settings"]["autoZoom"] = false.into();
+    v.sync(&s, NOW + 1100);
+    assert!(!frame(&mut v, NOW + 1200).animating);
+    let fitted = v.ppm();
+    v.sync(&s, NOW + 1400);
+    close(v.ppm(), fitted);
+    s["settings"]["autoZoom"] = true.into();
+    s["settings"]["zoom"] = json!({"customs":3});
+    s["settings"]["raidView"] = 0.into();
+    v.sync(&s, NOW + 1800);
+    close(v.ppm(), 3.);
+    assert!(!v.watching_buildings());
+    s["settings"]["raidView"] = "auto".into();
+    v.sync(&s, NOW + 2000);
+    close(v.ppm(), 1.6);
+    v.center_on(50., 50., NOW + 2000);
+    s["settings"]["raidView"] = 160.into();
+    v.sync(&s, NOW + 2200);
+    close(v.ppm(), 1.6);
+    assert!(frame(&mut v, NOW + 10000).animating);
+    v.resize(240., 440.);
+    assert!(!frame(&mut v, NOW + 10200).animating);
+    close(v.ppm(), 1.5);
+    let manual = v.zoom_by(1.35, None);
+    v.resize(340., 320.);
+    close(v.ppm(), manual);
+    v.set_reduced_motion(true);
+    for n in 0..3 {
+        v.indoor_check(true, NOW + 11000 + n * 500);
+    }
+    assert!(!frame(&mut v, NOW + 12000).animating);
+    close(v.ppm(), manual * 160. / 96.);
+}
+
+#[test]
+fn missing_fix_hints_show_only_usable_keys_and_explain_absent_squad_markers() {
+    let mut s = state();
+    s["player"] = Value::Null;
+    s["maps"] = json!([{"key":"woods","name":"Forest"}]);
+    s["status"]["autoShot"] = json!({"on":false,"key":"F12"});
+    s["friends"] = json!([
+        {"id":"a","name":"Ann","inRaid":true,"map":"customs"},
+        {"id":"b","name":"Bob","inRaid":true,"map":"woods","x":45,"z":0},
+        {"id":"c","name":"Carol","inRaid":false}
+    ]);
+    let mut v = view(&s, 340., 322.);
+    let h = frame(&mut v, NOW).hud;
+    assert!(h.hint.starts_with("Press F12 at spawn"));
+    assert!(h
+        .friends_tip
+        .contains("Ann · on this map · waiting for position"));
+    assert!(h.friends_tip.contains("Bob · Forest"));
+    assert!(h.friends_tip.contains("Carol · no raid detected"));
+    s["status"]["autoShot"]["consoleConflict"] = true.into();
+    v.sync(&s, NOW);
+    assert!(frame(&mut v, NOW)
+        .hud
+        .hint
+        .starts_with("Take a Tarkov screenshot"));
+    s["status"]["autoShot"] = json!({"on":true,"state":"unconfirmed","key":"F11"});
+    v.sync(&s, NOW);
+    let h = frame(&mut v, NOW).hud;
+    assert!(h.hint_bad && h.hint.starts_with("F11 · No position received."));
+}
+
 #[test]
 fn quest_filters_checked_places_and_negative_ties_use_saved_keys() {
     let mut s = quest_state();
@@ -721,27 +931,27 @@ fn squads_keep_slot_colors_through_joins_leaves_and_map_changes() {
     let mut v = view(&state(), 420., 350.);
     let ann = peer("b", "Ann", 20., 20.);
     let ana = peer("a", "Ana", 40., 40.);
-    v.update_friends(&json!([ann]), NOW);
+    v.update_friends(&json!({"friends":[ann]}), NOW);
     assert!(marker(&frame(&mut v, NOW), "b").text.starts_with("A1 Ann"));
-    v.update_friends(&json!([ann, ana]), NOW);
+    v.update_friends(&json!({"friends":[ann, ana]}), NOW);
     let f = frame(&mut v, NOW);
     assert_eq!(f.hud.friends, "2 friends");
     assert!(marker(&f, "a").text.starts_with("A2 Ana"));
     assert!(marker(&f, "b").text.starts_with("A1 Ann"));
     let mut away = ann.clone();
     away["map"] = json!("woods");
-    v.update_friends(&json!([away, ana]), NOW);
+    v.update_friends(&json!({"friends":[away, ana]}), NOW);
     let f = frame(&mut v, NOW);
-    assert!(f.hud.friends_tip.contains("Ann · in another raid"));
+    assert!(f.hud.friends_tip.contains("Ann · woods"));
     assert!(marker(&f, "a").text.starts_with("A2 Ana"));
     v.update_friends(
-        &json!([ana, peer("c", "林木", 80., 40.), peer("d", "🎯", 80., -40.)]),
+        &json!({"friends":[ana, peer("c", "林木", 80., 40.), peer("d", "🎯", 80., -40.)]}),
         NOW,
     );
     let f = frame(&mut v, NOW);
     assert!(marker(&f, "c").text.starts_with("林1 林木"));
     assert!(marker(&f, "d").text.starts_with("#3 🎯"));
-    v.update_friends(&json!([]), NOW);
+    v.update_friends(&json!({"friends":[]}), NOW);
     let f = frame(&mut v, NOW);
     assert_eq!(f.hud.friends, "no friend online");
     assert!(!f.markers.iter().any(|m| m.kind == Kind::Friend));
@@ -792,10 +1002,16 @@ fn glide_extrapolates_one_second_and_resets_after_staleness() {
     assert!(first.animating);
     let mid = frame(&mut v, NOW + 500);
     assert_eq!(marker(&mid, "a").text, "A1 Ana 41 m");
-    assert!(mid
+    let font = mid
         .paint
         .iter()
-        .any(|p| matches!(p,Paint::Text{text,font,..} if text=="A1 Ana 41 m"&&font.size==10.)));
+        .find_map(|p| match p {
+            Paint::Text { text, font, .. } if text == "A1 Ana 41 m" => Some(font),
+            _ => None,
+        })
+        .unwrap();
+    // At 300 px on the short side and below 2 px/m, labels shrink by 8%.
+    close(font.size, 9.2);
     let last = frame(&mut v, NOW + 2000);
     assert!(!last.animating && !marker(&last, "a").faded);
     close(marker(&last, "a").center.x - origin.x, 4. * v.ppm());
@@ -826,7 +1042,7 @@ fn glide_extrapolates_one_second_and_resets_after_staleness() {
     f["seen"] = json!(NOW + 3000);
     f["at"] = json!(NOW + 3000);
     f["x"] = json!(12);
-    v.update_friends(&json!([f]), NOW + 3000);
+    v.update_friends(&json!({"friends":[f]}), NOW + 3000);
     let back = frame(&mut v, NOW + 3000);
     assert_eq!(marker(&back, "a").text, "A1 Ana 12 m");
 }
@@ -837,14 +1053,14 @@ fn a_correction_eases_through_north_old_clients_ease_longer_and_teleports_snap()
     let mut f = peer("a", "Ana", 0., 0.);
     f["yaw"] = json!(350);
     f["vx"] = json!(6);
-    v.update_friends(&json!([f]), NOW);
+    v.update_friends(&json!({"friends":[f]}), NOW);
     let before = frame(&mut v, NOW + 250);
     f["x"] = json!(1.2);
     f["yaw"] = json!(10);
     f["vx"] = json!(0);
     f["seen"] = json!(NOW + 250);
     f["at"] = json!(NOW + 250);
-    v.update_friends(&json!([f]), NOW + 250);
+    v.update_friends(&json!({"friends":[f]}), NOW + 250);
     let after = frame(&mut v, NOW + 250);
     let cone = |frame: &Frame| {
         frame
@@ -874,7 +1090,7 @@ fn a_correction_eases_through_north_old_clients_ease_longer_and_teleports_snap()
     f["x"] = json!(4.2);
     f["seen"] = json!(NOW + 1000);
     f["at"] = json!(NOW + 1000);
-    v.update_friends(&json!([f]), NOW + 1000);
+    v.update_friends(&json!({"friends":[f]}), NOW + 1000);
     let older = frame(&mut v, NOW + 1200);
     close(
         marker(&older, "a").center.x,
@@ -883,7 +1099,7 @@ fn a_correction_eases_through_north_old_clients_ease_longer_and_teleports_snap()
     f["x"] = json!(100);
     f["seen"] = json!(NOW + 1300);
     f["at"] = json!(NOW + 1300);
-    v.update_friends(&json!([f]), NOW + 1300);
+    v.update_friends(&json!({"friends":[f]}), NOW + 1300);
     let moved = frame(&mut v, NOW + 1300);
     assert!(!moved.animating);
     assert_eq!(marker(&moved, "a").text, "A1 Ana 100 m");
@@ -894,17 +1110,21 @@ fn idle_reports_stay_current_twelve_seconds_then_show_the_older_timestamp() {
     let mut v = view(&state(), 340., 372.);
     let mut f = peer("p", "Pat", 21., 5.);
     f["seen"] = json!(NOW + 9000);
-    v.update_friends(&json!([f]), NOW);
+    v.update_friends(&json!({"friends":[f]}), NOW);
     assert!(!marker(&frame(&mut v, NOW + 12000), "p").faded);
     let old = frame(&mut v, NOW + 15000);
     assert_eq!(marker(&old, "p").text, "P1 Pat 15s ago");
     f["seen"] = Value::Null;
     f["at"] = Value::Null;
     f["x"] = json!(1600);
-    v.update_friends(&json!([f]), NOW + 16000);
+    v.update_friends(&json!({"friends":[f]}), NOW + 16000);
     let missing = frame(&mut v, NOW + 16000);
     assert_eq!(marker(&missing, "p").edge_text, "P1 age ?");
 }
+
+// A 240 × 190 frame with compact arrows can fit all sixteen of the old
+// test's exits. Keep enough to exercise the required interior fallback.
+const CROWDED_EXITS: usize = 22;
 
 fn crowded() -> Value {
     let mut s = state();
@@ -912,7 +1132,7 @@ fn crowded() -> Value {
     s["settings"]["compact"] = json!(false);
     s["player"]["r"] = json!(45);
     s["player"]["t"] = json!(NOW - 100000);
-    let extracts: Vec<_> = (0..16)
+    let extracts: Vec<_> = (0..CROWDED_EXITS)
         .map(|i| {
             let id = format!("e{i}");
             s["raid"]["numbers"][&id] = json!(i + 1);
@@ -950,7 +1170,7 @@ fn crowded_tags_use_free_interior_slots_and_clear_controls_even_while_panning() 
                 let mut boxes = f.hud.panels.clone();
                 assert_eq!(boxes.len(), if compact { 0 } else { 2 });
                 boxes.push(f.hud.raid_info.unwrap());
-                boxes.push(Rect::at(marker(&f, "player").center, 18., 18.));
+                boxes.push(Rect::at(marker(&f, "player").center, 18. * 0.6, 18. * 0.6));
                 let mut interior = 0;
                 for m in f.markers.iter().filter(|m| m.kind != Kind::Player) {
                     assert!(
@@ -979,7 +1199,7 @@ fn crowded_tags_use_free_interior_slots_and_clear_controls_even_while_panning() 
                         interior += 1;
                     }
                 }
-                assert_eq!(boxes.len(), if compact { 23 } else { 25 });
+                assert_eq!(boxes.len(), CROWDED_EXITS + if compact { 7 } else { 9 });
                 if !compact {
                     assert!(interior >= 1);
                 }
@@ -1314,4 +1534,152 @@ fn visible_dot_and_tag_do_not_claim_the_frame_when_edge_arrows_are_off() {
     assert!(marker(&f, "ex:a").label.is_some());
     assert!(f.markers.iter().all(|m| m.edge.is_none()));
     assert!(marker(&f, "ex:b").label.is_none());
+}
+
+#[test]
+fn marker_size_uses_the_shorter_map_side_and_recovers_between_two_and_four_ppm() {
+    let mut camera = view(&state(), 340., 322.).camera().unwrap();
+    for (w, h, ppm, icon) in [
+        (340., 322., 1., 1.),
+        (240., 500., 1., 0.68),
+        (500., 240., 1., 0.68),
+        (240., 190., 2., 0.6),
+        (240., 110., 0.25, 0.6),
+        (240., 240., 3., 0.84),
+        (240., 240., 4., 1.),
+        (800., 600., 0.25, 1.),
+    ] {
+        camera.width = w;
+        camera.height = h;
+        camera.scale = ppm / camera.projection.units_per_meter();
+        let scale = paint::MarkerScale::new(&camera);
+        close(scale.icon, icon);
+        close(scale.symbol(""), icon);
+        close(scale.symbol("2"), icon.max(0.75));
+        close(scale.label, icon.max(0.9));
+        close(camera.ppm(), ppm);
+    }
+}
+
+#[test]
+fn compact_icons_keep_glyphs_readable_click_targets_large_and_world_rings_to_scale() {
+    let mut s = quest_state();
+    s["pack"] = json!({"key":"customs","x":-30,"z":45,"r":7});
+    s["bundle"]["extracts"] = json!([exit("a", "Gate", -80., 5.)]);
+    s["raid"]["numbers"] = json!({"a":1});
+    s["friends"] = json!([peer("f", "Kai", -35., -42.)]);
+    let mut v = view(&s, 240., 190.);
+    v.toggle_pin("a");
+    let f = frame(&mut v, NOW);
+    for (id, width) in [
+        ("player", 15.4 * 0.6),
+        ("f", 13. * 0.6),
+        ("pack", 14. * 0.6),
+        ("ex:a", 9. * 0.6),
+        ("q:t:a:0", 30. * 0.6),
+        ("q:t:b:0", 15. * 0.75),
+    ] {
+        close(marker(&f, id).icon.unwrap().width(), width);
+    }
+    for (id, width) in [("pack", 16.), ("ex:a", 10.), ("q:t:b:0", 16.)] {
+        let p = marker(&f, id).center;
+        close(f.hit(p).unwrap().rect.width(), width);
+        assert!(f.hit(p.offset(width / 2. - 0.1, 0.)).is_some());
+    }
+    let ex = marker(&f, "ex:a");
+    let label = ex.label.unwrap();
+    close(label.height(), 14. * 0.9);
+    // The second quest point occupies the slot below this exit.
+    let quest = marker(&f, "q:t:b:1").icon.unwrap();
+    assert!(!label.overlaps(quest));
+    close(ex.center.y - label.y1, 7. * 0.6);
+    close(label.width(), (15. + 8.) * 0.9 + 4.);
+    assert!(f
+        .paint
+        .iter()
+        .any(|p| matches!(p, Paint::Text {text, font, ..}
+        if text == "?" && font.size == 9. * 0.75)));
+    assert!(f.paint.iter().any(|p| matches!(p, Paint::Cone {radius, ..}
+        if *radius == 72.5 * 0.6)));
+    assert!(f
+        .paint
+        .iter()
+        .any(|p| matches!(p, Paint::Circle {center, radius, ..}
+        if *center == marker(&f, "pack").center && *radius == 7. * v.ppm())));
+}
+
+#[test]
+fn compact_name_tries_side_then_above_then_over_a_spawn_and_protects_the_destination() {
+    let name = |spawn_x: i32, panels: &[Rect], tracked: bool| {
+        let mut s = state();
+        s["quests"] = json!({"active":["t"], "mapTasks":[{"id":"t","name":"Extraction",
+            "objectives":[{"id":"a","points":[{"x":0,"z":-25}]}]}]});
+        s["bundle"]["spawns"] = json!([{"x":spawn_x, "z":-35}]);
+        let mut v = view(&s, 240., 190.);
+        v.zoom_by(1. / v.ppm(), None);
+        if !tracked {
+            v.tracked = None;
+        }
+        let mut f = Frame::default();
+        f.hud.panels.extend_from_slice(panels);
+        labels::place(
+            &v,
+            v.map.as_ref().unwrap(),
+            &v.camera().unwrap(),
+            &[],
+            &mut f,
+            &mut measure,
+        );
+        let q = marker(&f, "q:t:a:0");
+        q.label
+            .map(|b| (b.center().x - q.center.x, b.y0 - q.center.y))
+    };
+    let shifted = name(25, &[], false).unwrap();
+    close(shifted.0, -12.);
+    close(shifted.1, 9. * 0.6);
+    close(name(0, &[], false).unwrap().1, -(7. * 0.6 + 14. * 0.9));
+    let above = Rect::new(90., 104., 150., 110.);
+    let below = Rect::new(90., 125., 150., 150.);
+    close(name(0, &[above], false).unwrap().1, 9. * 0.6);
+    assert!(name(0, &[above, below], false).is_none());
+    close(name(0, &[above, below], true).unwrap().1, 11. * 0.6);
+}
+
+#[test]
+fn small_edge_arrows_use_a_twelve_pixel_inset_and_unscaled_distance_text() {
+    let mut s = state();
+    s["bundle"]["extracts"] = json!([exit("a", "Gate", 420., 0.)]);
+    s["raid"]["numbers"] = json!({"a":1});
+    let mut v = view(&s, 240., 190.);
+    for (ppm, x, r, icon) in [(1., 228., 6., 0.6), (4., 225., 9., 1.)] {
+        v.zoom_by(ppm / v.ppm(), None);
+        let f = frame(&mut v, NOW);
+        let edge = marker(&f, "ex:a").edge.unwrap();
+        close(edge.height(), 2. * r);
+        close(edge.x1, x + r);
+        let tip = f
+            .paint
+            .iter()
+            .find_map(|p| match p {
+                Paint::Path {
+                    points,
+                    closed: true,
+                    ..
+                } if points.len() == 4 => Some(points[0]),
+                _ => None,
+            })
+            .unwrap();
+        close(tip.x, x + 8.5 * icon);
+        let distance = f
+            .paint
+            .iter()
+            .find_map(|p| match p {
+                Paint::Text {
+                    text, rect, font, ..
+                } if text == "420" && font.size == 9. => Some(rect),
+                _ => None,
+            })
+            .unwrap();
+        close(distance.x1, x - r - 3.);
+    }
 }

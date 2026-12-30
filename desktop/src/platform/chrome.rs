@@ -241,6 +241,10 @@ impl Chrome {
             {
                 let at = Point::new(start + (i as f64 + 0.5) * btn_w, 15.);
                 let area = Rect::at(at, btn_w, 24.);
+                if hud.overview && matches!(button, Button::Follow | Button::Rotate) {
+                    icon(&mut self.paint, button, at, 0x60889c9e);
+                    continue;
+                }
                 let active = match button {
                     Button::Follow => s["follow"] == true,
                     Button::Rotate => s["rotate"] == true,

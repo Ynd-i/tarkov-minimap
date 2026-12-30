@@ -33,6 +33,7 @@ pub struct Hud {
     pub near: bool,
     pub blink: bool,
     pub follow: bool,
+    pub overview: bool,
     pub indoor: bool,
     pub span: f64,
     pub target: Option<Target>,
@@ -81,6 +82,15 @@ fn exits_text(r: &Value, enabled: bool) -> String {
     }
 }
 
+pub(crate) fn screenshot_action(status: &Value) -> String {
+    let key = text(&status["key"]);
+    if key.is_empty() || status["consoleConflict"] == true {
+        "Take a Tarkov screenshot".into()
+    } else {
+        format!("Press {key}")
+    }
+}
+
 pub(crate) fn shot_error(state: &str) -> Option<&'static str> {
     Some(match state {
         "missing" => "Control.ini not found. Save your controls in Tarkov.",
@@ -89,7 +99,7 @@ pub(crate) fn shot_error(state: &str) -> Option<&'static str> {
         "no key" => "Bind Screenshot to one keyboard key in Tarkov.",
         "failed" => "Could not run the screenshot helper.",
         "key" => "Could not press the screenshot key.",
-        "unconfirmed" => "No position received. Check the Screenshots folder and take one manual screenshot in raid to resume.",
+        "unconfirmed" => "No position received. Check the Screenshots folder and take a Tarkov screenshot in raid to resume.",
         _ => return None,
     })
 }
@@ -115,7 +125,7 @@ fn hint(
         }
         if (!text(&data["error"]).is_empty() || data["error"] == true) && data["loading"] != true {
             return (
-                "Could not download map data. Check your connection, then Settings › Update now."
+                "Could not download map data. Check your connection, then use Settings › Advanced › Data › Update now."
                     .into(),
                 true,
             );
@@ -126,7 +136,11 @@ fn hint(
         return ("Reading game logs…".into(), false);
     }
     if paths["logsOk"] == false {
-        return ("Game folder not found: choose its Logs folder under Settings › Game logs (<game folder>\\Logs)".into(),true);
+        return (
+            "Game folder not found. Choose its Logs folder under Settings › Advanced › Game logs."
+                .into(),
+            true,
+        );
     }
     if waiting {
         return (
@@ -135,7 +149,7 @@ fn hint(
         );
     }
     if paths.is_object() && paths["screensOk"] != true {
-        return ("No Screenshots folder yet: take one screenshot in the game (the game makes the folder then), or set it in Settings".into(),true);
+        return ("Take a screenshot in game to create the folder or choose it under Settings › Advanced › Screenshots.".into(), true);
     }
     if bundle && !detected.is_empty() && map["key"] != detected {
         let name = array(&state["maps"])
@@ -153,7 +167,17 @@ fn hint(
     }
     if st["autoShot"]["on"] == true {
         return match shot_error(text(&st["autoShot"]["state"])) {
-            Some(message) => (message.to_owned(), true),
+            Some(message) => {
+                let key = text(&st["autoShot"]["key"]);
+                (
+                    if key.is_empty() {
+                        message.to_owned()
+                    } else {
+                        format!("{key} · {message}")
+                    },
+                    true,
+                )
+            }
             None => (String::new(), false),
         };
     }
@@ -163,15 +187,13 @@ fn hint(
             && raid["transit"] != true
             && raid["side"] == "pmc"
             && state["settings"]["myExits"] != false;
-        return (
-            if need_spawn {
-                "Take a screenshot at spawn to locate yourself and narrow down your exits"
-            } else {
-                "Take a screenshot in raid to show where you are"
-            }
-            .into(),
-            false,
-        );
+        let action = screenshot_action(&st["autoShot"]);
+        let target = if need_spawn {
+            "at spawn to locate yourself and narrow down your exits"
+        } else {
+            "in raid to show where you are"
+        };
+        return (format!("{action} {target}"), false);
     }
     let facing = &st["facing"];
     if bundle
@@ -251,8 +273,9 @@ impl Hud {
 
     pub(super) fn refresh(&mut self, view: &MapView, now: i64) {
         self.follow = view.following();
+        self.overview = view.overview();
         self.span = view.span();
-        self.indoor = view.nav.indoor;
+        self.indoor = view.zoom.inside;
         self.quest_count = view.contents.count;
         self.floor_name = view.floor_name(view.nav.floor).to_owned();
         self.clock_color = 0xffdfe7e4;

@@ -242,6 +242,7 @@ impl Driver {
                 app.session.ui["live"] = json!([]);
                 app.session.trail.clear();
                 app.session.profile.settings["indoorZoom"] = true.into();
+                app.session.profile.settings["outdoorZoom"] = true.into();
                 app.sync();
                 app.session.ui["live"] = Value::Null;
                 self.stage = Stage::Move;
