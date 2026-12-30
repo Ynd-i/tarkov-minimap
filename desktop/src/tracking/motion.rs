@@ -248,7 +248,11 @@ impl Motion {
         if settings["liveMove"] == false && self.keys != 0 {
             self.keys(0, self.last.unwrap_or_default(), false);
         }
-        if self.walls.configure(settings) {
+        self.configure_geometry(settings, false);
+    }
+
+    pub fn configure_geometry(&mut self, settings: &Value, force: bool) {
+        if self.walls.configure(settings, force) {
             self.run.assist = None;
         }
     }

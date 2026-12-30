@@ -142,10 +142,13 @@ impl App<'_> {
         self.session.profile.settings[field] = next;
         self.session.save_settings();
         match field {
-            "geometryDir" => self
-                .session
-                .tracker
-                .configure(&self.session.profile.settings),
+            "geometryDir" => {
+                self.session
+                    .tracker
+                    .reload_geometry(&self.session.profile.settings);
+                self.session.ui["wallLayer"] = Value::Null;
+                self.view.set_walls(&Value::Null);
+            }
             "controlsDir" => self.controls(),
             "screenshotsDir" => self.start_screens(),
             "logsDir" => self.rescan_logs(),

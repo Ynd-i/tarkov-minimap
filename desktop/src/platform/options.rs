@@ -1,7 +1,28 @@
 use super::{system, AppResult};
 use crate::profile::Profile;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
+
+fn same_profile(path: &Path, default: &Path) -> io::Result<bool> {
+    // Resolve junctions and short names even if the profile itself has yet to
+    // be created. A lookup failure other than a missing path must stop the run.
+    fn resolve(path: &Path) -> io::Result<PathBuf> {
+        let mut existing = path;
+        loop {
+            match existing.canonicalize() {
+                Ok(root) => return Ok(root.join(path.strip_prefix(existing).unwrap())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    existing = existing.parent().ok_or(e)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    let same = |a: &Path, b: &Path| a == b || a.as_os_str().eq_ignore_ascii_case(b.as_os_str());
+    Ok(same(path, default) || same(&resolve(path)?, &resolve(default)?))
+}
 
 pub(super) struct Options {
     args: HashMap<String, String>,
@@ -57,7 +78,7 @@ impl Options {
         } else {
             system::default_profile()?
         };
-        if self.isolated && path == system::default_profile()? {
+        if self.isolated && same_profile(&path, &system::default_profile()?)? {
             return Err("Use a separate test profile".into());
         }
         let mut profile = Profile::load(path)?;
@@ -99,5 +120,36 @@ impl Options {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, process::Command};
+
+    #[test]
+    fn isolated_profile_rejects_case_and_junction_aliases_before_and_after_creation() {
+        let root = std::env::temp_dir().join(format!("minimap-profiles-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let parent = root.join("roaming");
+        fs::create_dir(&parent).unwrap();
+        let link = Command::new("cmd.exe")
+            .current_dir(&root)
+            .args(["/d", "/c", "mklink", "/J", "alias", "roaming"])
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "{link:?}");
+        let profile = parent.join("Tarkov Minimap");
+        for create in [false, true] {
+            if create {
+                fs::create_dir(&profile).unwrap();
+            }
+            assert!(same_profile(&profile, &profile).unwrap());
+            assert!(same_profile(&parent.join("TARKOV MINIMAP"), &profile).unwrap());
+            assert!(same_profile(&root.join("alias/tarkov minimap"), &profile).unwrap());
+            assert!(!same_profile(&root.join("alias/fixture"), &profile).unwrap());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }

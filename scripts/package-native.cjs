@@ -14,7 +14,10 @@ const args = process.argv.slice(2);
 if (args[0] === 'start' || args[0] === 'start:native') {
   const native = args.shift() === 'start:native' || windows;
   const result = native
-    ? spawnSync('cargo', ['run', ...cargo, '--', ...args], { cwd: root, stdio: 'inherit' })
+    ? spawnSync('cargo', ['run', ...cargo, '--', ...args], {
+        cwd: root, stdio: 'inherit',
+        env: { ...process.env, TARKOV_MINIMAP_SOURCE_GEOMETRY: path.join(root, 'dist', 'lab', 'import') },
+      })
     : spawnSync(require('electron'), ['.', ...args], { cwd: root, stdio: 'inherit' });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

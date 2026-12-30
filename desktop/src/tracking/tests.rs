@@ -443,6 +443,51 @@ fn indexed_contacts_have_bounded_offset_and_do_not_stop_a_sprint() {
 }
 
 #[test]
+fn reselecting_a_repaired_export_reloads_guidance_without_resetting_motion() {
+    let f = Fixture::new();
+    f.factory();
+    let manifest = f.0.join("manifest.json");
+    let mut broken: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    broken["maps"]["factory"]["triangles"] = json!(4);
+    fs::write(manifest, broken.to_string()).unwrap();
+    let mut settings = json!({"geometryDir":f.0,"show":{"walls":true},"facing":{"k":0.1}});
+    let mut m = Tracker::new(&settings, &f.0, &f.0.join("app.exe"));
+    m.set_map("factory", Some("factory"));
+    let photo = |m: &mut Tracker, t| {
+        let p = Fix {
+            y: 1.55,
+            ..fix(t, 0.0, 0.0)
+        };
+        m.screenshot(p, quat_of_yaw(0.0), 0, false, true, t);
+    };
+    photo(&mut m, 0);
+    assert_eq!(m.status()["geometry"]["state"], "error");
+    f.factory();
+    settings["opacity"] = json!(0.8);
+    m.configure(&settings);
+    photo(&mut m, 100);
+    assert_eq!(m.status()["geometry"]["state"], "error");
+
+    m.reload_geometry(&settings);
+    assert_eq!(m.status()["geometry"]["state"], "ready");
+    photo(&mut m, 200);
+    assert_eq!(m.status()["geometry"]["state"], "active");
+    m.keys(FORWARD, 200, false);
+    for t in (250..=500).step_by(50) {
+        m.tick(t);
+    }
+    m.configure(&settings);
+    near(m.estimate().unwrap().z, 0.7);
+    m.reload_geometry(&settings);
+    assert!(m.wall_layer().is_none());
+    near(m.estimate().unwrap().z, 0.9);
+    let fix = m
+        .game_position(fix(500, 0.0, 0.9), "Run", None, true, 500)
+        .unwrap();
+    assert!(!fix.check.unwrap().assisted);
+}
+
+#[test]
 fn pending_departure_survives_duplicate_fixes_and_rewinds() {
     let f = Fixture::new();
     f.factory();

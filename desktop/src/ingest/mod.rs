@@ -160,7 +160,10 @@ impl LogFile {
         let mut reader = BufReader::new(file);
         // Keep bytes pending until a line is complete, including a split UTF-8 character.
         while self.offset < size {
-            let n = reader.read_until(b'\n', &mut self.partial)?;
+            let pending = self.partial.len();
+            let n = reader
+                .read_until(b'\n', &mut self.partial)
+                .inspect_err(|_| self.partial.truncate(pending))?;
             if n == 0 {
                 break;
             }
@@ -202,6 +205,9 @@ impl LogFile {
                 self.partial = raw;
             }
         }
+        if self.offset < size {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
         self.finish_chat(events, false);
         Ok(())
     }
@@ -222,11 +228,19 @@ impl Folder {
             timer: None,
         }
     }
-    fn read_new(&mut self, include_output: bool) -> Vec<Value> {
+    // Keep events from readable files, but only cache a complete session.
+    fn read_new(&mut self, include_output: bool) -> (Vec<Value>, bool) {
         let Ok(entries) = fs::read_dir(&self.path) else {
-            return vec![];
+            return (vec![], false);
         };
-        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        let mut complete = true;
+        let mut files = vec![];
+        for entry in entries {
+            match entry {
+                Ok(e) => files.push(e.path()),
+                Err(_) => complete = false,
+            }
+        }
         files.sort();
         let mut events = vec![];
         for file in files {
@@ -245,10 +259,14 @@ impl Folder {
             }
             let f = self.files.entry(file.clone()).or_default();
             // The game can rotate or briefly lock a file between enumeration and open.
-            let _ = f.appended(&file, &m[1], &mut self.last, &mut self.timer, &mut events);
+            if f.appended(&file, &m[1], &mut self.last, &mut self.timer, &mut events)
+                .is_err()
+            {
+                complete = false;
+            }
         }
         events.sort_by_key(|e| e["t"].as_i64());
-        events
+        (events, complete)
     }
 }
 
@@ -280,17 +298,18 @@ impl LogWatcher {
                 .to_string_lossy()
                 .into_owned();
             let live = i + 2 >= watcher.count;
-            let events = if let Some(cached) = old
+            let (events, complete) = if let Some(cached) = old
                 .as_ref()
                 .and_then(|v| v["folders"][&key].as_array())
                 .filter(|_| !live)
             {
-                cached.clone()
+                (cached.clone(), true)
             } else {
-                changed |= !live;
-                folder.read_new(live)
+                let batch = folder.read_new(live);
+                changed |= !live && batch.1;
+                batch
             };
-            if !live {
+            if !live && complete {
                 cache[&key] = json!(events);
             }
             history.extend(events);
@@ -312,12 +331,12 @@ impl LogWatcher {
         let mut events = vec![];
         if self.active.as_ref().is_none_or(|f| f.path != latest.1) {
             if let Some(mut old) = self.active.take() {
-                events.extend(old.read_new(true));
+                events.extend(old.read_new(true).0);
             }
             self.active = Some(Folder::new(latest));
         }
         if let Some(f) = &mut self.active {
-            events.extend(f.read_new(true));
+            events.extend(f.read_new(true).0);
         }
         events
     }
@@ -327,6 +346,53 @@ impl LogWatcher {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn replay_keeps_readable_events_but_retries_an_incomplete_historical_session() {
+        let root = std::env::temp_dir().join(format!("raid-replay-{}", std::process::id()));
+        let names = [
+            "log_2026.01.01_3-04-05",
+            "log_2026.01.02_3-04-05",
+            "log_2026.01.03_3-04-05",
+            "log_2026.01.04_3-04-05",
+        ];
+        for name in names {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let first = root.join(names[0]);
+        let blocked = first.join("test backend.log");
+        // A directory in the listed file's place fails even under elevated tests.
+        fs::create_dir(&blocked).unwrap();
+        let t = "2026-01-01 03:04:10.000|1|Info";
+        fs::write(
+            first.join("test application.log"),
+            format!("{t}|application|GameStarted:1\n"),
+        )
+        .unwrap();
+        let cache = root.join("mapdata/log-events.json");
+        let (_, events) = LogWatcher::replay(&root, &root, false);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], "start");
+        let partial = read_json(&cache).unwrap();
+        assert!(partial["folders"].get(names[0]).is_none());
+        assert_eq!(partial["folders"][names[1]], json!([]));
+
+        fs::remove_dir(&blocked).unwrap();
+        fs::write(
+            &blocked,
+            format!("{t}|backend|xx payloadType=userMatchOver\n"),
+        )
+        .unwrap();
+        let (_, recovered) = LogWatcher::replay(&root, &root, false);
+        assert_eq!(recovered.len(), 2);
+        assert_eq!(recovered[1]["kind"], "end");
+        assert_eq!(
+            read_json(&cache).unwrap()["folders"][names[0]],
+            json!(recovered)
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn split_chat_rotation_and_raid_events() {
         let root = std::env::temp_dir().join(format!("raid-logs-{}", std::process::id()));

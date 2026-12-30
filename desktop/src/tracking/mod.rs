@@ -151,6 +151,11 @@ impl Tracker {
         self.motion.configure(settings);
     }
 
+    /// Explicit folder selection also retries a repaired export at the same path.
+    pub fn reload_geometry(&mut self, settings: &Value) {
+        self.motion.configure_geometry(settings, true);
+    }
+
     pub fn set_controls(&mut self, controls: &Controls) {
         self.motion.set_controls(controls.behavior);
         let ratio = controls

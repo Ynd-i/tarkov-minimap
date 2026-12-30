@@ -374,36 +374,43 @@ pub(super) struct Walls {
     layers: Layers,
 }
 
+fn default_folders(user_data: &Path, exe: &Path, source: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut folders = vec![user_data.join("geometry")];
+    if let Some(import) = source.filter(|p| p.is_absolute()) {
+        folders.push(import);
+    } else if let Some(dir) = exe.parent() {
+        folders.push(dir.join("geometry"));
+        if let Some(parent) = dir.parent() {
+            folders.push(parent.join("lab").join("import"));
+        }
+    }
+    folders
+}
+
 impl Walls {
     pub fn new(user_data: &Path, exe: &Path, settings: &Value) -> Self {
-        let mut folders = vec![user_data.join("geometry")];
-        if let Some(dir) = exe.parent() {
-            folders.push(dir.join("geometry"));
-            if let Some(parent) = dir.parent() {
-                folders.push(parent.join("lab").join("import"));
-            }
-        }
+        let source = std::env::var_os("TARKOV_MINIMAP_SOURCE_GEOMETRY").map(PathBuf::from);
         let manual = Manual::load(user_data).unwrap_or_else(|e| {
             eprintln!("Skipping manual collision data: {e}");
             Manual::default()
         });
         let mut walls = Self {
-            folders,
+            folders: default_folders(user_data, exe, source),
             manual,
             ..Self::default()
         };
-        walls.configure(settings);
+        walls.configure(settings, true);
         walls
     }
 
-    pub fn configure(&mut self, settings: &Value) -> bool {
+    pub fn configure(&mut self, settings: &Value, force: bool) -> bool {
         let folder = settings["geometryDir"]
             .as_str()
             .filter(|p| !p.is_empty())
             .map(PathBuf::from);
         let enabled = settings["liveMove"] != false && settings["liveGeometry"] != false;
         let show = settings["show"]["walls"] == true;
-        let reload = self.state.is_empty() || folder != self.configured || enabled != self.enabled;
+        let reload = force || folder != self.configured || enabled != self.enabled;
         if reload {
             self.enabled = enabled;
             self.configured = folder;
@@ -608,6 +615,28 @@ mod tests {
     }
 
     #[test]
+    fn auto_prefers_profile_and_uses_only_the_launchers_fallbacks() {
+        let root = std::env::temp_dir();
+        let profile = root.join("profile");
+        let exe = root.join("portable/app.exe");
+        let source = root.join("checkout/dist/lab/import");
+        assert_eq!(
+            default_folders(&profile, &exe, Some(source.clone())),
+            [profile.join("geometry"), source]
+        );
+        for source in [None, Some(PathBuf::from("dist/lab/import"))] {
+            assert_eq!(
+                default_folders(&profile, &exe, source),
+                [
+                    profile.join("geometry"),
+                    root.join("portable/geometry"),
+                    root.join("lab/import")
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn resolves_windows_scene_names_and_rejects_bad_manifests() {
         assert_eq!(
             preset_for(r"Maps\FACTORY_NIGHT_PRESET.bundle"),
@@ -635,7 +664,7 @@ mod tests {
         w.select(Fix::default(), false);
         assert_eq!(w.status()["state"], "error");
         assert!(w.reader.is_none());
-        w.configure(&json!({"geometryDir":f.0.join("missing")}));
+        w.configure(&json!({"geometryDir":f.0.join("missing")}), false);
         assert_eq!(w.status()["count"], 0);
         w.select(Fix::default(), false);
         assert_eq!(w.status()["state"], "missing");
