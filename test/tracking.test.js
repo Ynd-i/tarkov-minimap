@@ -412,6 +412,47 @@ test('squad tags and numbered exits switch to arrows outside the inset frame', (
   }
 });
 
+test('four squad dots at the edges of a short map leave all eight exit arrows readable', () => {
+  const { view } = edgeView();
+  view.root.clientHeight = 190;
+  view.insetBottom = 0;
+  view.player.z = 95;
+  view.friends = [[5, 115.9], [235, 115.9], [5, 74.1], [235, 74.1]].map(([x, z], i) =>
+    ({ x, z, u: x, v: z, edge: 'F' + (i + 1) + ' 117', name: {} }));
+  view.items = Array.from({ length: 8 }, (_, i) =>
+    ({ kind: 'extract', ex: i + 1, x: 420 + i, u: 420 + i, z: 95, v: 95 }));
+  view.placeLabels();
+  assert.deepEqual(view.edgesEl.children.map(e => e.textContent), [
+    'F1 117', 'F2 117', 'F3 117', 'F4 117',
+    'EX1 300', 'EX2 301', 'EX3 302', 'EX4 303', 'EX5 304', 'EX6 305', 'EX7 306', 'EX8 307',
+  ]);
+  assert.equal(view.edgesEl.children.at(-1).children[0].style.transform, 'rotate(0deg)');
+});
+
+test('only a numbered exit can move off a full frame, clear of the clock and bottom strip', () => {
+  const { view, gate } = edgeView();
+  view.friends = [];
+  Object.assign(gate, { x: 420, u: 420, z: 120, v: 120 });
+  view.items.push({ kind: 'quest', x: 500, u: 500, z: 120, v: 120 });
+  view.placeLabels();
+  const [exit] = view.edgesEl.children;
+  assert.deepEqual([exit.style.left, exit.style.top], ['225px', '120px']);
+  const occupied = { x0: 0, x1: 240, y0: 22, y1: 210 };
+  view.placeLabels([occupied]);
+  assert.equal(view.edgesEl.textContent, '');
+  view.infoWidth = 70;
+  view.placeLabels([occupied]);
+  assert.equal(view.edgesEl.textContent, 'EX2 300');
+  const { left, top } = view.edgesEl.children[0].style;
+  assert.ok(parseFloat(left) + 9 <= 170 && parseFloat(top) - 9 >= 0 && parseFloat(top) + 9 <= 22);
+  const upper = { x0: 0, x1: 240, y0: 0, y1: 182 }, lower = { x0: 0, x1: 240, y0: 200, y1: 224 };
+  view.placeLabels([upper, lower]);
+  assert.equal(view.edgesEl.textContent, '', 'the arrow would touch a reserved box');
+  view.placeLabels([upper, { ...lower, x0: 143 }, { ...lower, x1: 143, y0: 203 }]);
+  assert.equal(view.edgesEl.textContent, 'EX2 300');
+  assert.ok(parseFloat(view.edgesEl.children[0].style.left) < 143, 'the arrow fits left of the lower box');
+});
+
 test('panning the player to the edge keeps visible squad tags and exit numbers on the map', () => {
   const { view, check } = edgeView();
   view.opts.follow = false;
