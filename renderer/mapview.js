@@ -7,6 +7,7 @@
   const PPM_MAX = 16;          // closest zoom: pixels per metre
   const FOLLOW_SPAN_M = 240;   // default zoom shows about this many metres across
   const PLACE_SPAN_M = 120;    // "zoomed in": the window shows less than this many metres across
+  const EDGE_PAD = 15;         // pixels from the usable map boundary to the arrow frame
   const FONT = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif';
   const LABEL_FONT = '600 10px ' + FONT;
 
@@ -453,9 +454,11 @@
       }
     }
 
-    markerInView(p, w, bottom) {
+    markerInView(p, w, bottom, edgeTag) {
       if (p.x < 0 || p.x > w || p.y < 0 || p.y > bottom) return false;
       if (!this.player || this.opts.show?.edges === false) return true;
+      if (edgeTag && (p.x < EDGE_PAD || p.x > w - EDGE_PAD ||
+        p.y < (this.infoHeight || 0) + EDGE_PAD || p.y > bottom - EDGE_PAD)) return false;
       if (p.y < this.infoHeight && p.x > w - this.infoWidth) return false;
       const b = this.avoid;
       return !b || p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
@@ -465,7 +468,7 @@
       const bottom = h - (this.insetBottom || 0);
       for (const f of this.friends) {
         const p = this.toScreen(f.u, f.v);
-        f.screen = this.markerInView(p, w, bottom) ? p : null;
+        f.screen = this.markerInView(p, w, bottom, f.edge) ? p : null;
         if (f.screen) placed.push({ x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 });
       }
       for (const f of this.friends) {
@@ -925,7 +928,7 @@
             : it.kind === 'pack' ? true
             : show.extractLabels !== false);
         const sp = wanted && this.toScreen(it.u, it.v);
-        let hide = !wanted || !this.markerInView(sp, W, bottom), up = false, dx = 0;
+        let hide = !wanted || !this.markerInView(sp, W, bottom, it.ex), up = false, dx = 0;
         let labelTop = '';
         if (!hide) {
           const half = it.lblW / 2 + 2;
@@ -976,38 +979,37 @@
       }
     }
 
-    // Arrows on the window edge for quest places that are outside the view.
+    // Arrows for offscreen markers and tags outside the arrow frame.
     drawEdges() {
       this.edgesEl.textContent = '';
       const placed = this.edgeBoxes = [];
       if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
       const show = this.opts.show || {};
       if (!this.player || show.edges === false) return;
-      const W = this.w, H = this.h, pad = 15;
+      const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
-      const top = pad + (this.infoHeight || 0), bot = bottom - pad;
+      const top = EDGE_PAD + (this.infoHeight || 0), bot = bottom - EDGE_PAD;
       const pp = this.proj.project(this.player.x, this.player.z);
       const from = this.toScreen(pp[0], pp[1]);
-      const cx = clamp(from.x, pad, W - pad), cy = clamp(from.y, top, bot);
-      const seen = (sp) => this.markerInView(sp, W, bottom);
+      const cx = clamp(from.x, EDGE_PAD, W - EDGE_PAD), cy = clamp(from.y, top, bot);
       const cands = [];
       for (const it of this.items) {
         if ((it.kind !== 'quest' && it.kind !== 'pack') || it.faded) continue;
         const sp = this.toScreen(it.u, it.v);
-        if (seen(sp)) continue;
+        if (this.markerInView(sp, W, bottom)) continue;
         cands.push({ it, sp, d: Math.hypot(it.x - this.player.x, it.z - this.player.z) });
       }
       // this raid's exits, by the game's own numbers: always
       for (const it of this.items) {
         if (it.kind !== 'extract' || !it.ex) continue;
         const sp = this.toScreen(it.u, it.v);
-        if (seen(sp)) continue;
+        if (this.markerInView(sp, W, bottom, it.ex)) continue;
         cands.push({ it, sp, d: Math.hypot(it.x - this.player.x, it.z - this.player.z) });
       }
       // the others in the group always get their arrow
       for (const f of this.friends) {
         const sp = this.toScreen(f.u, f.v);
-        if (seen(sp)) continue;
+        if (this.markerInView(sp, W, bottom, f.edge)) continue;
         cands.push({ it: { kind: 'friend', colour: f.colour, edge: f.edge, stale: f.stale }, sp, d: Math.hypot(f.x - this.player.x, f.z - this.player.z) });
       }
       const must = (c) => c.it.kind === 'friend' || c.it.kind === 'pack' || c.it.kind === 'extract' || c.it === this.target;
@@ -1021,7 +1023,7 @@
       // text (the text is always on the inner side); one that would touch another is moved along
       // the frame, round a corner if need be, to the nearest free place. It keeps pointing the true
       // way, since it is turned by the bearing and not by where it sits.
-      const fx0 = pad, fy0 = top, fx1 = W - pad, fy1 = bot, fw = fx1 - fx0, fh = fy1 - fy0;
+      const fx0 = EDGE_PAD, fy0 = top, fx1 = W - EDGE_PAD, fy1 = bot, fw = fx1 - fx0, fh = fy1 - fy0;
       if (fw < 30 || fh < 30) return;
       const per = 2 * (fw + fh);
       const at = (q) => { // a point of the frame, clockwise from its top left corner
