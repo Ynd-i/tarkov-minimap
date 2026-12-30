@@ -165,7 +165,7 @@ prints. Press Ctrl+C in the terminal to stop it. The lab runs without Electron, 
 game input helpers, or a party connection. It keeps calibration changes in memory.
 
 1. Start with **Blocked sprint**. The teal player and the amber tracker stop at the wall.
-   The grey baseline keeps moving. Switch between **Collision-aware** and **Baseline**
+   The grey baseline keeps moving. Switch between **Hard stops** and **Baseline**
    to inspect each prediction. Scrub past 4.30 s to see the delayed fix take effect.
    Set **Tracker wall offset Z** to 0.5 to test an inaccurate map. Set **Fix period ms**
    to 0 to run without another fix.
@@ -181,8 +181,24 @@ game input helpers, or a party connection. It keeps calibration changes in memor
    Use **Open run** or `npm run simulate -- path/to/manual.json` to repeat the test
    after a code change. Restart the lab to pick up changes to the tracker.
 
-`npm run simulate` compares the baseline and collision-aware trackers.
-Use `wall`, `turns`, `flick`, `stamina`, `friend`, or `throw` after `--` to run a single case.
+Select **Open door** to see a map mistake at 1.20 s. The player walks through
+a 2 m gap. The dashed amber wall across it exists only on the tracker's map.
+Press **Play** to watch the **Bounded guide** release the marker. Change
+**Wall response** to **Hard stops** and replay the walk to see the marker stay
+at the wall.
+
+**Open door** starts in **Close-up**. Turn it off to see the full route if a
+distant friend or impact leaves the view.
+
+You can change **Wall response** on manual recordings and map candidates too.
+Saved runs use `options.guidance` set to `1` for the bounded guide or `0` for
+hard stops. Older runs keep hard stops. The guide uses the same correction as
+indexed replay for both you and your friend. The lab builds synthetic wall
+faces on a flat floor and assumes a camera height of 1.5 m. The guide can
+shift the marker by up to 1.5 m. Total position error can be larger.
+
+`npm run simulate` compares the baseline and mapped trackers.
+Use `wall`, `door`, `turns`, `flick`, `stamina`, `friend`, or `throw` after `--` to run a single case.
 For a frame-by-frame comparison, use `npm run --silent simulate -- wall --json`.
 Add scripted inputs in [simulate.js](scripts/lab/simulate.js) as a sequence of
 `[duration in ms, held key mask, mouse counts per 50 ms]` entries.
@@ -192,7 +208,7 @@ initial position, then key changes, mouse counts, and delayed fixes through the 
 functions used in a raid. World settings change the simulation. **Tracker °/count** sets
 the tracker's initial calibration. The world applies the sprint cap every 50 ms, while
 the tracker allows a short burst for batched mouse reports. Both trackers receive the
-same inputs and fixes. Only the collision-aware tracker receives the obstacle bounds.
+same inputs and fixes. Only the mapped tracker receives wall geometry.
 Neither receives the world's collision decisions.
 
 **Friend signal gap** drops two seconds of updates. A second tracker sends its estimate
@@ -206,7 +222,7 @@ bounce. Use recordings to check game accuracy before changing live tracking defa
 
 Open **SPT · Endurance** in the lab or run `npm run simulate -- stamina`.
 The 28-second route has no walls or follow-up fixes. Use **Baseline** to see
-the fixed sprint turns. Switch to **SPT + collisions** for predicted stamina.
+the fixed sprint turns. Switch to **SPT + hard stops** for predicted stamina.
 Change **World start %** to 80 while leaving **Tracker start %** at 100 to
 see how an incorrect initial estimate affects the path. Set **Sprint response**
 to **SPT** to use the same model on a manual route or community map.
@@ -399,6 +415,38 @@ keeps guidance off. Clearing the edge never changes your position or stance.
 If a screenshot would select an unusable underside as the floor, the app
 can use the upward-facing ground below it only after the same checks.
 Both surfaces must be within the normal camera height range.
+
+### Test the wall guide without an export
+
+Run `npm run test:guidance` for all synthetic cases. Use
+`npm run test:guidance -- --case door-blocked` to walk through an open door
+that the map shows as closed. Compare it with `--case door-clear` on the same
+path. For the full results, run `npm run --silent test:guidance -- --json`.
+
+The [experiment](scripts/lab/guidance-check.js) drives two trackers with
+identical inputs. The [world](scripts/lab/world.js) moves the player against
+its own obstacles. Only the guided tracker gets the proposed wall triangles.
+It uses TGEO vertex precision, the camera height check and the same bounded
+correction as indexed replay.
+Each ten-second route starts with a known position. Later screenshots arrive
+300 ms after capture, at intervals of either one or ten seconds.
+
+- **Mean** compares horizontal error in metres with keys alone and with
+  guidance. Positive **saved** values mean the guide reduced the error.
+  Each frame represents 50 ms of the same walk. The counts measure time
+  spent better, within 1 cm of a tie, or worse.
+- **Worst** shows the largest guided error and its time. **Max shift** shows
+  how far the guide moved the marker relative to the ordinary estimate.
+  The 1.5 m limit applies only to that shift.
+- **Hit/map/fix** counts intervals with a predicted contact, intervals with
+  usable guidance, and all intervals between fixes. A clear floor counts
+  as usable even when the map omits a wall. The JSON reports errors just
+  before each correction as separate means.
+
+With ten seconds between fixes, the false door can shift the marker by
+1.5 m and release it before the next screenshot. A check at that screenshot
+alone misses the error. These trials test the guide on synthetic surfaces.
+Use independent raid recordings to assess a real map.
 
 ### Check player starts against the export
 
@@ -721,10 +769,21 @@ walking straight on), and between messages the marker goes on moving at the spee
 replay of two recorded raids the marker was typically 0.1 m from where the friend's own minimap had
 them; measured from one PC the relays took about 30 ms, between two homes that will be more
 (Settings > Friends shows it). That is about how live it is, not how exact:
-it follows the friend's own estimate, errors included. Friends appear as coloured dots
-with their view cone, name and distance; within 40 m the name becomes a solid tag. A friend's dot
-is as exact as that friend's minimap, typically a few metres, sometimes more: it tells you a friend
-is near, not which of two figures he is.
+it follows the friend's own estimate, errors included.
+
+Each friend has a local tag such as **M1** beside their name. When the map follows you,
+friends near the edge or out of view have the same tag on an arrow in their colour.
+These numbers stay with connected friends as others join or leave. Other PCs can assign
+different numbers. A solid name tag means the friend is within 40 m horizontally. ▲ and ▼
+mean their reported height is more than 3 m above or below yours. Slopes and old height
+readings can make this misleading.
+
+If the last update showed movement, the marker becomes hollow after two seconds without
+a current report. The limit is 12 seconds for stationary friends and older versions that
+send no velocity. A hollow marker shows the last reported position and its age. If a
+friend starts moving during a signal gap, the map cannot tell until the next report.
+After a minute of silence the friend disappears. Even a fresh marker can be several
+metres off. Confirm who you see in the game.
 
 The messages go through three public relay servers (`broker.emqx.io`, `broker.hivemq.com`,
 `test.mosquitto.org`) and are encrypted with a key made from the code, so the relays and anyone
@@ -766,15 +825,20 @@ on you again. Inside a building (standing on a shape the map draws as a building
 floor or in a basement) the view moves closer: 60 % of the outdoor width, at most 110 m; maps that
 are one building anyway keep their view. It changes after a second and a half, so a doorway does
 not pump the zoom, and can be switched off under Settings > Map.
-While locked in a raid the window shows only the map. Your exits are green arrows on the window
-edge with the game's number and the metres ("EX2 242"), and "EX2" next to the dot once the exit is
-in view; a hollow arrow is an exit that asks for something (money, a flare). On a map whose
-numbers are not typed in yet, the exits are one thin line at the bottom instead (arrow, short
-name, metres; usable exits first). A dashed line points to your current destination.
+While locked in a raid the window shows only the map. For exits near the edge or out of view,
+green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
+window, "EX2" appears beside the dot. A hollow arrow means you need something, such as money
+or a flare. Without exit numbers, a thin strip at the bottom shows each exit's arrow, short
+name and distance, with usable exits first. A dashed line points to your current destination.
 Open Quests to read the objective details. Place names appear one zoom step closer
-than the raid view. The time left in the raid is in the top right corner (yellow under ten
-minutes, red under five); it comes from the raid clock the game writes to its log when the raid
-starts.
+than the raid view. The clock in the top right corner shows the time left in the raid.
+It turns yellow below ten minutes and red below five.
+
+On the locked compact map, **Fix** shows how long ago the minimap last received your
+position. It appears after 45 seconds or when the dashed ring reaches a radius of 10 m.
+The ring size estimates how far your marker may have drifted. Take an in-game screenshot
+to update your position. The reminder works even if you hide the raid clock.
+
 The mouse wheel zooms only when the pointer was really moved over the window, never while the game
 has the mouse (otherwise wheel turns meant for the game zoom the map out).
 Yellow diamonds are quest places, green dots your exits as a PMC, orange Scav exits, blue co-op
@@ -792,9 +856,12 @@ Quests > All quests.
 
 - The spawn filter keeps new or renamed exits it does not recognise. The exit list and display
   settings can still hide them.
-- Arrows on the window edge never cover each other: one that would is moved along the edge to the
-  nearest free place (it still points the true way). In a very small window the less important
-  quest arrows are left out first; exits, friends, the backpack and the destination always stay.
+- While you pan the map, visible friends and numbered exits keep their labels near the edge.
+  Arrows for hidden markers point from your position and move aside to keep your dot clear.
+- Arrows move along the edge to avoid each other. When the edge fills up, a numbered exit
+  arrow can move inside the map with its number and distance. It still points from your
+  position toward the exit. The minimap drops optional quest arrows first. If no space
+  remains, even a numbered exit arrow can disappear.
 - The EX numbers are certain only in a raid where the game's list was read (Quests > Exits says
   so). Before that they come from the last raid on that map and spawn side, or, for Ground Zero,
   from one PMC raid on game 1.4.0.0.49581; whether the game keeps the same order every raid is not

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { KEY } = require('../src/motion');
 const { run } = require('../scripts/lab/run');
+const { trials, runTrial } = require('../scripts/lab/guidance-check');
 const { STEP_MS } = require('../scripts/lab/world');
 
 function near(a, b) { assert.ok(Math.abs(a - b) < 1e-7, a + ' expected ' + b); }
@@ -73,6 +74,66 @@ test('an imperfect wall shifts only the mapped prediction and the next fix takes
   near(frame(4300).error, 0);
 });
 
+test('open door playback matches the false wall trial with and without a mid-walk fix', () => {
+  for (const fixMs of [10000, 1000]) {
+    const trial = trials.find(t => t.name === 'door-blocked' && t.fixMs === fixMs);
+    const options = fixMs === 10000 ? undefined : { fixMs };
+    const { frames } = run({ scenario: 'door', options });
+    const expected = runTrial(trial).frames;
+    assert.equal(frames.length, expected.length + 1);
+    for (const [i, f] of expected.entries()) {
+      const replay = frames[i + 1];
+      assert.equal(replay.t, f.t);
+      assert.deepEqual(replay.actual, f.actual);
+      near(replay.error, f.guidedM);
+      near(replay.baseline.error, f.baselineM);
+      near(replay.estimate.yaw, f.guided.yaw);
+    }
+  }
+});
+
+test('the guide releases both markers while hard stops keep them at the mapped door', () => {
+  const guided = at('door'), hard = at('door', { guidance: 0 });
+  assert.ok(guided(1200).estimate.blocked && !guided(1200).actual.blocked);
+  near(guided(1200).error, 1.5);
+  assert.ok(guided(1200).marker.z < guided(1200).baseline.marker.z);
+  near(guided(4000).error, 0);
+  near(guided(4000).marker.z, guided(4000).baseline.marker.z);
+  near(hard(4000).estimate.z, 2.1);
+  near(hard(4000).marker.z, 2.1);
+  assert.deepEqual(guided(4000).friend, hard(4000).friend);
+});
+
+test('a saved manual sprint can use the guide with SPT and shifted walls', () => {
+  const spec = { scenario: 'manual', inputs: Array(40).fill([KEY.forward | KEY.sprint, 0]),
+    options: { spt: 1, wallOffset: 0.5, fixMs: 1000 } };
+  const original = run(spec);
+  assert.deepEqual(original, run({ ...spec, options: { ...spec.options, guidance: 0 } }));
+  spec.options.guidance = 1;
+  const { frames } = run(JSON.parse(JSON.stringify(spec)));
+  for (const [i, f] of frames.entries()) {
+    assert.deepEqual(f.actual, original.frames[i].actual);
+    assert.deepEqual(f.baseline, original.frames[i].baseline);
+    assert.equal(f.fix, original.frames[i].fix);
+  }
+  const afterFix = frames[1300 / STEP_MS];
+  assert.ok(afterFix.fix && afterFix.estimate.blocked);
+  near(afterFix.estimate.z, 6.2);
+  near(afterFix.error, 0.5);
+  assert.ok(afterFix.estimate.stamina < afterFix.actual.stamina);
+  near(frames.at(-1).estimate.z, frames.at(-1).baseline.estimate.z);
+});
+
+test('bounded guidance works on a map patch far from the origin', () => {
+  const layer = { id: 'patch', revision: 'v1', segments: [[800, 500, 820, 500]] };
+  const { frames } = run({ scenario: layer.id, revision: layer.revision,
+    inputs: Array(44).fill([KEY.forward, 0]), options: { guidance: 1 } }, [layer]);
+  const contact = frames[1500 / STEP_MS];
+  assert.ok(contact.estimate.blocked && contact.error < 0.001);
+  assert.ok(contact.baseline.error > 0.8);
+  near(frames.at(-1).error, 3);
+});
+
 test('holding sprint into a wall restores ordinary turning and walking until Shift is released', () => {
   const runKeys = KEY.forward | KEY.sprint;
   const inputs = [
@@ -129,7 +190,7 @@ test('replay the same manual inputs with new throw settings and overlapping fixe
 
 test('reject invalid settings and malformed tapes before simulation', () => {
   for (const options of [{ lagMs: 3 }, { lagMs: 300.00000001 }, { fixMs: 4000.0000001 },
-    { angle: 91 }, { walk: null }, { speed: 2 }]) {
+    { angle: 91 }, { walk: null }, { speed: 2 }, { guidance: 2 }, { guidance: 0.5 }, { guidance: '1' }]) {
     assert.throws(() => run({ scenario: 'wall', options }), RangeError);
   }
   for (const inputs of [undefined, [[0, Infinity]], [[512, 0]], Array(601).fill([0, 0])]) {

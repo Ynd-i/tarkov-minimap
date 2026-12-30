@@ -18,9 +18,12 @@
     <h1>Tracking lab</h1>
     <select id="scenario" aria-label="Scenario"></select>
     <select id="model" aria-label="Tracker shown on map">
-      <option value="mapped">Collision-aware</option>
+      <option value="mapped">Hard stops</option>
       <option value="baseline">Baseline</option>
     </select>
+    <label title="Follow the player and both estimates. Distant friends and impacts may leave the view.">
+      <input id="closeup" type="checkbox"> Close-up
+    </label>
     <p id="description"></p>
   </header>
   <p id="error" role="alert" hidden></p>
@@ -80,7 +83,7 @@
       <div class="row"><h2>Parameters</h2><button id="defaults">Restore defaults</button></div>
       <form id="fields"></form>
       <p id="assumption" hidden>SPT rates drive the world. The tracker estimates stamina separately with the original rates and a linear turn curve. Both curves are experimental.</p>
-      <p>Wall offset shifts the tracker's map along Z. Dashed amber shows the shifted walls.</p>
+      <p>Wall offset shifts the tracker's map along Z. Dashed amber marks walls that differ from the world.</p>
       <p>Red bars mark blocked movement. Teal ticks mark fixes. Set the fix period to 0 to disable updates.</p>
       <p>Both throws use the same synthetic obstacles to isolate position and heading error.</p>
     </aside>

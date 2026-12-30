@@ -45,7 +45,10 @@
       <svg viewBox="0 0 16 16" class="ic"><path d="M8 2 14 5.2 8 8.4 2 5.2Z"/><path d="M2.6 8.2 8 11.1l5.4-2.9"/><path d="M2.6 11 8 13.9l5.4-2.9"/></svg>
       <span id="floor-name">Ground</span>
     </button>
-    <div id="raid-clock" class="raid-clock" hidden title="Time left in this raid (from the game's log)"></div>
+    <div id="raid-info" class="raid-info">
+      <span id="raid-fix" class="raid-fix" hidden></span>
+      <span id="raid-clock" class="raid-clock" hidden title="Time left in this raid (from the game's log)"></span>
+    </div>
     <div id="hint" class="hint" hidden></div>
     <div id="exit-list" class="exit-list" hidden></div>
     <div id="exit-strip" class="exit-strip" hidden></div>
@@ -168,7 +171,8 @@
         <select data-set="nearMeters"><option value="20">20 m</option><option value="30">30 m</option><option value="40">40 m</option><option value="60">60 m</option><option value="80">80 m</option></select></label>
 
       <h3>Friends</h3>
-      <p class="note">Friends' markers move live: position, speed and direction are sent up to ten times a second and the marker goes on moving in between. For more frequent corrections, enable automatic screenshots under Facing and choose 10 seconds. Screenshots stay on your PC.</p>
+      <p class="note">Match each friend’s tag, such as M1, to the arrow at the edge of your map. Numbers and colours are local to this PC. ▲ and ▼ show a height difference of more than 3 m.</p>
+      <p class="note">A hollow marker shows the last reported position and its age. It appears after 2 seconds without an update for a moving friend, or 12 seconds if stopped or speed is unknown.</p>
       <label class="row"><span>My name for the others</span><input type="text" class="txt" id="s-party-name" maxlength="16" spellcheck="false" autocomplete="off"></label>
       <div class="row" id="s-party-off"><span class="btns"><button class="btn" id="s-party-new">Create invitation</button></span><span class="btns"><input type="text" class="txt" id="s-party-code" placeholder="code from a friend" spellcheck="false" autocomplete="off"><button class="btn" id="s-party-join">Join</button></span></div>
       <div class="row" id="s-party-on" hidden><span class="party-code" id="s-party-show"></span><span class="btns"><button class="btn" id="s-party-copy">Copy</button><button class="btn" id="s-party-leave">Leave</button></span></div>
@@ -218,6 +222,7 @@
 <script src="geo.js"></script>
 <script src="exits.js"></script>
 <script src="glide.js"></script>
+<script src="friends.js"></script>
 <script src="mapview.js"></script>
 <script src="route.js"></script>
 <script src="app.js"></script>
