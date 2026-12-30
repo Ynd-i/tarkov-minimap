@@ -802,6 +802,8 @@ Quests > All quests.
 
 - The spawn filter keeps new or renamed exits it does not recognise. The exit list and display
   settings can still hide them.
+- If you pan until your dot reaches the edge of the window or leaves it, visible friends and
+  numbered exits keep their labels. Arrows still point from your position towards each marker.
 - Arrows on the window edge never cover each other: one that would is moved along the edge to the
   nearest free place (it still points the true way). In a very small window the less important
   quest arrows are left out first; exits, friends, the backpack and the destination always stay.

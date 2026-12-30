@@ -454,11 +454,15 @@
       }
     }
 
+    frameClearance(p, w, bottom) {
+      return Math.min(p.x, w - p.x, p.y - (this.infoHeight || 0), bottom - p.y) - EDGE_PAD;
+    }
+
     markerInView(p, w, bottom, edgeTag) {
       if (p.x < 0 || p.x > w || p.y < 0 || p.y > bottom) return false;
       if (!this.player || this.opts.show?.edges === false) return true;
-      if (edgeTag && (p.x < EDGE_PAD || p.x > w - EDGE_PAD ||
-        p.y < (this.infoHeight || 0) + EDGE_PAD || p.y > bottom - EDGE_PAD)) return false;
+      if (edgeTag && this.frameClearance(p, w, bottom) < 0 &&
+        this.frameClearance(this.screenOf(this.player.x, this.player.z), w, bottom) > 0) return false;
       if (p.y < this.infoHeight && p.x > w - this.infoWidth) return false;
       const b = this.avoid;
       return !b || p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
@@ -989,9 +993,10 @@
       const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
       const top = EDGE_PAD + (this.infoHeight || 0), bot = bottom - EDGE_PAD;
-      const pp = this.proj.project(this.player.x, this.player.z);
-      const from = this.toScreen(pp[0], pp[1]);
-      const cx = clamp(from.x, EDGE_PAD, W - EDGE_PAD), cy = clamp(from.y, top, bot);
+      const from = this.screenOf(this.player.x, this.player.z);
+      // Start the placement ray inside the frame even when panned. Keep the bearing relative to the player.
+      const inside = this.frameClearance(from, W, bottom) > 0;
+      const cx = inside ? from.x : W / 2, cy = inside ? from.y : (top + bot) / 2;
       const cands = [];
       for (const it of this.items) {
         if ((it.kind !== 'quest' && it.kind !== 'pack') || it.faded) continue;
@@ -1045,7 +1050,9 @@
       const free = (b) => !placed.some((q) => b.x0 < q.x1 + 3 && b.x1 > q.x0 - 3 && b.y0 < q.y1 + 2 && b.y1 > q.y0 - 2);
       if (!this.edgeCtx) { this.edgeCtx = document.createElement('canvas').getContext('2d'); this.edgeCtx.font = '700 9px ' + FONT; }
       for (const c of shown) {
-        const dx = c.sp.x - cx, dy = c.sp.y - cy;
+        const bx = c.sp.x - from.x, by = c.sp.y - from.y;
+        let dx = c.sp.x - cx, dy = c.sp.y - cy;
+        if (!dx && !dy) { dx = bx; dy = by; } // a panel can hide a marker at the frame centre
         let t = Infinity;
         if (dx > 0) t = Math.min(t, (fx1 - cx) / dx); else if (dx < 0) t = Math.min(t, (fx0 - cx) / dx);
         if (dy > 0) t = Math.min(t, (fy1 - cy) / dy); else if (dy < 0) t = Math.min(t, (fy0 - cy) / dy);
@@ -1081,7 +1088,7 @@
           e.classList.toggle('stale', c.it.stale);
           e.style.setProperty('--fc', c.it.colour);
         }
-        arrow.style.transform = 'rotate(' + (Math.atan2(dy, dx) * 180) / Math.PI + 'deg)';
+        arrow.style.transform = 'rotate(' + (Math.atan2(by, bx) * 180) / Math.PI + 'deg)';
         // the text: the game's number for an exit, and the metres, on the inner side of the arrow
         const dist = el('span', null, isExit ? '' : text);
         if (isExit) { dist.appendChild(el('b', null, 'EX' + c.it.ex)); dist.append(' ' + metres); }
