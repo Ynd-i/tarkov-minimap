@@ -2,6 +2,75 @@
 
 This offline test compares the release Rust client with the packaged Electron 45.8.2 client from `b1d1b54`. Both run as x64 applications on the same Windows 11 ARM desktop. Use the original Parallels configuration with six virtual processors, 6,144 MiB RAM, 100% display scaling, Direct3D 11 hardware support and the Windows Process V2 and GPU Engine counters. Keep the desktop signed in and the top-right corner unobscured. The test needs neither Tarkov nor a personal profile.
 
+## Results from December 30, 2026
+
+The native executable from `2ec2ee3` ran against the packaged Electron build
+from `b1d1b54`. Each client ran 12 times. One set of six pairs started with
+Rust three times and Electron three times. The second set repeated that
+order. Both sets used the same executable hashes, map files, sampler and
+movement trace. The private working set covers the application process tree
+and excludes shared pages. CPU is the share of the six virtual processors.
+GPU is the busiest engine attributed to the app, averaged over time.
+
+| Phase | Rust MiB | Electron MiB | Rust CPU | Electron CPU | Rust GPU | Electron GPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Tray after movement | 19.3 | 177.0 | 0.06% | 0.62% | No context | 0.08% |
+| Visible, stationary | 26.5 | 149.4 | 0.07% | 0.24% | 0.00% | 0.00% |
+| Moving, fixed zoom | 26.8 | 173.0 | 0.69% | 6.92% | 1.65% | 0.79% |
+| Moving, indoor zoom | 29.4 | 210.6 | 0.82% | 7.78% | 1.46% | 0.95% |
+
+All values are medians. At indoor zoom the native client saved 181.3 MiB
+and 6.96 CPU percentage points. It used 0.51 more GPU percentage points.
+Both programs used GPU compositing. Chromium reported GPU rasterization
+as unavailable in this VM. With the window hidden, Windows reported no app
+GPU context in all 180 native intervals. A displayed 0.00% can include a
+reading below the displayed precision.
+
+Each client received 9,600 position and heading pairs. The Rust driver sent
+one pair over 50 ms late, with a worst delay of 62 ms. Electron sent 34 late,
+with a worst delay of 732 ms. These are input delivery times. The test
+cannot establish frame presentation latency, game FPS or GPU use on a
+physical gaming PC. The independent Python check reconciled all 96 phase
+summaries. No trial was dropped.
+
+The native executable's SHA-256 was
+`ac6803d2d7f63d6d5c46bec803fdbb6b295f667894a79d8e9def801c84c1389b`.
+The input manifest's SHA-256 was
+`cc66a6814937d9342300cb7bf5b6f0a87933d0581a610740410f7e22fd69c188`.
+
+### Idle with the toolbar and footer visible
+
+Four additional pairs compared `2ec2ee3` with `f0ca1b5` in the same unlocked
+340 × 372 window at full opacity. The last fix was just over three minutes
+old. The timestamp stayed constant during each 25-second measurement. By
+skipping identical frames the app cut median GPU time from 0.074% to 0.000%.
+Whole-VM GPU use fell from 0.287% to 0.186%. The check opened and dismissed
+the map menu and supplied a new fix. Both builds used 0.092% app GPU while
+the timestamp changed each second. All eight runs showed the updated text.
+
+### CPU rendering and Windows composition
+
+An additional six sets ran each ordering of native hardware, native software
+and Electron once. These trials used the same route with a separate sampler
+that identifies the display and software adapters and also counts Windows
+Desktop Window Manager (DWM). The native `--bench-warp` flag selects the
+same Direct2D software renderer as **Settings > Overlay > Render the map on
+the CPU**. The production setting is off by default.
+
+| Moving with indoor zoom | App MiB | App CPU | App GPU | App + DWM GPU | Whole VM GPU |
+|---|---:|---:|---:|---:|---:|
+| Direct2D hardware | 29.6 | 1.03% | 1.89% | 3.20% | 3.31% |
+| Direct2D on the CPU | 32.2 | 2.22% | No hardware context | 1.54% | 2.66% |
+| Electron | 213.2 | 7.51% | 0.92% | 1.59% | 1.68% |
+
+The CPU option reduced whole-VM GPU use in all six indoor zoom comparisons.
+The difference between medians was 0.65 percentage points. It cost about
+2.6 MiB and 1.19 additional CPU percentage points. Windows reported 2.89%
+activity on the software adapter. The table counts only the Parallels
+display adapter in its GPU columns. The combined column adds both processes'
+use of each engine before selecting the busiest one. Whole-VM readings
+include other applications and Windows.
+
 ## Prepare a kit on the host
 
 Run the host commands from the repository root. The host needs Node.js, Python 3, ZIP tools and MinGW-w64. The optional native build below uses Rust 1.85.1, the installed `x86_64-pc-windows-gnu` target and an existing offline Cargo cache. The test scripts use no npm dependencies.
@@ -103,6 +172,32 @@ conda run -n base python desktop/bench/check_readings.py "$results"
 `report.md`, `analysis.json` and `trials.csv` are written under `"$results"`. Run `FULL=1 node desktop/bench/analyze.cjs TRIAL-DIR` to diagnose a single measured trial. Missing phase events, incomplete input timing records, shortened phases or insufficient counter coverage invalidate a run. Keep failed runs separate and repeat the comparison in a fresh directory. Optional per-frame traces remain raw evidence. The two clients lack comparable presentation timestamps, so the report gives input lateness and makes no FPS estimate.
 
 The sampler reads one snapshot per second. The analysis retains snapshots from 200 ms after the phase starts through 100 ms before it ends. It uses the median simultaneous private working set and the CPU-time change over the retained span divided by six processors. For GPU it sums utilization across the app's processes for each physical engine, then averages the busiest engine over time. The first retained snapshot anchors CPU and memory. Its GPU counter covers an earlier interval and is excluded. Missing GPU contexts are allowed only while Rust is hidden and counted separately. The independent Python check recalculates those metrics directly from the raw CSVs.
+
+## Check the Windows overlay
+
+Run this separately from performance measurements in a signed-in Windows
+desktop session. Use the same 100% scaling and public map fixture as above.
+The test refuses to start if a native minimap is already open. It uses a
+temporary profile and a black test surface behind the app. No game is needed.
+
+```powershell
+$repo = (Resolve-Path .).Path
+& "$repo\desktop\tests\Test-NativeWindow.ps1" -Client "$dir\tarkov-minimap.exe" `
+    -MapData "$dir\mapdata" -Opacity 0.92 -Walkthrough
+```
+
+The test checks hidden startup, opacity, click-through, shortcut registration,
+single-instance restore, keyboard handling and placement after a monitor
+disappears. The walkthrough saves 25 client images and corresponding JSON
+snapshots in its temporary folder. It checks both graphics adapters, canceled
+drags, queued input, map and quest controls, squad markers, and the alert
+border over both full-height panels.
+
+From the repository root, `cargo test --locked --manifest-path desktop/Cargo.toml`
+runs the portable tests plus platform tests on Windows. The separate
+`cargo test --locked --manifest-path desktop/Cargo.toml --test compatibility -- --ignored`
+uses Node.js to replay the same session through the original Electron handlers.
+Set `TARKOV_TEST_MAPDATA` to the clean public map cache to include map variants.
 
 ## Regression checks
 
