@@ -20,6 +20,9 @@ use windows::{
 };
 
 mod draw;
+mod sprites;
+#[cfg(test)]
+mod tests;
 mod text;
 pub type MapScene = Scene<ID2D1Bitmap>;
 
@@ -67,6 +70,8 @@ pub struct Device {
     brush: ID2D1SolidColorBrush,
     cone: ID2D1RadialGradientBrush,
     text: text::Text,
+    sprites: Option<sprites::Atlas>,
+    map_layer: bool,
     dashes: HashMap<[u32; 2], ID2D1StrokeStyle>,
     paths: HashMap<Vec<i32>, ID2D1PathGeometry>,
     pub adapter: String,
@@ -171,6 +176,7 @@ impl Device {
             &stops,
         )?;
         let text = text::Text::new()?;
+        let sprites = sprites::Atlas::new(&rt, dpi).ok();
         Ok(Self {
             swap,
             d3d,
@@ -180,6 +186,8 @@ impl Device {
             brush,
             cone,
             text,
+            sprites,
+            map_layer: false,
             paths: HashMap::new(),
             dashes: HashMap::new(),
             adapter,
@@ -232,7 +240,8 @@ impl Device {
         }
     }
 
-    pub fn begin(&self) {
+    pub fn begin(&mut self) {
+        self.map_layer = true;
         unsafe {
             self.rt.BeginDraw();
             self.rt.SetTransform(&transform(Point::default(), 0., 1.));
@@ -290,12 +299,36 @@ impl Device {
     }
 
     pub fn paint(&mut self, list: &[Paint], origin: Point) -> Result<()> {
+        // The map is always the first list, even when empty. Keep the sheet
+        // immutable until EndDraw consumes the queued map blits. Panels and
+        // window chrome continue using their original DirectWrite target.
+        let map_layer = std::mem::take(&mut self.map_layer);
+        if list.is_empty() {
+            return Ok(());
+        }
         unsafe {
-            self.rt.SetTransform(&transform(origin, 0., 1.));
-            for item in list {
-                self.draw(item, origin)?;
+            // A compatible target is optional. Revert to the original vectors
+            // if creating or drawing the atlas failed on this device.
+            if map_layer {
+                if let Some(mut sprites) = self.sprites.take() {
+                    if sprites.prepare(self, list, origin).is_ok() {
+                        self.sprites = Some(sprites);
+                    }
+                }
             }
-            self.rt.SetTransform(&transform(Point::default(), 0., 1.));
+            let target = self.rt.clone();
+            target.SetTransform(&transform(origin, 0., 1.));
+            for (i, item) in list.iter().enumerate() {
+                if !map_layer
+                    || !self
+                        .sprites
+                        .as_ref()
+                        .is_some_and(|s| s.blit(&target, i, origin))
+                {
+                    self.draw(&target, item, origin)?;
+                }
+            }
+            target.SetTransform(&transform(Point::default(), 0., 1.));
         }
         Ok(())
     }

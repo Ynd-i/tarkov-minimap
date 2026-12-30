@@ -26,7 +26,7 @@ impl Device {
 
     /// Cache paths in local coordinates so identical glyphs can move without
     /// retessellating. Long polylines like trails are not retained.
-    unsafe fn path(
+    pub(super) unsafe fn path(
         &mut self,
         points: &[Point],
         closed: bool,
@@ -74,7 +74,12 @@ impl Device {
         Ok(path)
     }
 
-    pub(super) unsafe fn draw(&mut self, item: &Paint, origin: Point) -> Result<()> {
+    pub(super) unsafe fn draw(
+        &mut self,
+        target: &ID2D1RenderTarget,
+        item: &Paint,
+        origin: Point,
+    ) -> Result<()> {
         match item {
             Paint::Rect {
                 rect: bounds,
@@ -90,22 +95,22 @@ impl Device {
                 if let Some(c) = fill {
                     self.brush.SetColor(&color(*c));
                     if *radius > 0. {
-                        self.rt.FillRoundedRectangle(&shape, &self.brush);
+                        target.FillRoundedRectangle(&shape, &self.brush);
                     } else {
-                        self.rt.FillRectangle(&shape.rect, &self.brush);
+                        target.FillRectangle(&shape.rect, &self.brush);
                     }
                 }
                 if let Some(line) = stroke {
                     let style = self.stroke(*line)?;
                     if *radius > 0. {
-                        self.rt.DrawRoundedRectangle(
+                        target.DrawRoundedRectangle(
                             &shape,
                             &self.brush,
                             line.width as f32,
                             style.as_ref(),
                         );
                     } else {
-                        self.rt.DrawRectangle(
+                        target.DrawRectangle(
                             &shape.rect,
                             &self.brush,
                             line.width as f32,
@@ -127,12 +132,11 @@ impl Device {
                 };
                 if let Some(c) = fill {
                     self.brush.SetColor(&color(*c));
-                    self.rt.FillEllipse(&circle, &self.brush);
+                    target.FillEllipse(&circle, &self.brush);
                 }
                 if let Some(line) = stroke {
                     let style = self.stroke(*line)?;
-                    self.rt
-                        .DrawEllipse(&circle, &self.brush, line.width as f32, style.as_ref());
+                    target.DrawEllipse(&circle, &self.brush, line.width as f32, style.as_ref());
                 }
             }
             Paint::Text {
@@ -149,7 +153,7 @@ impl Device {
                 let at = rect.center().offset(-line.width / 2., -line.height / 2.);
                 if *halo {
                     self.brush.SetColor(&color(0xee000000));
-                    self.rt.DrawTextLayout(
+                    target.DrawTextLayout(
                         point(at.offset(0.6, 0.9)),
                         &line.layout,
                         &self.brush,
@@ -157,7 +161,7 @@ impl Device {
                     );
                 }
                 self.brush.SetColor(&color(*argb));
-                self.rt.DrawTextLayout(
+                target.DrawTextLayout(
                     point(at),
                     &line.layout,
                     &self.brush,
@@ -176,7 +180,7 @@ impl Device {
                 if points.len() == 2 && fill.is_none() {
                     if let Some(line) = stroke {
                         let style = self.stroke(*line)?;
-                        self.rt.DrawLine(
+                        target.DrawLine(
                             point(points[0]),
                             point(points[1]),
                             &self.brush,
@@ -187,18 +191,16 @@ impl Device {
                     return Ok(());
                 }
                 let geom = self.path(points, *closed, fill.is_some())?;
-                self.rt
-                    .SetTransform(&transform(points[0].offset(origin.x, origin.y), 0., 1.));
+                target.SetTransform(&transform(points[0].offset(origin.x, origin.y), 0., 1.));
                 if let Some(c) = fill {
                     self.brush.SetColor(&color(*c));
-                    self.rt.FillGeometry(&geom, &self.brush, None);
+                    target.FillGeometry(&geom, &self.brush, None);
                 }
                 if let Some(line) = stroke {
                     let style = self.stroke(*line)?;
-                    self.rt
-                        .DrawGeometry(&geom, &self.brush, line.width as f32, style.as_ref());
+                    target.DrawGeometry(&geom, &self.brush, line.width as f32, style.as_ref());
                 }
-                self.rt.SetTransform(&transform(origin, 0., 1.));
+                target.SetTransform(&transform(origin, 0., 1.));
             }
             Paint::Cone {
                 center,
@@ -212,13 +214,13 @@ impl Device {
                     *p = Point::new(a.cos(), a.sin());
                 }
                 let geom = self.path(&pts, true, true)?;
-                self.rt.SetTransform(&transform(
+                target.SetTransform(&transform(
                     center.offset(origin.x, origin.y),
                     *angle,
                     *radius,
                 ));
-                self.rt.FillGeometry(&geom, &self.cone, None);
-                self.rt.SetTransform(&transform(origin, 0., 1.));
+                target.FillGeometry(&geom, &self.cone, None);
+                target.SetTransform(&transform(origin, 0., 1.));
             }
         }
         Ok(())
