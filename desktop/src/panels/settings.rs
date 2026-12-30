@@ -224,7 +224,7 @@ impl Ui<'_> {
             );
             self.toggle("List unnumbered exits at the bottom", "exitList");
             self.note("The minimap checks your character in the game logs. Correct it under Quests › Exits. As a PMC, take a screenshot in the first 20 seconds to identify your spawn. If the side is unclear, all sides stay visible. Click the side in the bottom line to change it.", MUTED);
-            self.note("Scav exits are possibilities until you read this raid’s list. Press O twice and take a screenshot while the list is visible. A complete list overrides estimates and saved numbers. Hollow markers indicate extra requirements or uncertain availability.", MUTED);
+            self.note("Scav exits are possibilities until you read this raid’s list. The game shows it when the raid starts and when you press its exit key (O twice by default). Automatic screenshots capture it; otherwise take one while the list is visible. A complete list overrides estimates and saved numbers. Hollow markers indicate extra requirements or uncertain availability.", MUTED);
         }
         if self.group("Quests & route", false) {
             self.toggle("Check off quest requirements automatically", "autoQuests");

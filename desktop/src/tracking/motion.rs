@@ -449,7 +449,19 @@ impl Motion {
                 self.armed_at = Some(t);
             }
         } else if tapped {
-            self.sprint_on = !self.sprint_on;
+            // A jump can end the sprint, but often does not. A tap after one
+            // is made to run on: reading it as a stop left the sprint inverted
+            // until forward was released. In the recorded raids this improved
+            // several positions and made none worse.
+            let again = self.sprint_on
+                && self
+                    .jumped_at
+                    .zip(self.sprint)
+                    .is_some_and(|(jump, s)| jump > s.at.saturating_sub(SPRINT_DELAY_MS));
+            if again {
+                self.start_sprint(t.saturating_add(SPRINT_DELAY_MS));
+            }
+            self.sprint_on = again || !self.sprint_on;
             self.armed_at = None;
         } else if let Some(armed) = self.armed_at.take() {
             if t.saturating_sub(armed) <= 400 {

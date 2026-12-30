@@ -9,8 +9,11 @@ pub(super) const AIM: u32 = 1 << 11;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
     pub name: String,
-    pub vk: u16,
+    /// Every single key or mouse button in the game's two slots.
+    pub keys: Vec<u16>,
     pub double: bool,
+    /// The game acts when the key goes up.
+    pub release: bool,
     pub timeout: f64,
 }
 
@@ -187,17 +190,18 @@ fn is_axis(variant: &Value) -> bool {
 }
 
 fn binding(key: &Value, timeout: f64) -> Option<Binding> {
-    list(key, "variants").iter().find_map(|v| {
-        let (name, vk) = key_code(v)?;
-        if is_axis(v) || name.starts_with("Mouse") {
-            return None;
-        }
-        Some(Binding {
-            name: name.to_owned(),
-            vk,
-            double: field(key, "pressType") == "DoubleClick",
-            timeout,
-        })
+    let mut keys = Vec::new();
+    let mut name = None;
+    for v in list(key, "variants").iter().filter(|v| !is_axis(v)) {
+        push_key(&mut keys, v);
+        name = name.or_else(|| key_code(v).map(|(name, _)| name.to_owned()));
+    }
+    Some(Binding {
+        name: name?,
+        keys,
+        double: field(key, "pressType") == "DoubleClick",
+        release: field(key, "pressType") == "Release",
+        timeout,
     })
 }
 
@@ -349,10 +353,10 @@ impl Controls {
             }
         }
         if let Some(b) = self.pack.as_ref().filter(|_| pack) {
-            out[9].push(b.vk);
+            out[9].extend(&b.keys);
         }
         if let Some(b) = self.exits.as_ref().filter(|_| exits) {
-            out[10].push(b.vk);
+            out[10].extend(&b.keys);
         }
         out
     }
@@ -503,6 +507,32 @@ mod tests {
             assert_eq!(tap.press(t), hit);
         }
         assert!(DoubleTap::new(c.exits.as_ref()).press(5));
+    }
+
+    #[test]
+    fn follows_every_key_and_press_type_that_can_show_the_exit_list() {
+        let exits = |kind: &str, variants: Value| {
+            Controls::from_json(&json!({"keyBindings":[
+                {"keyName":"WatchTimerAndExits","pressType":kind,"variants":variants}
+            ]}))
+            .unwrap()
+            .exits
+        };
+        let both = json!([{"keyCode":["O"]},{"keyCode":["Mouse4"]}]);
+        for (kind, double, release) in [
+            ("DoubleClick", true, false),
+            ("Press", false, false),
+            ("Release", false, true),
+            ("Continuous", false, false),
+        ] {
+            let key = exits(kind, both.clone()).unwrap();
+            assert_eq!((key.double, key.release), (double, release), "{kind}");
+            assert_eq!((key.name.as_str(), key.keys), ("O", vec![79, 6]));
+        }
+        // An empty first slot, then a chord, which cannot be followed.
+        let second = json!([{"keyCode":[]},{"keyCode":["F7"]}]);
+        assert_eq!(exits("Press", second).unwrap().keys, [118]);
+        assert!(exits("Press", json!([{"keyCode":["LeftAlt","O"]}])).is_none());
     }
 
     #[test]

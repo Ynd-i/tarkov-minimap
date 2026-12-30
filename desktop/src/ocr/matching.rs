@@ -49,7 +49,11 @@ fn likeness(a: &str, b: &str) -> f64 {
 }
 
 fn tokens(name: &str) -> Vec<String> {
-    fold(name)
+    // The tight "UN" of the game's font is often read as "IJN" or "1-IN".
+    // Several maps have a V-Ex both with and without it in the name.
+    static UN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(^|[\s(])(?:[Il1|]J|[Il1|]-[Il1|])N\b").unwrap());
+    UN.replace_all(&fold(name), "${1}UN")
         .to_lowercase()
         .replace(['\'', '"'], "")
         .replace('&', " and ")

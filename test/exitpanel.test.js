@@ -223,6 +223,23 @@ test('match: a number in a name is part of the name', () => {
   assert.ok(nameScore('ZB-1011', 'ZB-1013') < 0.8 && nameScore('Gate 3', 'Gate 2') < 0.8);
 });
 
+// What Windows really reads from the game's own pictures (3840 x 2160, 26 to 30 December 2026): the
+// font's slashed zero comes back as another letter and "UN" as "IJN" or "1-IN".
+test('real pictures: the slashed zero and the tight UN', () => {
+  const un = [ex('UN Police Cordon V-Ex', 'pmc', 'Sandbox_VExit_UN')].concat(GZ);
+  const read = (lines, exits, transits) => { assert.ok(looksLikePanel(lines)); return matchPanel(parsePanel(lines).rows, exits, transits, { faction: 'pmc' }); };
+  const gz = read(['Find an extraction point', 'EXFIL\u00d8I IJN Police Cordon V-Ex', 'Not hostile to UN Force', 'EXFIL\u00d82 Emercom Checkpoint',
+    'EXFIL\u00d83 Nakatani Basement Stairs', 'EXFIL\u00d84 Mira Ave (Flare)', 'TRANSIT\u00d8I Transit to Streets of Tarkov', '0: 18:44'], un, GZ_T);
+  assert.deepStrictEqual(pairs(gz), [[1, un[0].id], [2, idOf(un, 'Emercom Checkpoint')], [3, idOf(un, 'Nakatani Basement Stairs')], [4, idOf(un, 'Mira Ave')]]);
+  assert.ok(gz.sure && gz.transitsSure);
+  const customs = [ex('UN Dorms V-Ex', 'pmc')].concat(CUSTOMS);
+  const c = read(['Find an extraction point', 'EXFIL\u00d8I IJN Dorms V-Ex', 'Not hostile to UN Force', 'EXFIL\u00d82 ZB-1\u00d813', 'EXFIL\u00d83 ZB-I\u00d8II',
+    'EXFIL\u00d84 1-IN Checkpoint', 'Not hostile to UN Force', 'EXFIL\u00d85 Trailer Park', 'EXFIL\u00d86 Railroad to Reserve', 'EXFIL\u00d87 Railroad Passage (Flare)',
+    'TRANSIT\u00d8I Transit to Reserve', 'TRANSIT\u00d82 Transit to Factory', 'TRANSIT\u00d83 Transit to Interchange', 'TRANSIT\u00d84 Transit to Shoreline'], customs, CUSTOMS_T);
+  assert.deepStrictEqual(c.exits.map((e) => e.name), ['UN Dorms V-Ex', 'ZB-1013', 'ZB-1011', 'UN Checkpoint', 'Trailer Park', 'Railroad to Reserve', 'Railroad Passage (Flare)']);
+  assert.ok(c.sure && c.transitsSure);
+});
+
 test('match: near names - South and North, a name that is the start of another', () => {
   const w = match(['EXFIL01 UN Roadblock South', 'EXFIL02 UN Roadblock North', 'EXFIL03 ZB-014', 'EXFIL04 Outskirts'], WOODS, []);
   assert.deepStrictEqual(pairs(w), [[1, idOf(WOODS, 'UN Roadblock South', 'pmc')], [2, idOf(WOODS, 'UN Roadblock North')], [3, idOf(WOODS, 'ZB-014')], [4, idOf(WOODS, 'Outskirts', 'pmc')]]);

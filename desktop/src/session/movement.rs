@@ -69,6 +69,7 @@ impl Session {
 
     pub fn keys(&mut self, mask: u32, t: i64) -> bool {
         let pressed = mask & !self.keys;
+        let released = self.keys & !mask;
         self.keys = mask;
         let pack = pressed & PACK_BIT != 0
             && self.profile.settings["packMark"] != false
@@ -77,7 +78,9 @@ impl Session {
         if pack {
             self.mark_pack(t);
         }
-        if pressed & EXITS_BIT != 0
+        let on_release = self.controls.exits.as_ref().is_some_and(|k| k.release);
+        let exits = if on_release { released } else { pressed };
+        if exits & EXITS_BIT != 0
             && self.profile.settings["exitRead"] != false
             && self.exits_tap.press(t)
             && self.in_raid()

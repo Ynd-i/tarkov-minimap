@@ -14,7 +14,7 @@ const { startAssist } = require('../src/wall-assist');
 
 function makeTracker(saved) {
   const { facing, motion } = createTracker(saved, {
-    sprintToggle: true, duck: 'release', prone: 'release', walk: 'press', aim: 'press',
+    sprintToggle: true, duck: 'release', prone: 'release', walk: 'press', jump: 'release', aim: 'press',
   });
   facing.setAim(0.5 / 0.7);
   return { facing, motion };
@@ -26,9 +26,12 @@ function replay(lines, saved, lags, interval = 0, wallsFor) {
   const trackers = candidate ? [baseline, candidate] : [baseline];
   const { facing, motion } = baseline;
   let active = false, gate = 0, lastShot = -Infinity, tick = null;
-  let mapped = false, sawInput = false;
+  let mapped = false, sawInput = false, ignored = 0;
   const rows = [];
   for (const line of lines) {
+    // One session watched the screenshot key in the place of the jump key.
+    const watched = /^# start \d+ keys=(\S+)/.exec(line)?.[1].split(';');
+    if (watched) ignored = watched[8] && watched[8] !== '32' ? KEY.jump : 0;
     const shot = /^# shot (\d+) (\d+) (.+)/.exec(line);
     if (!shot && !/^\d/.test(line)) continue;
     const input = shot ? null : line.trim().split(/\s+/).map(Number);
@@ -75,7 +78,7 @@ function replay(lines, saved, lags, interval = 0, wallsFor) {
     const changed = !!on !== active;
     active = !!on;
     if (changed) gate = t;
-    const keys = active ? mask | (aim ? KEY.aim : 0) : 0;
+    const keys = active ? (mask & ~ignored) | (aim ? KEY.aim : 0) : 0;
     for (const { facing, motion } of trackers) {
       if (changed && !active) motion.lower(t);
       if (active && n) turnView(facing, motion, n, t);

@@ -221,6 +221,28 @@ fn stuck_tap_requires_walk_distance_and_replays_a_later_flick() {
 }
 
 #[test]
+fn a_sprint_tap_after_a_jump_runs_on_and_the_next_one_stops() {
+    let sprint_after = |taps: &[u32]| {
+        let mut m = setup(true);
+        let mut t = 0;
+        m.keys(FORWARD, t, false);
+        for bit in taps {
+            t += 1000;
+            m.keys(FORWARD | bit, t, false);
+            m.keys(FORWARD, t + 100, false);
+        }
+        m.tick(t + 500);
+        m.velocity()[1]
+    };
+    near(sprint_after(&[SHIFT, JUMP]), 6.0);
+    near(sprint_after(&[SHIFT, SHIFT]), 3.0);
+    near(sprint_after(&[SHIFT, JUMP, SHIFT]), 6.0);
+    near(sprint_after(&[SHIFT, JUMP, SHIFT, SHIFT]), 3.0);
+    // Only a jump made during this sprint counts.
+    near(sprint_after(&[JUMP, SHIFT, SHIFT]), 3.0);
+}
+
+#[test]
 fn stance_walk_aim_quiet_keys_and_jump_signals_follow_bindings() {
     let mut m = setup(true);
     let mut t = 0;

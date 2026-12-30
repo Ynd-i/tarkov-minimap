@@ -270,8 +270,9 @@ fn early_photo_and_exit_fallback_survive_a_cold_start_and_missing_listener() {
         s.profile.settings["exitRead"] = true.into();
         s.controls.exits = Some(tracking::Binding {
             name: "O".into(),
-            vk: 79,
+            keys: vec![79],
             double: true,
+            release: false,
             timeout: 0.3,
         });
         s.set_listening("failed");

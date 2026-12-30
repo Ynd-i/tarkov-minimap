@@ -646,34 +646,53 @@ function setExitNumber(id, n) {
 // screen is never captured and the game is not touched. With "take the screenshots for me" on, the
 // minimap asks the game for that one picture itself; otherwise the player presses the screenshot
 // key while the list is up.
-const panel = { at: 0, busy: false, timer: null, info: null };
+const panel = { at: 0, until: 0, busy: false, timer: null, info: null };
 let exitsTap = new DoubleTap(300, false);
 let exitsDown = false;
+let exitsOnRelease = false;
 const PANEL_WINDOW_MS = 9000;      // a picture this soon after the key may show the list
+// After the key the heading slides in first and the rows follow: live pictures 0.7 s after the key
+// only ever showed the heading. Pictures are asked for this long after it until the list was read.
+const PANEL_SHOTS = [2000, 3500, 5000];
 
 function onExitsKey(down, t) {
-  const pressed = down && !exitsDown;
+  const acted = down !== exitsDown && down !== exitsOnRelease;
   exitsDown = down;
-  if (!pressed || store.data.exitRead === false || !exitPanel) return;
+  if (!acted || store.data.exitRead === false || !exitPanel) return;
   if (!exitsTap.press(t) || !inRaid()) return;
   panel.at = t;
+  panel.until = 0;
   clearTimeout(panel.timer);
   if (auto.exe && auto.key && store.data.autoShot) {
-    // the list needs a moment to come up; if the key cannot be pressed right then (a press is under way), once more
-    panel.timer = setTimeout(() => pressShot((ok) => { if (!ok) panel.timer = setTimeout(() => pressShot(), 500); }), 700);
+    panel.until = t + PANEL_SHOTS[PANEL_SHOTS.length - 1];
+    panelShot(t, 0);
   }
+}
+function panelShot(t, i) {
+  if (i >= PANEL_SHOTS.length) return;
+  const next = () => panelShot(t, i + 1);
+  const press = (done) => { if (panel.at === t) pressShot(done); }; // not once it was read or asked for again
+  // if the key cannot be pressed right then (a press is under way), once more
+  panel.timer = setTimeout(() => press((ok) => {
+    if (ok) next(); else panel.timer = setTimeout(() => press(next), 500);
+  }), Math.max(0, t + PANEL_SHOTS[i] - Date.now()));
 }
 function wantsExitRead(t, own) {
   if (!exitPanel || store.data.exitRead === false || panel.busy || !inRaid()) return false;
   if (TEST && !args['test-exit-read']) return false;
   if (panel.at && t - panel.at > -300 && t - panel.at < PANEL_WINDOW_MS) return true; // asked for just before
-  // the key is not watched (listening is off, or it is not one plain key): any picture taken by hand may hold the list
-  return !own && !state.exitsKey && !raidInfo().listed;
+  const age = t - state.raid.startT;
+  if (!state.raid.listRead && age >= 0 && age < OPENING.window) return true; // the game shows it by itself
+  // A picture taken by hand may hold the list. Once it is known, only the key tells of a newer one,
+  // unless that key is not watched (listening is off, or it needs two keys at once).
+  return !own && (!state.exitsKey || !raidInfo().listed);
 }
 function readExitList(file) {
   const r = state.raid, side = character(r), asked = !!panel.at;
   const mapId = state.detected.apiMapId;
+  const more = () => asked && !!panel.at && Date.now() < panel.until; // another picture is still to come
   const say = (state, text) => {
+    if (more()) return;
     panel.info = { t: Date.now(), state, text: text || '' };
     if (text && (asked || state === 'read')) send('note', { text, ms: 7000 });
     send('status', { status: statusInfo() });
@@ -683,7 +702,7 @@ function readExitList(file) {
     panel.busy = false;
     if (state.raid !== r || r.endT || !state.detected || state.detected.apiMapId !== mapId || character(r) !== side) return null;
     if (!res || !res.ok) return say('failed', 'The exit list could not be read from the picture' + (res && res.error ? ' (' + String(res.error).slice(0, 80) + ')' : ''));
-    if (!exitPanel.looksLikePanel(res.lines)) return say('none', asked ? 'No exit list in that picture: press the exit key twice and take the picture while the list is up' : '');
+    if (!exitPanel.looksLikePanel(res.lines)) return say('none', asked ? 'No exit list in that picture: show the list in the game and take the picture while it is up' : '');
     const rr = raidRules();
     if (!rr) return null;
     const rows = exitPanel.parsePanel(res.lines).rows || [];
@@ -691,10 +710,15 @@ function readExitList(file) {
     // unknown characters to PMC would rule out a Scav list before matching even started.
     const m = exitPanel.matchPanel(rows, rr.extracts, rr.transits, { faction: side });
     if (!m || !m.sure || !m.exits.length) return say('unsure', 'Could not match the full list. Your exits are unchanged. Check your character and try another screenshot.');
+    // The rows can still be coming in. The transits are the last ones, so they tell that the list
+    // is complete.
+    const complete = m.transitsSure || (asked && !more());
+    if (!complete && r.listed && m.exits.length < Object.keys(r.listed).length) return null;
+    r.listRead = complete;
     r.listedSide = m.faction;
     r.listed = Object.fromEntries(m.exits.map((x) => [x.id, x.n]));
     r.hidden = r.hidden.filter((id) => !r.listed[id]);
-    panel.at = 0;
+    if (complete) panel.at = 0;
     settleSpawnSide();
     learnExitOrder(rr, m.exits);
     send('raid', { raid: raidInfo() });
@@ -1498,12 +1522,13 @@ function keyArg() {
   packTap = new DoubleTap(pack ? pack.timeout * 1000 + 60 : 300, pack ? !pack.double : false);
   packDown = false;
   state.packKey = pack ? pack.name : null;
-  groups.push(pack ? [pack.vk] : []);
+  groups.push(pack ? pack.vks : []);
   const exitsKey = store.data.exitRead !== false && exitPanel ? exitsKeyOf(control) : null;
   exitsTap = new DoubleTap(exitsKey ? exitsKey.timeout * 1000 + 60 : 300, exitsKey ? !exitsKey.double : false);
   exitsDown = false;
+  exitsOnRelease = !!exitsKey?.release;
   state.exitsKey = exitsKey ? exitsKey.name : null;
-  groups.push(exitsKey ? [exitsKey.vk] : []);
+  groups.push(exitsKey ? exitsKey.vks : []);
   groups.push(store.data.liveMove ? aimKeysOf(control) : []);
   return groups.some((g) => g.length) ? '--keys=' + groups.map((g) => g.join(',')).join(';') : null;
 }
@@ -1552,7 +1577,18 @@ const SMART = { ring: 8, doubt: 12, max: 60, idle: 0.5, idleDoubt: 4.2 }; // met
 // the climb is over, and never sooner than the chosen interval allows.
 const UNSURE_MS = 1500;
 function unsure(t) { if (!(auto.unsureAt > auto.lastAt)) auto.unsureAt = t + UNSURE_MS; }
+// The game shows the list by itself for a few seconds at the start of a raid. In recorded raids it
+// was up from 2 to 7 seconds after the start, once not yet at 1.9 and never at 14. With automatic
+// screenshots on, one is asked for after each of these times until the complete list was read.
+const OPENING = { at: [3000, 5500], last: 9000, window: 15000 };
+function openingShot(now) {
+  const age = now - state.raid.startT;
+  return !!exitPanel && store.data.exitRead !== false && !state.raid.listRead && age < OPENING.last &&
+    OPENING.at.some((at) => age >= at && now - auto.lastAt > age - at);
+}
+
 function shotDue(now) {
+  if (openingShot(now)) return true;
   const since = now - auto.lastAt;
   if (since < (store.data.autoShotSeconds || 10) * 1000) return false;
   if (store.data.autoShotSmart === false) return true;

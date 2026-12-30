@@ -224,7 +224,12 @@ class MotionModel extends EventEmitter {
       this.sprintOn = false;                       // letting go of forward ends a sprint
       if (tapped) this.armedAt = t;
     } else if (tapped) {
-      this.sprintOn = !this.sprintOn;              // a tap while running forward switches it on or off
+      // A tap while running forward switches it on or off. A jump can end the sprint, but often does
+      // not. A tap after one is made to run on: reading it as a stop left the sprint inverted until
+      // forward was released. In the recorded raids this improved several positions and made none worse.
+      const again = this.sprintOn && this.sprint && this.jumpedAt != null && this.jumpedAt > this.sprint.at - this.sprintDelay;
+      if (again) this.sprint = { at: t + this.sprintDelay, stop: null };
+      this.sprintOn = again || !this.sprintOn;
       this.armedAt = null;
     } else if (this.armedAt != null) {
       if (t - this.armedAt <= ARM_MS) this.sprintOn = true; // tapped just before pressing forward
@@ -677,7 +682,8 @@ function aimKeysOf(control) {
 }
 
 // The key that drops the backpack, and whether the game wants it pressed twice:
-// { vk, name, double, timeout (seconds between the two presses) } or null.
+// { vks (both slots of the game's settings), name, double, release (acts when the key goes up),
+// timeout (seconds between the two presses) } or null.
 function packKeyOf(control) { return tapKeyOf(control, 'DropBackpack'); }
 // The key that shows the raid's time and exit list (O twice, unless bound otherwise): same form.
 function exitsKeyOf(control) { return tapKeyOf(control, 'WatchTimerAndExits'); }
@@ -685,12 +691,17 @@ function tapKeyOf(control, keyName) {
   try {
     const key = (control.keyBindings || []).find((k) => k.keyName === keyName);
     const timeout = control.DoubleClickTimeout > 0 ? +control.DoubleClickTimeout : 0.3;
+    const vks = [];
+    let name = null;
     for (const v of (key && key.variants) || []) {
       const codes = Array.isArray(v.keyCode) ? v.keyCode : [];
-      if (codes.length !== 1 || v.isAxis || /^Mouse/.test(codes[0])) continue;
+      if (codes.length !== 1 || v.isAxis) continue;
       const vk = vkOf(codes[0]);
-      if (vk) return { vk, name: codes[0], double: key.pressType === 'DoubleClick', timeout };
+      if (!vk) continue;
+      name = name || codes[0];
+      if (!vks.includes(vk)) vks.push(vk);
     }
+    if (name) return { vks, name, double: key.pressType === 'DoubleClick', release: key.pressType === 'Release', timeout };
   } catch (e) { /* unknown */ }
   return null;
 }

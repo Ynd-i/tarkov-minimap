@@ -132,11 +132,16 @@ impl App<'_> {
         ])
     }
 
-    fn panel_result(&mut self, job: Inspection, t: i64) {
-        if let Some(recycle) = job.recycle {
+    // Another picture of the list that was asked for is still to come.
+    fn more(&self, job: &Inspection) -> bool {
+        job.asked && self.session.shots.next_panel().is_some()
+    }
+
+    fn panel_result(&mut self, mut job: Inspection, t: i64) {
+        if let Some(recycle) = job.recycle.take() {
             self.recycle.push(recycle);
         }
-        let Some(result) = job.result else {
+        let Some(result) = job.result.take() else {
             return;
         };
         self.session.panel_busy = false;
@@ -157,7 +162,7 @@ impl App<'_> {
             Ok(lines) if !ocr::looks_like_panel(&lines) => (
                 "none",
                 if job.asked {
-                    "No exit list in that picture. Press the exit key twice and take the picture while the list is up.".to_owned()
+                    "No exit list in that picture. Show the list in the game and take the picture while it is up.".to_owned()
                 } else {
                     String::new()
                 },
@@ -178,6 +183,15 @@ impl App<'_> {
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_default();
+                // The rows can still be coming in. The transits are the last
+                // ones, so they tell that the list is complete.
+                let complete = found["transitsSure"] == true || job.asked && !self.more(&job);
+                let known = self.session.raid.data["listed"]
+                    .as_object()
+                    .map_or(0, |ids| ids.len());
+                if !complete && exits.len() < known {
+                    return;
+                }
                 if found["sure"] == true
                     && self.session.raid.apply_list(
                         &mut self.session.profile.quests,
@@ -186,7 +200,9 @@ impl App<'_> {
                         t,
                     )
                 {
-                    self.session.shots.clear_panel();
+                    if complete {
+                        self.session.shots.panel_read();
+                    }
                     self.session.save_quests();
                     self.sync();
                     (
@@ -202,6 +218,9 @@ impl App<'_> {
                 }
             }
         };
+        if self.more(&job) {
+            return;
+        }
         self.session.ui["status"]["exitRead"]["last"] = json!({"t":t,"state":state,"text":message});
         if !message.is_empty() && (job.asked || state == "read") {
             self.notify(message, 7000);

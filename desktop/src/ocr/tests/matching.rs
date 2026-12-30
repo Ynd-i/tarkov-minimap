@@ -427,3 +427,65 @@ fn deduplicates_a_shared_exit_only_at_the_same_position_and_floor() {
     exits[0]["y"] = json!(-0.53);
     assert_eq!(read(&exits)["sure"], false);
 }
+
+// What Windows really reads from the game's own pictures (3840 x 2160): the
+// slashed zero comes back as another letter and "UN" as "IJN" or "1-IN".
+#[test]
+fn reads_the_slashed_zero_and_tight_un_of_real_pictures() {
+    let mut exits = ground_zero();
+    let un = json!({"id":"un-car", "name":"UN Police Cordon V-Ex", "faction":"pmc"});
+    exits.as_array_mut().unwrap().insert(0, un);
+    let lines = [
+        "Find an extraction point",
+        "EXFIL\u{d8}I IJN Police Cordon V-Ex",
+        "Not hostile to UN Force",
+        "EXFIL\u{d8}2 Emercom Checkpoint",
+        "EXFIL\u{d8}3 Nakatani Basement Stairs",
+        "EXFIL\u{d8}4 Mira Ave (Flare)",
+        "TRANSIT\u{d8}I Transit to Streets of Tarkov",
+        "0: 18:44",
+    ];
+    assert!(looks_like_panel(&json!(lines)));
+    let found = scan(&lines, &exits, &streets(), "pmc");
+    let expected = json!([[1, "un-car"], [2, "emer"], [3, "stairs"], [4, "mira"]]);
+    assert_eq!(pairs(&found["exits"]), expected);
+    assert!(found["sure"] == true && found["transitsSure"] == true);
+
+    let mut exits = customs();
+    let un = json!({"id":"un-dorms", "name":"UN Dorms V-Ex", "faction":"pmc"});
+    exits.as_array_mut().unwrap().push(un);
+    let found = scan(
+        &[
+            "EXFIL\u{d8}I IJN Dorms V-Ex",
+            "Not hostile to UN Force",
+            "EXFIL\u{d8}2 ZB-1\u{d8}13",
+            "EXFIL\u{d8}3 ZB-I\u{d8}II",
+            "EXFIL\u{d8}4 1-IN Checkpoint",
+            "Not hostile to UN Force",
+            "EXFIL\u{d8}5 Trailer Park",
+            "EXFIL\u{d8}6 Railroad to Reserve",
+            "EXFIL\u{d8}7 Railroad Passage (Flare)",
+        ],
+        &exits,
+        &json!([]),
+        "pmc",
+    );
+    let names = found["exits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["name"]);
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "UN Dorms V-Ex",
+            "ZB-1013",
+            "ZB-1011",
+            "UN Checkpoint",
+            "Trailer Park",
+            "Railroad to Reserve",
+            "Railroad Passage (Flare)"
+        ]
+    );
+    assert_eq!(found["sure"], true);
+}

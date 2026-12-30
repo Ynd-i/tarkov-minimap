@@ -176,6 +176,27 @@ test('clear a stuck sprint only for a consistent toggle and walk-like distance',
   }
 });
 
+test('a sprint tap after a jump runs on and the next one stops', () => {
+  const after = (...taps) => {
+    const { m } = setup(0.1, { sprintToggle: true, jump: 'release' });
+    let t = 0;
+    m.setKeys(KEY.forward, t);
+    for (const bit of taps) {
+      t += 1000;
+      m.setKeys(KEY.forward | bit, t);
+      m.setKeys(KEY.forward, t + 100);
+    }
+    m.advance(t + 500);
+    return m.atSprintPace();
+  };
+  assert.equal(after(KEY.sprint, KEY.jump), true);
+  assert.equal(after(KEY.sprint, KEY.sprint), false);
+  assert.equal(after(KEY.sprint, KEY.jump, KEY.sprint), true);
+  assert.equal(after(KEY.sprint, KEY.jump, KEY.sprint, KEY.sprint), false);
+  // Only a jump made during this sprint counts.
+  assert.equal(after(KEY.jump, KEY.sprint, KEY.sprint), false);
+});
+
 test('a late sprint correction also replays a fast flick after the screenshot', () => {
   const { m, f, shot } = setup(0.1, true);
   m.setKeys(KEY.forward | KEY.sprint, 0);

@@ -330,6 +330,7 @@ impl Session {
                 && !self.panel_busy
                 && self.shots.wants_panel(
                     now,
+                    t - stamp(&self.raid.data["startT"]),
                     own,
                     self.listening && self.controls.exits.is_some(),
                     self.raid.info(&self.detected["key"], &self.profile.quests)["listed"] == true,

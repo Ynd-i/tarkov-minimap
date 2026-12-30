@@ -682,9 +682,13 @@ changed the view. A fresh screenshot anchors both position and heading.
 - **The game's numbers for your exits (EX1, EX2, ...)**: in a raid the game lists your exits as
   EXFIL01, EXFIL02, ... (press O twice). The minimap shows the same numbers, so "EX3" on the
   minimap is EXFIL03 in the game. The game writes that list to no log and no public data holds
-  its order, so the minimap reads it from the game's own picture: press the game's "time and
-  exits" key (O twice) in a raid; if the minimap takes the screenshots for you it asks the game for
-  one picture right then, otherwise press your screenshot key while the list is up. The picture
+  its order, so the minimap reads it from the game's own picture. The game shows the list by
+  itself for a few seconds when a raid starts. If the minimap takes the screenshots for you, it
+  asks for one about 3 seconds into the raid, and for another at 5.5 seconds if the complete list
+  was not read yet. Otherwise press your screenshot key while the list is up. To update it later,
+  press the game's "time and exits" key: the minimap waits 2 seconds for the list to come up,
+  then asks for up to three pictures and stops once it has read the complete list. O twice is only the default: the minimap follows the key
+  or mouse button and the press type set in the game, but not a combination of two keys. The picture
   **file** the game saved is read locally using Windows text recognition.
   A complete read takes precedence over spawn estimates and saved numbers.
   A partial or conflicting read leaves the current selection alone. PMC numbers can be saved
@@ -798,8 +802,8 @@ The game must run in **Borderless** mode for a window to sit on top of it.
 3. The game creates its Screenshots folder with the first screenshot. Until then the window says
    so; take one screenshot in the game and the minimap picks the folder up within a few seconds.
 4. Take a screenshot (PrtScn by default) as soon as you spawn to place your marker and identify
-   your PMC spawn. To check your assigned exits, press O twice and take a screenshot while the
-   list is visible. A second screenshot after a quarter turn also lets the marker follow your
+   your PMC spawn. The game also lists your exits for a few seconds then, and again when you press
+   O twice: take a screenshot while the list is visible to read them. A second screenshot after a quarter turn also lets the marker follow your
    mouse between screenshots.
 5. Automatic screenshots are **off** unless you switch them on (see above for what that means).
 
@@ -971,7 +975,9 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
   turning fast while prone is overestimated. Magnifying scopes were not measured.
 - A bush, an unmapped wall or running out of breath ends a sprint without any key being pressed. The minimap
   then still counts you as sprinting (turning you half as far as you really turn) until you let go
-  of forward, tap sprint again or the next picture comes. Mounted guns turn differently too, and
+  of forward, tap sprint again or the next picture comes. A jump sometimes ends a sprint too. The
+  minimap counts you as sprinting on, and takes a tap of sprint after a jump as running on rather
+  than stopping. Mounted guns turn differently too, and
   climbing over things probably does.
 - Some exits are not open in every raid (their tooltip says so); the files cannot tell which raid.
 - Live facing ignores mouse movement while the pointer is visible (inventory, menus, map) and while

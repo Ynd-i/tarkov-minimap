@@ -4,6 +4,15 @@ use super::{num, stamp, text};
 use crate::tracking::{sync_binding, Controls, Estimate, SHOT_LAG_MS};
 use serde_json::{json, Value};
 
+// The game shows the exit list by itself for a few seconds at the start of a
+// raid. In recorded raids it was up from 2 to 7 seconds after the start, once
+// not yet at 1.9 and never at 14. Ask twice in case the first was too early.
+const OPENING_MS: [i64; 2] = [3000, 5500];
+const OPENING_LAST_MS: i64 = 9000;
+// After the exit key the heading slides in first and the rows follow. Live
+// pictures 0.7 seconds after the key only ever showed the heading.
+const PANEL_MS: [i64; 3] = [2000, 3500, 5000];
+
 #[derive(Debug)]
 pub struct Shots {
     pub info: Value,
@@ -16,6 +25,8 @@ pub struct Shots {
     lags: Vec<i64>,
     pub panel_time: Option<i64>,
     panel_request: Option<(i64, bool)>,
+    // The complete list of this raid is known.
+    list_read: bool,
 }
 
 impl Default for Shots {
@@ -29,6 +40,7 @@ impl Default for Shots {
             lags: vec![],
             panel_time: None,
             panel_request: None,
+            list_read: false,
         }
     }
 }
@@ -55,6 +67,7 @@ impl Shots {
 
     pub fn begin(&mut self) {
         self.clear_panel();
+        self.list_read = false;
         self.last = 0;
         self.unsure = 0;
         self.pressed = None;
@@ -105,7 +118,7 @@ impl Shots {
     pub fn panel(&mut self, t: i64) {
         self.panel_time = Some(t);
         if self.key.is_some() {
-            self.panel_request = Some((t + 700, false));
+            self.panel_request = Some((t + PANEL_MS[0], false));
         }
     }
 
@@ -114,10 +127,36 @@ impl Shots {
         self.panel_request = None;
     }
 
-    pub fn wants_panel(&self, t: i64, own: bool, watched: bool, listed: bool) -> bool {
+    /// A complete list was read. The exit key can still ask for a newer one.
+    pub fn panel_read(&mut self) {
+        self.clear_panel();
+        self.list_read = true;
+    }
+
+    /// Whether a picture may show the list. Without a key to go by, any
+    /// picture taken by hand can hold a newer one.
+    pub fn wants_panel(
+        &self,
+        t: i64,
+        raid_age: i64,
+        own: bool,
+        watched: bool,
+        listed: bool,
+    ) -> bool {
         self.panel_time
             .is_some_and(|at| t - at > -300 && t - at < 9000)
-            || (!own && !watched && !listed)
+            || (!self.list_read && (0..15_000).contains(&raid_age))
+            || (!own && (!watched || !listed))
+    }
+
+    // Ask once after each of the opening times unless a picture came since.
+    fn opening(&self, settings: &Value, raid_age: i64, now: i64) -> bool {
+        settings["exitRead"] != false
+            && !self.list_read
+            && raid_age < OPENING_LAST_MS
+            && OPENING_MS
+                .iter()
+                .any(|at| raid_age >= *at && now - self.last > raid_age - at)
     }
 
     fn due(
@@ -174,31 +213,44 @@ impl Shots {
         if self.panel_time.is_some_and(|at| now - at >= 9000) {
             self.clear_panel();
         }
-        if self.key.is_none() || self.info["state"] == "unconfirmed" || self.pressed.is_some() {
+        if self.key.is_none() || self.info["state"] == "unconfirmed" {
+            self.panel_request = None;
+            return None;
+        }
+        if self.pressed.is_some() {
             self.panel_attempt(now, false);
             return None;
         }
         let vk = self.key?;
-        if !raid_age.is_some_and(|age| (0..=75 * 60_000).contains(&age)) {
+        let Some(age) = raid_age.filter(|age| (0..=75 * 60_000).contains(age)) else {
             self.info["state"] = "waiting".into();
             self.panel_request = None;
             return None;
-        }
+        };
         let panel = self.panel_request.is_some_and(|(due, _)| now >= due);
-        if panel || self.due(settings, now, est, doubt, near_peer) {
+        if panel
+            || self.opening(settings, age, now)
+            || self.due(settings, now, est, doubt, near_peer)
+        {
             Some(vk)
         } else {
             None
         }
     }
 
+    // Try a refused press once more, then wait for the next picture. Reading
+    // the complete list drops the ones that are left.
     fn panel_attempt(&mut self, now: i64, accepted: bool) {
-        if let Some((due, retried)) = self.panel_request {
-            if now >= due {
-                self.panel_request =
-                    (!accepted && !retried && now - due < 500).then_some((now + 500, true));
-            }
-        }
+        let Some((due, retried)) = self.panel_request.filter(|(due, _)| now >= *due) else {
+            return;
+        };
+        self.panel_request = if !accepted && !retried && now - due < 500 {
+            Some((now + 500, true))
+        } else {
+            let at = self.panel_time.unwrap_or(now);
+            let mut left = PANEL_MS.iter().map(|ms| at + ms);
+            left.find(|due| *due > now).map(|due| (due, false))
+        };
     }
 
     pub fn result(&mut self, now: i64, response: Result<i64, &str>) {
@@ -301,19 +353,20 @@ mod tests {
         a.result(100000, Ok(100000));
         a.panel(100100);
         assert_eq!(
-            a.request(&settings, Some(50000), 100800, None, 0., false),
+            a.request(&settings, Some(50000), 102200, None, 0., false),
             None
         );
-        assert_eq!(a.next_panel(), Some(101300));
+        assert_eq!(a.next_panel(), Some(102700));
         assert_eq!(
-            a.request(&settings, Some(50000), 101300, None, 0., false),
+            a.request(&settings, Some(50000), 102700, None, 0., false),
             None
         );
-        assert!(a.next_panel().is_none());
+        assert_eq!(a.next_panel(), Some(103600));
         assert_eq!(
             a.request(&settings, Some(50000), 105000, None, 0., false),
             None
         );
+        assert!(a.next_panel().is_none());
         assert_eq!(a.info["state"], "unconfirmed");
         a.lag(110000, 110000);
         assert_eq!(
@@ -366,6 +419,47 @@ mod tests {
     }
 
     #[test]
+    fn the_list_at_the_start_of_a_raid_is_asked_for_until_it_is_read() {
+        let mut a = bound();
+        let settings = json!({"autoShot":true,"autoShotSeconds":60});
+        let mut ask = |a: &mut Shots, age: i64| {
+            let now = 100_000 + age;
+            let due = a
+                .request(&settings, Some(age), now, None, 0., false)
+                .is_some();
+            if due {
+                a.result(now, Ok(now));
+                a.lag(now + 400, now + 400);
+            }
+            due
+        };
+        let asked = |a: &mut Shots, ask: &mut dyn FnMut(&mut Shots, i64) -> bool| {
+            (0..30)
+                .map(|i| i * 500)
+                .filter(|age| ask(a, *age))
+                .collect::<Vec<_>>()
+        };
+        a.begin();
+        // The first picture places the player, usually before the list is up.
+        assert_eq!(asked(&mut a, &mut ask), [0, 3000, 5500]);
+        a.begin();
+        assert!(ask(&mut a, 500));
+        assert!(a.wants_panel(102_000, 2000, true, true, false));
+        a.panel_read();
+        assert!(!a.wants_panel(103_000, 3000, true, true, true));
+        assert_eq!(asked(&mut a, &mut ask), [0i64; 0]);
+        // Showing the list later asks for a newer one.
+        a.panel(130_000);
+        assert!(a.wants_panel(130_700, 30_700, true, true, true));
+        // A picture taken by hand counts unless the key says there is no list.
+        assert!(a.wants_panel(150_000, 50_000, false, true, false));
+        assert!(!a.wants_panel(150_000, 50_000, false, true, true));
+        assert!(a.wants_panel(150_000, 50_000, false, false, true));
+        a.begin();
+        assert!(!a.opening(&json!({"exitRead":false}), 4000, 104_000));
+    }
+
+    #[test]
     fn calibrated_latency_and_panel_window() {
         let mut a = bound();
         for (i, ms) in [300, 410, 80].into_iter().enumerate() {
@@ -375,12 +469,23 @@ mod tests {
         }
         assert_eq!(a.lag(145000, 145000), (300, false));
         a.panel(146000);
-        assert!(a.wants_panel(146750, true, true, false));
-        assert!(!a.wants_panel(155000, true, true, false));
-        assert_eq!(a.next_panel(), Some(146700));
-        a.result(146700, Err("pointer"));
-        assert_eq!(a.next_panel(), Some(147200));
-        a.result(147200, Err("pointer"));
+        assert!(a.wants_panel(146750, 60000, true, true, false));
+        assert!(!a.wants_panel(155000, 60000, true, true, false));
+        assert_eq!(a.next_panel(), Some(148000));
+        a.result(148000, Err("pointer"));
+        assert_eq!(a.next_panel(), Some(148500));
+        a.result(148500, Err("pointer"));
+        assert_eq!(a.next_panel(), Some(149500));
+        a.result(149500, Ok(149500));
+        a.lag(150000, 150000);
+        assert_eq!(a.next_panel(), Some(151000));
+        a.result(151000, Ok(151000));
+        assert!(a.next_panel().is_none());
+        // Reading the list drops the pictures that are left.
+        a.panel(200000);
+        a.result(202000, Ok(202000));
+        assert_eq!(a.next_panel(), Some(203500));
+        a.panel_read();
         assert!(a.next_panel().is_none());
     }
 }

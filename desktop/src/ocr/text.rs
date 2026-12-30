@@ -33,6 +33,8 @@ pub(super) fn fold(text: &str) -> String {
             'Ј' => 'J',
             'Ζ' => 'Z',
             'Ν' => 'N',
+            // Tarkov's font has a slashed zero, which Windows reads as this letter.
+            'Ø' | 'ø' => '0',
             'а' => 'a',
             'е' => 'e',
             'о' | 'ο' => 'o',
