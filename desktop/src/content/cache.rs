@@ -7,7 +7,6 @@ use super::{
     maps, num, text, Dataset, DATASET_OLDEST, DATASET_VERSION, MODES,
 };
 use indexmap::IndexSet;
-use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -15,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc, LazyLock,
+    Arc,
 };
 use std::time::Duration;
 
@@ -348,8 +347,7 @@ fn svg_name(url: &str) -> Option<&str> {
 }
 
 fn valid_svg(svg: &str) -> bool {
-    static SVG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<svg[\s>]").unwrap());
-    SVG.is_match(svg)
+    roxmltree::Document::parse(svg).is_ok_and(|doc| doc.root_element().has_tag_name("svg"))
 }
 
 impl DataStore {

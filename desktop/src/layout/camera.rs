@@ -178,6 +178,13 @@ impl MapView {
             .unwrap_or_default()
     }
 
+    pub(crate) fn tile_layers(&self) -> Layers {
+        self.map
+            .as_ref()
+            .map(|map| map.layers(self.nav.floor, false, &[]))
+            .unwrap_or_default()
+    }
+
     pub fn player_map(&self) -> Option<Point> {
         let p = self.player?.place.pos;
         Some(self.map.as_ref()?.projection.project(p.x, p.y))

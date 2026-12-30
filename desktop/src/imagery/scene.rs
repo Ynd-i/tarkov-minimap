@@ -195,7 +195,11 @@ impl<B> Scene<B> {
             .flat_map(|d| d.groups.iter())
             .map(|(id, keep)| (id.as_str(), keep.as_deref()))
             .collect::<Vec<_>>();
-        let layers = view.layers(&groups);
+        let layers = if camera.use_svg && self.drawing.is_none() {
+            view.tile_layers()
+        } else {
+            view.layers(&groups)
+        };
         let source = if camera.use_svg {
             self.drawing.clone()
         } else {
@@ -237,7 +241,13 @@ impl<B> Scene<B> {
                 None
             }
         };
-        self.bitmaps.insert(reply.key, bitmap);
+        if layer == Layer::Overview && bitmap.is_none() {
+            // XML may be well-formed but lack a usable SVG viewport.
+            self.drawing = None;
+            self.clear();
+        } else {
+            self.bitmaps.insert(reply.key, bitmap);
+        }
         Ok(())
     }
 
@@ -251,6 +261,9 @@ impl<B> Scene<B> {
     ) -> Result<(), E> {
         self.set_layers(view, camera);
         self.receive(now, upload)?;
+        if self.floors.is_none() {
+            self.set_layers(view, camera);
+        }
         let layers = &self.floors.as_ref().unwrap().2;
         let visible = camera.visible_rect();
         let scale = camera.scale * dpi;
@@ -446,6 +459,47 @@ mod tests {
             dir: Default::default(),
             downloads: Downloads::default(),
         }
+    }
+
+    #[test]
+    fn malformed_drawing_falls_back_to_saved_satellite_tiles() {
+        let dir = std::env::temp_dir().join(format!("mm-tile-fallback-{}", std::process::id()));
+        let file = dir.join("tiles/assets.tarkov.dev/map/0/0/0.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([120, 140, 200, 255]))
+            .save(file)
+            .unwrap();
+        for svg in [
+            "<svg><path",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#,
+        ] {
+            let bundle = json!({"key":"test","svg":svg,"def":{"bounds":[[0,0],[256,-256]],"tilePath":"https://assets.tarkov.dev/map/{z}/{x}/{y}.png"}});
+            let mut view = MapView::default();
+            view.resize(256., 256.);
+            view.sync(&json!({"map":{"key":"test"},"bundle":bundle}), 0);
+            let mut scene = Scene::new(
+                &bundle,
+                Cache {
+                    dir: dir.clone(),
+                    ..cache()
+                },
+                Arc::new(|| {}),
+            );
+            let camera = view.camera().unwrap();
+            for _ in 0..1000 {
+                scene.update(&view, &camera, 1., 0, Ok::<_, ()>).unwrap();
+                if scene.ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(scene.ready());
+            assert_eq!(
+                &scene.images().next().unwrap().0.bgra[..4],
+                &[200, 140, 120, 255]
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
