@@ -395,7 +395,13 @@ impl App<'_> {
         match event {
             Event::Quit => self.quit = true,
             Event::Show => self.show(true),
-            Event::Paint => self.redraw = true,
+            Event::Paint => {
+                // Windows may need the same pixels again after a restore.
+                if let Some(display) = &mut self.display {
+                    display.invalidate();
+                }
+                self.redraw = true;
+            }
             Event::SettingsChanged => {
                 self.view.set_reduced_motion(window::reduced_motion());
                 self.redraw = true;

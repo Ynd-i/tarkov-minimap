@@ -1,4 +1,3 @@
-use super::graphics::Device;
 use crate::layout::{Font, Hud, Paint, Point, Rect, Stroke};
 use serde_json::Value;
 
@@ -41,14 +40,14 @@ pub(super) fn stage(size: Point, settings: &Value) -> Rect {
     )
 }
 
-fn clip(device: &mut Device, s: &str, font: Font, width: f64) -> String {
-    if device.measure(s, font) <= width {
+fn clip(measure: &mut impl FnMut(&str, Font) -> f64, s: &str, font: Font, width: f64) -> String {
+    if measure(s, font) <= width {
         return s.to_owned();
     }
     let mut out = String::new();
     for c in s.chars() {
         out.push(c);
-        if device.measure(&out, font) + device.measure("…", font) > width {
+        if measure(&out, font) + measure("…", font) > width {
             out.pop();
             break;
         }
@@ -178,11 +177,11 @@ impl Chrome {
 
     pub fn render(
         &mut self,
-        device: &mut Device,
         ui: &Value,
         hud: &Hud,
         size: Point,
         hover: Option<Point>,
+        mut measure: impl FnMut(&str, Font) -> f64,
     ) {
         self.paint.clear();
         self.buttons.clear();
@@ -200,7 +199,7 @@ impl Chrome {
             let start = width - 5. - 7. * btn_w;
             let name = ui["bundle"]["name"].as_str().unwrap_or("Loading");
             let font = Font::new(12., 600);
-            let pill = (device.measure(name, font) + 29.)
+            let pill = (measure(name, font) + 29.)
                 .min((start - 21.).min(170.))
                 .max(28.);
             let area = Rect::new(6., 4., 6. + pill, 26.);
@@ -210,7 +209,7 @@ impl Chrome {
                 fill: Some(0xff17262a),
                 stroke: Some(Stroke::new(0x20ffffff, 1.)),
             });
-            let display = clip(device, name, font, pill - 23.);
+            let display = clip(&mut measure, name, font, pill - 23.);
             self.paint.push(Paint::label(
                 Rect::new(area.x0 + 4., 4., area.x1 - 14., 26.),
                 display,
@@ -326,8 +325,8 @@ impl Chrome {
                 if s.is_empty() {
                     continue;
                 }
-                let display = clip(device, s, font, (end - 100.).max(20.));
-                let w = device.measure(&display, font);
+                let display = clip(&mut measure, s, font, (end - 100.).max(20.));
+                let w = measure(&display, font);
                 self.tips
                     .push((Rect::new(end - w, y, end, size.y), tip.clone()));
                 self.paint.push(Paint::label(
@@ -339,8 +338,8 @@ impl Chrome {
                 ));
                 end -= w + 8.;
             }
-            let w = device.measure(&hud.mode, font).min((end - 12.).max(0.));
-            let mode = clip(device, &hud.mode, font, w);
+            let w = measure(&hud.mode, font).min((end - 12.).max(0.));
+            let mode = clip(&mut measure, &hud.mode, font, w);
             self.paint.push(Paint::label(
                 Rect::new(7., y, 7. + w, size.y),
                 mode,
@@ -350,8 +349,8 @@ impl Chrome {
             ));
             if end > w + 19. {
                 let left = 15. + w;
-                let label = clip(device, &hud.exits, font, end - left);
-                let r = Rect::new(left, y, left + device.measure(&label, font), size.y);
+                let label = clip(&mut measure, &hud.exits, font, end - left);
+                let r = Rect::new(left, y, left + measure(&label, font), size.y);
                 self.paint.push(Paint::label(
                     r,
                     label,
@@ -383,15 +382,18 @@ impl Chrome {
     }
 }
 
-pub(super) fn notice(device: &mut Device, area: Rect, text: &str, top: bool) -> Vec<Paint> {
+pub(super) fn notice(
+    area: Rect,
+    text: &str,
+    top: bool,
+    mut measure: impl FnMut(&str, Font) -> f64,
+) -> Vec<Paint> {
     let font = Font::new(11.5, 600);
     let mut lines = Vec::new();
     for part in text.lines() {
         let mut line = String::new();
         for word in part.split_whitespace() {
-            if !line.is_empty()
-                && device.measure(&format!("{line} {word}"), font) > area.width() - 42.
-            {
+            if !line.is_empty() && measure(&format!("{line} {word}"), font) > area.width() - 42. {
                 lines.push(std::mem::take(&mut line));
             }
             if !line.is_empty() {
@@ -404,12 +406,8 @@ pub(super) fn notice(device: &mut Device, area: Rect, text: &str, top: bool) -> 
         }
     }
     lines.truncate(((area.height() - 36.) / 16.).max(1.) as usize);
-    let w = (lines
-        .iter()
-        .map(|s| device.measure(s, font))
-        .fold(0., f64::max)
-        + 22.)
-        .min(area.width() - 16.);
+    let w =
+        (lines.iter().map(|s| measure(s, font)).fold(0., f64::max) + 22.).min(area.width() - 16.);
     let h = lines.len() as f64 * 16. + 12.;
     let y = if top { area.y0 + 6. } else { area.y1 - h - 10. };
     let x = area.center().x;
@@ -420,7 +418,7 @@ pub(super) fn notice(device: &mut Device, area: Rect, text: &str, top: bool) -> 
         stroke: Some(Stroke::new(0x526ba49d, 1.)),
     }];
     for (i, line) in lines.iter().enumerate() {
-        let s = clip(device, line, font, w - 16.);
+        let s = clip(&mut measure, line, font, w - 16.);
         list.push(Paint::label(
             Rect::at(Point::new(x, y + 14. + i as f64 * 16.), w, 16.),
             s,

@@ -185,6 +185,11 @@ impl<B> Scene<B> {
         self.worker.as_ref().is_none_or(|w| !w.busy)
     }
 
+    /// An expired zoom cap can switch to cached tiles without starting a worker.
+    pub fn retry_due(&self, now: i64) -> bool {
+        self.caps.iter().flatten().any(|&(_, retry)| now >= retry)
+    }
+
     pub fn images(&self) -> impl Iterator<Item = (&B, Rect, f32)> {
         self.draw
             .iter()
@@ -482,6 +487,19 @@ mod tests {
             dir: Default::default(),
             downloads: Downloads::default(),
         }
+    }
+
+    #[test]
+    fn idle_layers_can_change_at_the_first_tile_retry() {
+        let mut scene = Scene::<()>::new(&Value::Null, cache(), Arc::new(|| {}));
+        assert!(!scene.retry_due(1000));
+        scene.caps = [Some((1, 2000)), Some((2, 1000))];
+        assert!(scene.ready());
+        assert!(!scene.retry_due(999));
+        assert!(scene.retry_due(1000));
+        scene.caps[1] = None;
+        assert!(!scene.retry_due(1000));
+        assert!(scene.retry_due(2000));
     }
 
     #[test]

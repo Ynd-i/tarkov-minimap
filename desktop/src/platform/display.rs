@@ -42,7 +42,8 @@ struct Preview {
 }
 
 pub(super) struct Display {
-    had_notice: bool,
+    // Only a successfully presented frame without panels or notices is reusable.
+    reusable_stage: Option<Rect>,
     pub device: Device,
     pub scene: MapScene,
     pub missing_drawings: Vec<String>,
@@ -67,6 +68,21 @@ pub(super) struct Presentation<'a> {
     pub notice: Option<&'a str>,
     pub time: i64,
     pub snapshot: Option<&'a Path>,
+}
+
+impl Presentation<'_> {
+    fn can_reuse(&self, previous_stage: Option<Rect>, stage: Rect, opened: bool) -> bool {
+        previous_stage == Some(stage) && !opened && self.notice.is_none() && self.snapshot.is_none()
+    }
+
+    fn message<'a>(&'a self, chrome: &'a Chrome) -> Option<&'a str> {
+        self.notice.or_else(|| {
+            self.pointer
+                .at
+                .filter(|_| self.time - self.pointer.since >= 500)
+                .and_then(|p| chrome.tooltip(p))
+        })
+    }
 }
 
 impl Pointer {
@@ -99,7 +115,7 @@ impl Display {
         let mut missing_drawings = Vec::new();
         let scene = map_scene(&ui["bundle"], &cache, window, &mut missing_drawings);
         Ok(Self {
-            had_notice: false,
+            reusable_stage: None,
             device,
             cache,
             scene,
@@ -113,7 +129,12 @@ impl Display {
         })
     }
 
+    pub fn invalidate(&mut self) {
+        self.reusable_stage = None;
+    }
+
     pub fn reset_map(&mut self, window: &Window, ui: &Value) {
+        self.invalidate();
         self.scene = map_scene(
             &ui["bundle"],
             &self.cache,
@@ -232,7 +253,9 @@ impl Display {
         let opened = panels.open().is_some();
         view.resize(stage.width(), stage.height());
         let frame = view.frame(time, opened, hover, |s, f| self.device.measure(s, f));
-        let same_map = self.scene.ready()
+        let same_map = presentation.can_reuse(self.reusable_stage, stage, opened)
+            && self.scene.ready()
+            && !self.scene.retry_due(time)
             && frame.camera == self.frame.camera
             && frame.alert == self.frame.alert
             && frame.paint == self.frame.paint;
@@ -243,27 +266,22 @@ impl Display {
                     self.device.upload(p)
                 })?;
         }
-        // A clock tick can update the hidden status text while all visible
-        // content is identical. Leave the last frame in the compositor.
+        // A compact locked window has no visible toolbar or footer.
+        let same_map = same_map && self.scene.ready();
         if same_map
-            && self.scene.ready()
-            && snapshot.is_none()
-            && notice.is_none()
-            && !opened
             && stage.height() == size.y
             && self.chrome.paint.is_empty()
-            && !self.had_notice
+            && self.chrome.focus.is_none()
         {
             return Ok(false);
         }
-        self.had_notice = notice.is_some();
-        self.chrome.render(
-            &mut self.device,
-            &session.ui,
-            &self.frame.hud,
-            size,
-            pointer.at,
-        );
+        // Compare the actual clipped text, icons and focus ring. Keep updating
+        // hit regions and cursor state even when their pixels have not changed.
+        let previous_chrome = same_map.then(|| std::mem::take(&mut self.chrome.paint));
+        self.chrome
+            .render(&session.ui, &self.frame.hud, size, pointer.at, |s, f| {
+                self.device.measure(s, f)
+            });
         let floor = self
             .frame
             .hits
@@ -293,6 +311,11 @@ impl Display {
                 }
             });
         window.grip(self.chrome.grip, hand);
+
+        let message = presentation.message(&self.chrome);
+        if message.is_none() && previous_chrome.as_ref() == Some(&self.chrome.paint) {
+            return Ok(false);
+        }
 
         self.device.begin();
         self.device.push_clip(stage);
@@ -333,15 +356,14 @@ impl Display {
         if let Some(border) = self.frame.alert_border(size) {
             self.device.paint(&[border], Point::default())?;
         }
-        let tip = pointer
-            .at
-            .filter(|_| time - pointer.since >= 500)
-            .and_then(|p| self.chrome.tooltip(p));
-        if let Some(text) = notice.or(tip) {
-            let overlay = chrome::notice(&mut self.device, stage, text, notice.is_none());
+        if let Some(text) = message {
+            let overlay = chrome::notice(stage, text, notice.is_none(), |s, f| {
+                self.device.measure(s, f)
+            });
             self.device.paint(&overlay, Point::default())?;
         }
         self.device.present(snapshot)?;
+        self.reusable_stage = (!opened && message.is_none()).then_some(stage);
         Ok(true)
     }
 
@@ -370,5 +392,90 @@ impl Display {
             "bundle":{"key":bundle["key"],"svg":bundle["svg"].is_string()},
             "compact":ui["settings"]["locked"]==true && ui["settings"]["compact"]==true,
             "floor":self.frame.camera.map(|c|c.floor),"hud":self.frame.hud,"ready":self.ready()})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{Font, Hud};
+
+    fn measure(s: &str, font: Font) -> f64 {
+        s.chars().count() as f64 * font.size / 2.
+    }
+
+    #[test]
+    fn fix_age_changes_only_the_visible_footer_at_the_minute_boundary() {
+        let size = Point::new(340., 372.);
+        for (locked, compact) in [(false, true), (true, false), (true, true)] {
+            let ui = json!({
+                "settings":{"locked":locked,"compact":compact},
+                "map":{"key":"city","detectedKey":"city"},
+                "bundle":{"name":"City","def":{"bounds":[[-100,-100],[100,100]]}},
+                "player":{"x":0,"z":0,"t":1000}
+            });
+            let stage = chrome::stage(size, &ui["settings"]);
+            let mut view = MapView::default();
+            view.resize(stage.width(), stage.height());
+            view.sync(&ui, 60_000);
+            let mut render = |time| {
+                let frame = view.frame(time, false, None, measure);
+                let mut chrome = Chrome::default();
+                chrome.render(&ui, &frame.hud, size, None, measure);
+                chrome.finish(None, false);
+                (frame, chrome.paint)
+            };
+            let (before, old) = render(60_000);
+            let (minute, new) = render(61_000);
+            let (idle, same) = render(62_000);
+            assert_eq!(before.hud.age, "59s ago");
+            assert_eq!(minute.hud.age, "1m ago");
+            assert_eq!(old == new, locked && compact);
+            assert_eq!(minute.camera, idle.camera);
+            assert_eq!(minute.paint, idle.paint);
+            assert_eq!(minute.alert, idle.alert);
+            assert_eq!(new, same);
+        }
+    }
+
+    #[test]
+    fn hover_focus_and_delayed_tooltips_survive_idle_ticks() {
+        let size = Point::new(340., 372.);
+        let stage = chrome::stage(size, &Value::Null);
+        let mut chrome = Chrome::default();
+        let hud = Hud::default();
+        chrome.render(&Value::Null, &hud, size, None, measure);
+        chrome.finish(None, false);
+        let normal = std::mem::take(&mut chrome.paint);
+        let mut pointer = Pointer::new();
+        pointer.at = chrome.area(chrome::Button::Settings).map(|r| r.center());
+        chrome.render(&Value::Null, &hud, size, pointer.at, measure);
+        chrome.finish(None, false);
+        assert_ne!(normal, chrome.paint);
+        let hovered = std::mem::take(&mut chrome.paint);
+        chrome.focus = Some(chrome::Button::Settings);
+        chrome.render(&Value::Null, &hud, size, pointer.at, measure);
+        chrome.finish(None, false);
+        assert_ne!(hovered, chrome.paint);
+
+        let mut request = Presentation {
+            pointer: &pointer,
+            time: 499,
+            notice: None,
+            snapshot: None,
+        };
+        assert!(request.can_reuse(Some(stage), stage, false));
+        assert!(!request.can_reuse(None, stage, false));
+        assert!(!request.can_reuse(Some(stage), stage.expand(1.), false));
+        assert!(!request.can_reuse(Some(stage), stage, true));
+        assert_eq!(request.message(&chrome), None);
+        request.time = 500;
+        assert_eq!(request.message(&chrome), Some("Settings"));
+        request.notice = Some("Saved");
+        assert_eq!(request.message(&chrome), Some("Saved"));
+        assert!(!request.can_reuse(Some(stage), stage, false));
+        request.notice = None;
+        request.snapshot = Some(Path::new("map.png"));
+        assert!(!request.can_reuse(Some(stage), stage, false));
     }
 }
