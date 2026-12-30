@@ -1,0 +1,285 @@
+use super::*;
+
+fn store() -> DataStore {
+    tasks_data(json!([
+        {"id":"a","name":"First","objectives":[
+            {"id":"v","type":"visit","text":"Visit","zones":[{"map":"mC","x":0,"z":0}]},
+            {"id":"i","type":"findQuestItem","text":"Item","locs":[{"map":"mC","pts":[[10,0,10]]}]},
+            {"id":"p","type":"plantItem","text":"Plant","zones":[{"map":"mC","x":25,"z":25}]}
+        ]},
+        {"id":"b","needs":["a"],"objectives":[]},
+        {"id":"c","needs":["b"],"objectives":[]},
+        {"id":"d","objectives":[]},
+        {"id":"e","needs":["d"],"objectives":[]},
+        {"id":"r","restartable":true,"objectives":[]}
+    ]))
+}
+
+fn event(id: &str, kind: &str, t: i64) -> Value {
+    json!({"kind":"quest","type":kind,"id":id,"t":t})
+}
+
+#[test]
+fn replay_tracks_profiles_failed_and_completed_quests_separately() {
+    let store = store();
+    let mut q = Quests::default();
+    let mode = q.rebuild(
+        &store,
+        &[
+            event("a", "started", 1),
+            event("b", "started", 2),
+            event("a", "finished", 3),
+            event("b", "failed", 4),
+            json!({"kind":"mode","mode":"Pve"}),
+            event("c", "started", 5),
+        ],
+    );
+    assert_eq!(mode, "Pve");
+    let mut user = json!({});
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["active"], json!([]));
+    assert_eq!(p["completed"], json!(["a"]));
+    assert_eq!(
+        q.payload(&store, &mut user, "Pve", "customs")["active"],
+        json!(["c"])
+    );
+    assert_eq!(
+        q.summary()["Regular"],
+        json!({"active":0,"completed":1,"failed":1,"wipeAt":0})
+    );
+    assert_eq!(q.rebuild(&store, &[]), "Regular");
+    assert_eq!(q.summary(), json!({}));
+}
+
+#[test]
+fn duplicate_messages_dailies_and_restarts_do_not_wipe_other_quests() {
+    let store = store();
+    let mut q = Quests::default();
+    let mut first = event("a", "started", 1);
+    first["msgId"] = "m1".into();
+    q.rebuild(
+        &store,
+        &[
+            first.clone(),
+            event("d", "started", 2),
+            event("daily", "started", 3),
+            event("daily", "started", 4),
+            event("r", "started", 5),
+            event("r", "started", 6),
+        ],
+    );
+    assert!(!q.apply(&first, "Regular"));
+    assert_eq!(q.summary()["Regular"]["active"], 4);
+    let mut user = json!({"manual":{"Regular":{"e":{"on":true,"t":7}}},
+        "done":{"Regular":{"v":3}},"auto":{"Regular":{"i":{"how":"visited","t":2}}},
+        "checked":{"Regular":{"p":{"keys":["1:2"],"t":4}}}});
+    assert_eq!(
+        q.payload(&store, &mut user, "Regular", "customs")["active"],
+        json!(["a", "d", "r", "e"])
+    );
+    assert!(q.apply(&event("a", "finished", 8), "Regular"));
+    assert!(q.apply(&event("a", "started", 9), "Regular"));
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["active"], json!(["a"]));
+    assert_eq!(q.summary()["Regular"]["wipeAt"], 9);
+    for name in ["manual", "done", "auto", "checked"] {
+        assert_eq!(user[name]["Regular"], json!({}));
+    }
+}
+
+#[test]
+fn manual_status_yields_to_newer_game_events_and_ticks_expire_on_reacceptance() {
+    let store = store();
+    let mut q = Quests::default();
+    let mut user = json!({});
+    q.rebuild(&store, &[event("a", "started", 10)]);
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "quest-active",
+        "a",
+        &json!(false),
+        20
+    ));
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "quest-active",
+        "d",
+        &json!(true),
+        20
+    ));
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "objective-done",
+        "v",
+        &json!(true),
+        21
+    ));
+    assert_eq!(
+        q.payload(&store, &mut user, "Regular", "customs")["active"],
+        json!(["d"])
+    );
+    q.apply(&event("d", "finished", 30), "Regular");
+    q.apply(&event("a", "failed", 31), "Regular");
+    q.apply(&event("a", "started", 32), "Regular");
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["active"], json!(["a"]));
+    assert_eq!(p["completed"], json!(["d"]));
+    assert_eq!(p["done"], json!([]));
+    assert_eq!(user["manual"]["Regular"], json!({}));
+    assert_eq!(q.summary()["Regular"]["wipeAt"], 0);
+}
+
+#[test]
+fn prerequisites_imply_missing_finishes_only_for_later_followups() {
+    let store = store();
+    let mut q = Quests::default();
+    q.rebuild(
+        &store,
+        &[
+            event("a", "started", 1),
+            event("e", "started", 2),
+            event("c", "started", 5),
+            event("d", "started", 6),
+        ],
+    );
+    let mut user = json!({});
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["completed"], json!(["a"]));
+    assert_eq!(p["active"], json!(["e", "c", "d"]));
+    q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "quest-active",
+        "a",
+        &json!(true),
+        50,
+    );
+    assert_eq!(
+        q.payload(&store, &mut user, "Regular", "customs")["active"],
+        json!(["e", "c", "d", "a"])
+    );
+}
+
+#[test]
+fn auto_ticks_place_checks_manual_timers_and_retractions_round_trip() {
+    let store = store();
+    let mut q = Quests::default();
+    let mut user = json!({});
+    q.rebuild(&store, &[event("a", "started", 10)]);
+    let leg = |x: i32, t0: i64, t1: i64| {
+        json!({"watched":true,"trusted":true,"err":0,"points":[
+            {"x":x,"y":0,"z":x,"t":t0,"slack":0,"real":true},{"x":x,"y":0,"z":x,"t":t1,"slack":0,"real":true}
+        ]})
+    };
+    let apply = |q: &mut Quests, user: &mut Value, leg: Value| {
+        q.on_leg(&store, user, "Regular", "customs", &leg)
+    };
+    assert_eq!(
+        apply(&mut q, &mut user, leg(0, 100, 200)).as_deref(),
+        Some("Visited: First – Visit")
+    );
+    assert_eq!(
+        apply(&mut q, &mut user, leg(10, 1000, 4000)).as_deref(),
+        Some("")
+    );
+    assert_eq!(apply(&mut q, &mut user, leg(10, 4000, 5000)), None);
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["auto"], json!({"v":"visited"}));
+    assert_eq!(p["checked"], json!({"i":["10:10"]}));
+    for id in ["i", "v"] {
+        q.edit(
+            &store,
+            &mut user,
+            "Regular",
+            "objective-done",
+            id,
+            &json!(false),
+            5100,
+        );
+    }
+    assert_eq!(apply(&mut q, &mut user, leg(0, 4000, 5000)), None);
+    assert_eq!(apply(&mut q, &mut user, leg(10, 4000, 5000)), None);
+    for bad in [json!(-1), json!(601), json!(1.5), json!("15")] {
+        assert!(!q.edit(&store, &mut user, "Regular", "plant-time", "p", &bad, 5200));
+    }
+    assert!(!q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "plant-time",
+        "unknown",
+        &json!(12),
+        5200
+    ));
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "plant-time",
+        "p",
+        &json!(12),
+        5200
+    ));
+    q.reset_progress();
+    assert_eq!(apply(&mut q, &mut user, leg(25, 6000, 17000)), None);
+    assert_eq!(
+        apply(&mut q, &mut user, leg(25, 17000, 18000)).as_deref(),
+        Some("Placed: First – Plant")
+    );
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["done"], json!(["p"]));
+    assert_eq!(p["auto"], json!({"p":"planted"}));
+    assert_eq!(p["checked"], json!({}));
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "plant-time",
+        "p",
+        &json!(0),
+        19000
+    ));
+    assert_eq!(user["plantTimes"]["Regular"], json!({}));
+}
+
+#[test]
+fn route_picks_are_per_profile_and_raid_consumables_are_unpacked() {
+    let store = store();
+    let mut q = Quests::default();
+    let mut user = json!({});
+    for (mode, pick) in [("Pve", "in"), ("Regular", "out")] {
+        assert!(q.edit(&store, &mut user, mode, "route-pick", "d", &json!(pick), 10));
+    }
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "route-pick",
+        "d",
+        &Value::Null,
+        11
+    ));
+    assert_eq!(user["routePick"], json!({"Pve":{"d":"in"},"Regular":{}}));
+    for id in ["i:marker", "k:key", "i:food"] {
+        assert!(q.edit(&store, &mut user, "Pve", "packed", id, &json!(true), 20));
+    }
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Pve",
+        "packed",
+        "i:food",
+        &json!(false),
+        25
+    ));
+    assert_eq!(user["packed"], json!({"i:marker":20,"k:key":20}));
+    unpack_used(&mut user);
+    assert_eq!(user["packed"], json!({"k:key":20}));
+}
