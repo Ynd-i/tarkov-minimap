@@ -431,6 +431,39 @@ test('panning one pixel inside the frame keeps the visible name and exit number 
   assert.equal(view.friends[0].name.textContent, 'K4 Kai 56s ago');
 });
 
+test('a stale arrow and its age clear a live teammate at the edge', () => {
+  const { view } = edgeView();
+  view.items = [];
+  const [old] = view.friends;
+  const live = { ...old, name: { style: {} }, label: 'B2 Bert ▼ 42 m', edge: 'B2▼ 42', v: 120, z: 120 };
+  view.friends.push(live);
+  Object.assign(old, { stale: true, v: 120, z: 120 });
+  for (const [x, other, clearance] of [[5, 19, 15], [-22, 43, 12]]) {
+    old.u = old.x = x;
+    live.u = live.x = other;
+    view.placeLabels();
+    assert.equal(view.edgesEl.textContent, 'K4 56s ago');
+    assert.equal(live.name.hidden, false);
+    const y = parseFloat(view.edgesEl.children[0].style.top);
+    assert.ok(Math.abs(y - 120) >= clearance, `arrow at y=${y} covers B2 at x=${other}`);
+  }
+});
+
+test('a panned squad arrow keeps its age clear of a numbered exit dot', () => {
+  const { view, gate, lbl } = edgeView();
+  view.opts.follow = false;
+  Object.assign(view.friends[0], { u: -22, x: -22, v: 120.5, z: 120.5 });
+  Object.assign(gate, { u: 43, x: 43, v: 120.5, z: 120.5 });
+  view.placeLabels();
+  assert.equal(view.edgesEl.textContent, 'K4 56s ago');
+  assert.equal(lbl['mm-hide'], false);
+  const y = parseFloat(view.edgesEl.children[0].style.top);
+  assert.ok(Math.abs(y - 120.5) >= 12, `age at y=${y} covers EX2`);
+  gate.v = gate.z = 160;
+  view.placeLabels();
+  assert.equal(view.edgesEl.children[0].style.top, '120.5px');
+});
+
 test('panned offscreen arrows clear the player and stay near their markers', () => {
   const { view, check } = edgeView();
   view.opts.follow = false;
