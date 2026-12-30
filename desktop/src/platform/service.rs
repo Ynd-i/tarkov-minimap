@@ -215,6 +215,7 @@ impl App<'_> {
             .data
             .attach_drawing(&mut self.session.ui["bundle"], &key)
         {
+            self.tray_buildings = None;
             self.session.sync_view(&mut self.view, t);
             self.redraw = true;
             if let Some(display) = self.display.as_mut() {
@@ -483,10 +484,17 @@ impl App<'_> {
         }
         if t >= self.timers.indoor {
             self.timers.indoor = t + 500;
-            if let Some(display) = &self.display {
-                if self.view.watching_buildings()
-                    && self.view.indoor_check(display.scene.inside(&self.view), t)
-                {
+            if self.view.watching_buildings() {
+                let hit = if let Some(display) = &self.display {
+                    Some(display.scene.inside(&self.view))
+                } else if self.view.camera().is_some_and(|c| c.use_svg) && !self.window.visible() {
+                    self.tray_buildings
+                        .get_or_insert_with(|| TrayBuildings::load(&self.session.ui["bundle"]))
+                        .sample(&self.view)
+                } else {
+                    Some(false)
+                };
+                if hit.is_some_and(|inside| self.view.indoor_check(inside, t)) {
                     self.zooms += 1;
                     self.redraw = true;
                 }

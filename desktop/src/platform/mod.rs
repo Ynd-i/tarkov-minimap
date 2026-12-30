@@ -14,7 +14,7 @@ mod system;
 mod window;
 
 use crate::{
-    imagery::{tiles::Cache, Downloads},
+    imagery::{scene::TrayBuildings, tiles::Cache, Downloads},
     layout::{MapView, Point, Rect},
     panels::{Panel, Panels},
     party::Party,
@@ -53,6 +53,7 @@ fn text(v: &Value) -> &str {
 struct App<'a> {
     options: &'a Options,
     display: Option<Display>,
+    tray_buildings: Option<TrayBuildings>,
     window: Window,
     session: Session,
     view: MapView,
@@ -166,6 +167,7 @@ impl<'a> App<'a> {
         let mut app = Self {
             options,
             display: None,
+            tray_buildings: None,
             window,
             session,
             view: MapView::default(),
@@ -230,6 +232,9 @@ impl<'a> App<'a> {
         self.view.resize(size.width(), size.height());
         let reload = self.session.sync(self.panels.open() == Some(Panel::Quests));
         self.session.sync_view(&mut self.view, ticks());
+        if reload || !self.view.watching_buildings() {
+            self.tray_buildings = None;
+        }
         if reload {
             if let Some(renderer) = self.display.as_mut() {
                 renderer.reset_map(&self.window, &self.session.ui);
@@ -253,7 +258,11 @@ impl<'a> App<'a> {
         self.cancel_drag();
         self.window.release_pointer();
         self.window.hide();
-        self.display = None;
+        if let Some(mut display) = self.display.take() {
+            if self.view.watching_buildings() {
+                self.tray_buildings = display.scene.take_buildings();
+            }
+        }
         self.timers.animate = i64::MAX;
         self.pointer = Pointer::new();
     }
@@ -269,6 +278,7 @@ impl<'a> App<'a> {
             self.session.preview_route(k);
         }
         if self.display.is_none() {
+            self.tray_buildings = None;
             let display = Display::new(&self.window, self.cache.clone(), &self.session.ui)?;
             self.session.ui["status"]["softwareRendering"] = display.device.software.into();
             self.display = Some(display);

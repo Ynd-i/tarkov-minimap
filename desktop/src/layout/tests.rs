@@ -301,6 +301,27 @@ fn pan_uses_a_four_pixel_threshold_and_resumes_follow_in_raid_only() {
 }
 
 #[test]
+fn browsing_a_different_map_preserves_the_original_pan_deadline() {
+    let mut s = state();
+    let mut v = view(&s, 400., 320.);
+    v.center_on(30., 50., NOW);
+    for (delta, key) in [(500, "woods"), (1000, "customs")] {
+        s["map"]["key"] = key.into();
+        s["bundle"]["key"] = key.into();
+        v.sync(&s, NOW + delta);
+        assert!(!v.following());
+    }
+    assert!(!frame(&mut v, NOW + 7999).hud.follow);
+    assert!(frame(&mut v, NOW + 8000).hud.follow);
+    v.center_on(30., 50., NOW + 9000);
+    s["settings"]["autoZoom"] = false.into();
+    v.sync(&s, NOW + 9500);
+    s["settings"]["autoZoom"] = true.into();
+    v.sync(&s, NOW + 10000);
+    assert!(v.following());
+}
+
+#[test]
 fn wheel_requires_actual_recent_pointer_motion_and_preserves_cursor_when_browsing() {
     let mut v = view(&state(), 400., 300.);
     let point = Point::new(40., 55.);

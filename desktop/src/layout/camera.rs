@@ -370,6 +370,11 @@ impl MapView {
             fitted: true,
             follow_ppm: saved_ppm,
             mouse: self.nav.mouse,
+            look_until: if self.overview() {
+                None
+            } else {
+                self.nav.look_until
+            },
             started: self.nav.started,
             ..Default::default()
         };

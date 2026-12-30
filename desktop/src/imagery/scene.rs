@@ -118,6 +118,57 @@ struct Placement {
     opacity: f32,
 }
 
+fn inside(view: &MapView, hit: Option<&Indoors>) -> bool {
+    let (Some(camera), Some(p), Some(hit)) = (view.camera(), view.player_map(), hit) else {
+        return false;
+    };
+    let r = camera.svg_rect;
+    camera.use_svg && hit.contains((p.x - r.x0) / r.width(), (p.y - r.y0) / r.height())
+}
+
+/// Retain just the ground-level building paths while in the tray. Entering
+/// and leaving a building can be independent, so sampling only on restore
+/// would lose a crossing that happened entirely while hidden.
+pub enum TrayBuildings {
+    Loading(mpsc::Receiver<Option<Indoors>>),
+    Ready(Option<Indoors>),
+}
+
+impl TrayBuildings {
+    /// A startup in the tray may never have created a graphics device.
+    /// Resolve vector fills once, off the UI thread, without rendering tiles.
+    pub fn load(bundle: &Value) -> Self {
+        let Some(svg) = bundle["svg"].as_str() else {
+            return Self::Ready(None);
+        };
+        let svg = svg.to_owned();
+        let def = bundle["def"].clone();
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let hit = Drawing::parse(&svg, &def).and_then(|drawing| {
+                let tree = drawing.render_tree(&[]).ok()?;
+                Some(drawing.indoors(&tree))
+            });
+            let _ = send.send(hit);
+        });
+        Self::Loading(receive)
+    }
+
+    pub fn sample(&mut self, view: &MapView) -> Option<bool> {
+        let hit = match self {
+            Self::Ready(hit) => return Some(inside(view, hit.as_ref())),
+            Self::Loading(receiver) => match receiver.try_recv() {
+                Ok(hit) => hit,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            },
+        };
+        let sample = inside(view, hit.as_ref());
+        *self = Self::Ready(hit);
+        Some(sample)
+    }
+}
+
 pub struct Scene<B> {
     cache: Cache,
     grid: Grid,
@@ -153,12 +204,11 @@ impl<B> Scene<B> {
     }
 
     pub fn inside(&self, view: &MapView) -> bool {
-        let (Some(camera), Some(p), Some(hit)) = (view.camera(), view.player_map(), &self.hit)
-        else {
-            return false;
-        };
-        let r = camera.svg_rect;
-        camera.use_svg && hit.contains((p.x - r.x0) / r.width(), (p.y - r.y0) / r.height())
+        inside(view, self.hit.as_ref())
+    }
+
+    pub fn take_buildings(&mut self) -> Option<TrayBuildings> {
+        self.hit.take().map(|hit| TrayBuildings::Ready(Some(hit)))
     }
 
     pub fn clear(&mut self) {
@@ -490,6 +540,48 @@ mod tests {
     }
 
     #[test]
+    fn a_crossing_in_the_tray_keeps_one_way_zoom_without_rendering() {
+        let bundle = json!({
+            "key":"city",
+            "def":{"bounds":[[-128,-128],[128,128]], "svgLayer":"ground"},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <g id="ground" class="building"><rect x="108" y="108" width="40" height="40"/></g>
+            </svg>"#
+        });
+        let mut view = MapView::default();
+        view.resize(320., 320.);
+        view.sync(
+            &json!({
+                "map":{"key":"city","detectedKey":"city"}, "bundle":bundle,
+                "settings":{"raidView":160,"indoorZoom":true,"outdoorZoom":false,"follow":true},
+                "raid":{"key":"city","startT":1}, "player":{"x":70,"z":0,"t":2}
+            }),
+            2,
+        );
+        assert!(view.watching_buildings());
+        assert_eq!(view.ppm(), 2.);
+        let mut tray = TrayBuildings::load(&bundle);
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tray.sample(&view).is_none() {
+            assert!(
+                std::time::Instant::now() < limit,
+                "tray building data timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for (i, x) in [0., 0., 0., 70., 70., 70.].into_iter().enumerate() {
+            view.live_position(x, 0., 1.);
+            let hit = tray.sample(&view).unwrap();
+            assert_eq!(hit, x == 0.);
+            assert_eq!(view.indoor_check(hit, 500 + i as i64 * 500), i == 2);
+        }
+        let first = view.frame(4000, false, None, |_, _| 20.);
+        assert!(!first.hud.indoor);
+        assert_eq!(first.hud.span, 96.);
+        assert!((view.ppm() - 320. / 96.).abs() < 1e-8);
+    }
+
+    #[test]
     fn idle_layers_can_change_at_the_first_tile_retry() {
         let mut scene = Scene::<()>::new(&Value::Null, cache(), Arc::new(|| {}));
         assert!(!scene.retry_due(1000));
@@ -775,6 +867,9 @@ mod tests {
         update(&mut scene, &view);
         assert!(scene.inside(&view));
         assert_eq!(scene.images().next().unwrap().0, &[0, 0, 255, 255]);
+        let mut tray = scene.take_buildings().unwrap();
+        assert_eq!(tray.sample(&view), Some(true));
+        assert!(scene.take_buildings().is_none());
         wait(); // Ground tile is queued when the user changes floor.
         view.set_floor(0, false);
         update(&mut scene, &view);
