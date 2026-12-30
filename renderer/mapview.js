@@ -473,7 +473,7 @@
         if (!p) { f.name.hidden = true; continue; }
         let box = MMFriends.nameBox(p, f.labelWidth, w, bottom, placed);
         const label = box ? f.label : f.edge;
-        if (!box) box = MMFriends.nameBox(p, f.shortWidth, w, bottom, placed);
+        if (!box) box = MMFriends.nameBox(p, f.shortWidth, w, bottom, placed, 12, true);
         f.name.hidden = !box;
         if (!box) continue;
         placed.push(box);
@@ -956,7 +956,7 @@
             if (r) break;
           }
           if (!r && it.ex) {
-            r = MMFriends.nameBox(sp, 2 * half, W, bottom, placed, 14);
+            r = MMFriends.nameBox(sp, 2 * half, W, bottom, placed, 14, true);
             if (r) {
               dx = r.x0 + half - sp.x;
               labelTop = Math.round(r.y0 - sp.y) + 'px';
