@@ -34,6 +34,7 @@ fn fixture(root: &Path, cache: Option<&Path>) {
     let mut settings = json!({
         "raidView":160, "show":{"future":true}, "manualMap":"removed", "liveGeometry":false,
         "exitRead":false, "zoom":{"factory":1.25}, "renderOnCpu":false,
+        "walkSpeed":0, "sprintSpeed":0,
         "autoZoom":true, "zoomOnStart":true, "outdoorZoom":true, "zoomOnEnd":false, "autoShotKey":""
     });
     if let Some(cache) = cache {

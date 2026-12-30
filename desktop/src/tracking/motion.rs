@@ -2,8 +2,8 @@
 //! after capture, splits a straddling step and replays against the new fix.
 use super::controls::{Action, Behavior, AIM};
 use super::facing::{Counts, Facing, Mode};
-use super::geometry::{Assist, Guidance};
 use super::learning::{Learning, Portion, CROUCH, SPRINT, WALK};
+use super::solid::Assist;
 use super::walls::Walls;
 use super::{Fix, Xz};
 use serde::Serialize;
@@ -22,6 +22,7 @@ const JUMP: u32 = 256;
 const SPRINT_DELAY_MS: i64 = 150;
 const SPRINT_SIDE: f64 = 0.4;
 const HISTORY_MS: i64 = 20000;
+const VAULT_MS: i64 = 1500;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Parts {
@@ -56,7 +57,6 @@ pub struct Check {
     pub parts: Parts,
     pub collided: bool,
     pub assisted: bool,
-    pub departed: Option<bool>,
     pub sprint_ended: bool,
 }
 
@@ -69,18 +69,6 @@ struct Run {
     winded: f64,
     odd: f64,
     assist: Option<Assist>,
-}
-
-impl Run {
-    fn guidance(&self, jumping: bool) -> Guidance {
-        Guidance {
-            previous: self.assist,
-            length: self.length,
-            doubt: self.parts.speed + 0.5 * self.parts.turn,
-            blind: self.parts.blind != 0.0,
-            jumping,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -119,6 +107,8 @@ struct Step {
     sprint: Option<Sprint>,
     counts: Counts,
     unit: Xz,
+    // Kept so that a step is undone at the speed it was made with.
+    speed: f64,
     turn: f64,
     blind: bool,
     extra: f64,
@@ -200,9 +190,11 @@ pub(super) struct Motion {
 
 impl Motion {
     pub fn new(saved: &Value, walls: Walls) -> Self {
+        let mut learning = Learning::new(&saved["motion"]);
+        learning.configure(saved);
         Self {
             facing: Facing::new(saved["facing"]["k"].as_f64()),
-            learning: Learning::new(&saved["motion"]),
+            learning,
             walls,
             controls: Behavior::default(),
             stance: Stance::Stand,
@@ -248,6 +240,7 @@ impl Motion {
         if settings["liveMove"] == false && self.keys != 0 {
             self.keys(0, self.last.unwrap_or_default(), false);
         }
+        self.learning.configure(settings);
         self.configure_geometry(settings, false);
     }
 
@@ -554,7 +547,7 @@ impl Motion {
                 self.hist_from = Some(t);
                 self.steps.clear();
                 if self.pos.is_some() {
-                    self.run.parts.blind += self.learning.speed[kind] * dt.min(60.0);
+                    self.run.parts.blind += self.learning.speed(kind) * dt.min(60.0);
                 }
             }
             return;
@@ -581,7 +574,7 @@ impl Motion {
             self.breath += dt;
             if self.breath > 15.0 {
                 step.winded = true;
-                step.extra = (self.learning.speed[SPRINT] - self.learning.speed[WALK]) * dt;
+                step.extra = (self.learning.speed(SPRINT) - self.learning.speed(WALK)) * dt;
             }
         }
         while self
@@ -604,8 +597,9 @@ impl Motion {
         self.steps.push_back(step);
     }
 
-    fn jumping(&self, jump: bool, jumped_at: Option<i64>) -> bool {
-        jump || jumped_at.zip(self.anchor).is_some_and(|(t, f)| t >= f.t)
+    /// The player may be up on or over something low.
+    fn jumping(t: i64, jump: bool, jumped_at: Option<i64>) -> bool {
+        jump || jumped_at.is_some_and(|at| (0..=VAULT_MS).contains(&t.saturating_sub(at)))
     }
 
     fn apply(&mut self, step: &mut Step, undo: bool) {
@@ -613,7 +607,10 @@ impl Motion {
             return;
         };
         let sign = if undo { -1.0 } else { 1.0 };
-        let speed = self.learning.speed[step.kind];
+        if !undo {
+            step.speed = self.learning.speed(step.kind);
+        }
+        let speed = step.speed;
         let distance = sign * speed * step.dt * step.pace;
         if step.pace < 1.0 {
             self.run.odd += sign * step.dt;
@@ -626,8 +623,8 @@ impl Motion {
             if !undo {
                 let end = if self.walls.guided() {
                     step.before_assist = self.run.assist;
-                    let ctx = self.run.guidance(self.jumping(step.jump, step.jumped_at));
-                    self.run.assist = self.walls.guide(pos, delta, ctx);
+                    let jumping = Self::jumping(step.t, step.jump, step.jumped_at);
+                    self.run.assist = self.walls.guide(pos, delta, self.run.assist, jumping);
                     None
                 } else {
                     self.walls.constrain(pos, delta)
@@ -712,25 +709,26 @@ impl Motion {
             forward,
             side,
             kind,
-            self.learning.speed[kind] * self.pace(kind),
+            self.learning.speed(kind) * self.pace(kind),
         );
         let Some(pos) = self.pos else {
             return v.point();
         };
         // Check a millisecond of travel so a marker slows only at contact.
         if self.walls.guided() {
-            let ctx = self
-                .run
-                .guidance(self.jumping(self.keys & JUMP != 0, self.jumped_at));
-            let before = ctx.previous.unwrap_or_default().offset;
-            if let Some(after) = self
-                .walls
-                .guide(pos, v * 0.001, ctx)
-                .filter(|a| !a.releasing && !a.done)
-            {
-                return (v + (after.offset - before) * 1000.0).point();
-            }
-            return v.point();
+            let before = self.run.assist;
+            let jumping = Self::jumping(
+                self.last.unwrap_or_default(),
+                self.keys & JUMP != 0,
+                self.jumped_at,
+            );
+            return match self.walls.guide(pos, v * 0.001, before, jumping) {
+                Some(after) => {
+                    let was = before.unwrap_or_default().offset;
+                    (v + (after.offset - was) * 1000.0).point()
+                }
+                None => v.point(),
+            };
         }
         self.walls
             .constrain(pos, v * 0.001)
@@ -738,9 +736,6 @@ impl Motion {
             .point()
     }
 
-    pub fn sync_walls(&mut self) {
-        self.walls.sync(self.run.assist);
-    }
     fn rewind(&mut self, t: i64) -> VecDeque<Step> {
         let first = self.steps.partition_point(|s| s.t <= t);
         let mut late = self.steps.split_off(first);
@@ -804,10 +799,6 @@ impl Motion {
             parts: est.parts,
             collided: self.run.contacts > 0,
             assisted: self.run.assist.is_some_and(|a| a.contact),
-            departed: self
-                .walls
-                .pending()
-                .then(|| self.run.assist.and_then(|a| a.pending) == Some(false)),
             sprint_ended: false,
         };
         if est.r0 > 0.0 && check.moved >= 5.0 && check.secs <= 40.0 {
@@ -818,7 +809,7 @@ impl Motion {
         // tap when a straight stretch fits ordinary running much better.
         let sprint = self.run.portions[SPRINT];
         let walk_distance =
-            said - (self.learning.speed[SPRINT] - self.learning.speed[WALK]) * sprint.unit.length();
+            said - (self.learning.speed(SPRINT) - self.learning.speed(WALK)) * sprint.unit.length();
         if !check.collided
             && new_heading
             && self.controls.sprint_toggle
@@ -878,7 +869,6 @@ impl Motion {
         self.run = Run::default();
         self.replay(&mut late, new_heading);
         self.steps = late;
-        self.sync_walls();
         Some(check)
     }
 

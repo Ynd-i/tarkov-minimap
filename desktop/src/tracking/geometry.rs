@@ -58,7 +58,7 @@ impl Surface {
         self.a.y + s * self.u.y + t * self.v.y
     }
 
-    fn floor_at(&self, p: Xz) -> Option<f64> {
+    pub fn floor_at(&self, p: Xz) -> Option<f64> {
         let area = self.area_squared();
         if area == 0.0 || self.normal.y * self.normal.y < 0.5 * area {
             return None;
@@ -93,6 +93,10 @@ fn camera_floors(index: &mut impl Triangles, fix: Fix) -> io::Result<Option<Came
         }
     })?;
     Ok(nearest.map(|nearest| CameraFloors { nearest, upward }))
+}
+
+pub(super) fn camera_floor(index: &mut impl Triangles, fix: Fix) -> io::Result<Option<f64>> {
+    Ok(camera_floors(index, fix)?.map(|f| f.upward.unwrap_or(f.nearest)))
 }
 
 // Stream clipped edges to either the movement window or the drawing sink.

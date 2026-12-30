@@ -85,6 +85,9 @@ impl Ui<'_> {
             self.toggle("Keep the map centred on me", "follow");
             self.toggle("Turn the map with my view", "rotate");
         }
+        if self.group("Movement speed", true) {
+            self.movement_speed();
+        }
         if self.group("Startup", false) {
             self.toggle(
                 "Show and lock when a raid starts, unlock when it is over",
@@ -102,6 +105,58 @@ impl Ui<'_> {
             self.note("Enter the same invitation code on each minimap to share your own estimated position in raid. It comes from your screenshots and keys and can be a few metres off. Look before you shoot.", MUTED);
             self.note("Three public relays carry the updates (broker.emqx.io, broker.hivemq.com, test.mosquitto.org). The code encrypts positions. Anyone with the code can read them. Relays see your internet address. No position is sent until you create or join an invitation. Leave ends sharing.", MUTED);
         }
+    }
+
+    fn movement_speed(&mut self) {
+        self.speed("Normal speed", "walk", "walkSpeed");
+        self.speed("Sprint speed", "sprint", "sprintSpeed");
+        let s = &self.state["settings"];
+        if num(&s["walkSpeed"]) > 0. || num(&s["sprintSpeed"]) > 0. {
+            self.single_button("Measure automatically", Op::command("autoSpeed", json!([])));
+        }
+        self.note("If your marker runs ahead of you, lower the speed. If it falls behind, raise it. Automatic speeds are measured from your screenshots.", MUTED);
+    }
+
+    fn speed(&mut self, label: &str, id: &str, key: &str) {
+        let motion = &self.state["status"]["motion"];
+        let fixed = num(&self.state["settings"][key]);
+        let now = if fixed > 0. {
+            fixed
+        } else {
+            num(&motion["using"][id])
+        };
+        let shown = if fixed > 0. {
+            format!("{fixed:.1} m/s")
+        } else {
+            format!("{now:.1} auto")
+        };
+        let [low, high] = crate::tracking::speed_range(id == "sprint");
+        let r = self.labeled_field(label, 126.);
+        self.center(
+            r.expand(-4.),
+            &shown,
+            NORMAL,
+            if fixed > 0. { TEXT } else { MUTED },
+        );
+        for (x, sign, change, name) in [
+            (r.x0, "−", -0.1, "slower"),
+            (r.x1 - 26., "+", 0.1, "faster"),
+        ] {
+            let next = ((now + change) * 10.).round() / 10.;
+            self.step_button(
+                box_at(x, r.y0, 26., r.height()),
+                sign,
+                &format!("{label}: {name}"),
+                Op::set(key, next.clamp(low, high)),
+            );
+        }
+    }
+
+    fn step_button(&mut self, r: Rect, sign: &str, title: &str, op: Op) {
+        let hovered = self.hovered(r);
+        self.panel(r, 5., RAISE, if hovered { ACCENT } else { LINE });
+        self.center(r, sign, BOLD, TEXT);
+        self.hit(r, title, op);
     }
 
     fn raid_zoom(&mut self) {
@@ -398,12 +453,12 @@ impl Ui<'_> {
         if self.group("Local walls", false) {
             self.toggle("Use local walls to guide my marker", "liveGeometry");
             self.toggle(
-                "Draw wall outlines within 16 m of my last fix",
+                "Draw the walls that stop my marker, within 16 m of my last fix",
                 "show.walls",
             );
             self.geometry_status();
             self.dir_pair("geometry", "Auto");
-            self.note("Uses the last confirmed floor. The marker slides along walls and adjusts by up to 1.5 m. Doors, vaults and stairs can still fool it. A fresh screenshot resets the estimate.", MUTED);
+            self.note("Walls and other large obstacles stop your marker. It slides along them and looks for a doorway nearby. Small objects and doors are ignored. If you walk on for 6 m, it takes the way as open and follows. A fresh screenshot resets the estimate.", MUTED);
         }
         if self.group("Automatic screenshots", false) {
             self.automatic_screenshots();

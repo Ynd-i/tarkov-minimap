@@ -442,27 +442,6 @@ pub(super) mod tests {
             fs::write(index, meta).unwrap();
         }
 
-        pub fn write_factory(&self, triangles: &[Tri]) {
-            let points: Vec<_> = triangles
-                .iter()
-                .flatten()
-                .map(|p| [p.pos.x as f32, p.y as f32, p.pos.z as f32])
-                .collect();
-            let count = triangles.len() as u32;
-            let faces: Vec<_> = (0..count)
-                .map(|id| [3 * id, 3 * id + 1, 3 * id + 2])
-                .collect();
-            self.write(
-                "factory",
-                &points,
-                &faces,
-                &[(GLOBAL, (0..count).collect())],
-            );
-            let manifest = serde_json::json!({"format":"TGEO","version":1,"synthetic":false,"maps":{"factory":{
-                "vertices":points.len(),"triangles":faces.len(),"status":"exported"}}});
-            fs::write(self.0.join("manifest.json"), manifest.to_string()).unwrap();
-        }
-
         pub fn factory(&self) {
             self.write(
                 "factory",

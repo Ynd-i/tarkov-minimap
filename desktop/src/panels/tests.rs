@@ -66,7 +66,7 @@ fn data() -> Value {
             "controlsPath":"X:\\Game\\Control.ini","exitRead":{"on":true,"key":"O","double":true,"shots":true,
                 "last":{"state":"unknown","text":"Read was incomplete","t":NOW}},
             "facing":{"on":true,"helper":"listening","calibrated":true,"lastError":2.5},
-            "motion":{"on":true,"speeds":{"sprint":6.2},"check":{"off":5,"moved":25},"ring":0.96},
+            "motion":{"on":true,"speeds":{"sprint":6.2},"using":{"walk":3.0,"sprint":6.2},"check":{"off":5,"moved":25},"ring":0.96},
             "corrections":{"checks":20,"last":{"t":NOW-10,"why":"aim","facingOff":-31,"whyPos":"slower","off":7},"causes":{"pos:slower":3,"heading:aim":2}},
             "geometry":{"count":2,"preset":"city-day","partial":true,"state":"active","root":"X:\\Maps"},
             "pack":{"on":true,"key":"Z","double":true},"autoShot":{"on":true,"key":"F9","keys":["F9","F12"],"state":"front","taken":4},
@@ -738,6 +738,9 @@ fn settings_cover_all_toggles_options_and_folders() {
     }
     for control in &controls {
         match &control.op {
+            Op::Run(Action::Set(k, v)) if k.ends_with("Speed") => {
+                assert!(v.is_f64() && setting(&s, k).is_number());
+            }
             Op::Run(Action::Set(k, v)) => {
                 assert_eq!(
                     *v,
@@ -917,7 +920,7 @@ fn settings_cover_all_toggles_options_and_folders() {
     let f = frame(&mut m, &s, ROOM);
     for unavailable in [
         "Measure again",
-        "Draw wall outlines within 16 m of my last fix",
+        "Draw the walls that stop my marker, within 16 m of my last fix",
         "Update now",
     ] {
         assert!(!f.hits.iter().any(|h| h.title == unavailable));
@@ -1083,6 +1086,33 @@ fn hotkeys_require_modifiers_except_function_keys_and_numpad() {
     assert_eq!(m.open(), Some(Panel::Settings));
     key(&mut m, "Escape");
     assert!(m.open().is_none());
+}
+
+#[test]
+fn movement_speeds_step_from_the_measured_value_and_return_to_automatic() {
+    let mut s = data();
+    let mut m = panel(Panel::Settings);
+    let set = |key: &str, v: f64| vec![Action::Set(key.into(), json!(v))];
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("3.0 auto") && body.contains("6.2 auto"));
+    assert_eq!(
+        click(&mut m, &s, "Normal speed: slower"),
+        set("walkSpeed", 2.9)
+    );
+    assert_eq!(
+        click(&mut m, &s, "Sprint speed: faster"),
+        set("sprintSpeed", 6.3)
+    );
+    s["settings"]["walkSpeed"] = json!(1.0);
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("1.0 m/s"));
+    assert_eq!(
+        click(&mut m, &s, "Normal speed: slower"),
+        set("walkSpeed", 1.0)
+    );
+    assert_eq!(
+        click(&mut m, &s, "Measure automatically"),
+        command("autoSpeed", json!([]))
+    );
 }
 
 #[test]

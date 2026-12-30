@@ -1,6 +1,7 @@
-//! Manual obstacles are authoritative. Indexed geometry is a bounded
-//! correction to the marker and cannot train speed or stop a sprint.
-use super::geometry::{outlines, Assist, Guidance, Guide, R};
+//! Manual obstacles are authoritative. Indexed geometry moves only the
+//! marker and cannot train speed or stop a sprint.
+use super::geometry::{camera_floor, R};
+use super::solid::{outlines, Assist, Solid};
 use super::tgeo::{invalid, paths, Index};
 use super::{Fix, Xz};
 use serde::{Deserialize, Serialize, Serializer};
@@ -55,6 +56,9 @@ pub fn event_base(preset: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// Standing camera height, for places where the export has no floor.
+const EYES: f64 = 1.6;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MapRow {
@@ -369,7 +373,7 @@ pub(super) struct Walls {
     reader: Option<Index>,
     manual: Manual,
     boxes: Vec<Bounds>,
-    guide: Option<Guide>,
+    guide: Option<Solid>,
     fix: Option<Fix>,
     layers: Layers,
 }
@@ -468,7 +472,7 @@ impl Walls {
         self.state = "error";
     }
 
-    fn load_guide(&mut self, fix: Fix, photo: bool) -> io::Result<Option<Guide>> {
+    fn load_guide(&mut self, fix: Fix, photo: bool) -> io::Result<Option<Solid>> {
         let Some((files, preset)) = self.files.as_ref().zip(self.active_preset.as_deref()) else {
             return Ok(None);
         };
@@ -478,7 +482,13 @@ impl Walls {
         if self.reader.is_none() {
             self.reader = Some(row.open(&files.root, preset)?);
         }
-        Guide::start(self.reader.as_mut().unwrap(), fix, photo)
+        // A screenshot holds the camera's height, the game log the feet's.
+        let floor = if photo {
+            camera_floor(self.reader.as_mut().unwrap(), fix)?.unwrap_or(fix.y - EYES)
+        } else {
+            fix.y
+        };
+        Ok(Some(Solid::new(floor)))
     }
 
     // Only call after accepting a timestamp and rewinding the previous fix.
@@ -510,8 +520,6 @@ impl Walls {
                 self.guide = guide;
                 self.state = if self.reader.is_none() {
                     "missing"
-                } else if self.guide.is_none() || self.pending() {
-                    "uncertain"
                 } else {
                     "active"
                 };
@@ -524,36 +532,24 @@ impl Walls {
     pub fn guided(&self) -> bool {
         self.guide.is_some()
     }
-    pub fn pending(&self) -> bool {
-        self.guide.as_ref().is_some_and(Guide::pending)
-    }
     pub fn constrain(&self, pos: Xz, delta: Xz) -> Option<Xz> {
         constrain(&self.boxes, pos, delta)
     }
 
-    pub fn guide(&mut self, pos: Xz, delta: Xz, ctx: Guidance) -> Option<Assist> {
+    pub fn guide(
+        &mut self,
+        pos: Xz,
+        delta: Xz,
+        previous: Option<Assist>,
+        jumping: bool,
+    ) -> Option<Assist> {
         let guide = self.guide.as_mut()?;
-        match guide.step(self.reader.as_mut()?, pos, delta, ctx) {
-            Ok(assist) => assist,
+        match guide.step(self.reader.as_mut()?, pos, delta, previous, jumping) {
+            Ok(assist) => Some(assist),
             Err(e) => {
                 self.fail(e);
                 None
             }
-        }
-    }
-
-    pub fn sync(&mut self, assist: Option<Assist>) {
-        if !self.pending() {
-            return;
-        }
-        let state = if assist.and_then(|a| a.pending) == Some(false) {
-            "active"
-        } else {
-            "uncertain"
-        };
-        if self.state != state {
-            self.state = state;
-            self.update_layer();
         }
     }
 
@@ -671,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn publishes_only_a_cleared_camera_floor_and_drops_stale_work() {
+    fn a_new_fix_drops_outlines_still_being_drawn() {
         let f = Fixture::new();
         f.factory();
         let mut w = Walls::new(
@@ -684,30 +680,10 @@ mod tests {
             y: 1.5,
             ..Fix::default()
         };
-        w.select(fix, false);
-        assert_eq!(w.status()["state"], "uncertain");
         w.select(fix, true);
         assert_eq!(w.status()["state"], "active");
         assert_eq!(w.status()["partial"], true);
-        w.select(Fix { z: 0.96, ..fix }, true);
-        assert!(w.pending());
-        assert_eq!(w.status()["state"], "uncertain");
-        assert!(w.layer().is_none());
-        let start = Xz::new(0.0, 0.96);
-        let a = w.guide(start, Xz::new(0.0, -0.15), Guidance::default());
-        w.sync(a);
-        assert_eq!(w.state, "uncertain");
-        let b = w.guide(
-            Xz::new(0.0, 0.81),
-            Xz::new(0.0, -0.15),
-            Guidance {
-                previous: a,
-                length: 0.15,
-                ..Guidance::default()
-            },
-        );
-        w.sync(b);
-        assert_eq!(w.state, "active");
+        near(w.guide.as_ref().unwrap().floor, 0.0);
         let layer = w
             .layers
             .pending
@@ -715,9 +691,7 @@ mod tests {
             .unwrap()
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
-        assert_eq!(layer.z, 0.96);
-        assert_eq!(layer.y, 1.5);
-        assert_eq!(layer.radius, 16.0);
+        assert_eq!((layer.y, layer.z, layer.radius), (1.5, 0.0, 16.0));
         assert!(!layer.lines.is_empty());
         for line in &layer.lines {
             near(line[1], 1.0);
@@ -726,9 +700,10 @@ mod tests {
         let data = serde_json::to_value(layer).unwrap();
         assert_eq!(data.as_object().unwrap().len(), 6);
         assert!(data["lines"][0].is_number());
-        w.sync(a);
-        assert_eq!(w.state, "uncertain");
+        w.select(Fix { z: 0.5, ..fix }, true);
+        w.reset();
         assert!(w.layer().is_none());
+        assert_eq!(w.state, "ready");
     }
 
     #[test]
@@ -747,7 +722,7 @@ mod tests {
             .set_modified(UNIX_EPOCH + Duration::from_secs(50))
             .unwrap();
         assert!(w
-            .guide(Xz::new(10.0, 0.0), Xz::new(0.0, 1.0), Guidance::default())
+            .guide(Xz::new(10.0, 0.0), Xz::new(0.0, 1.0), None, false)
             .is_none());
         assert_eq!(w.state, "error");
         assert!(w.reader.is_none());

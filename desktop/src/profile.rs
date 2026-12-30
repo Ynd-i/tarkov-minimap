@@ -23,7 +23,7 @@ pub fn defaults() -> Value {
         "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto","renderOnCpu":false,
         "autoZoom":true,"zoomOnStart":true,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
-        "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,
+        "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,"walkSpeed":0,"sprintSpeed":0,
         "liveGeometry":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,
         "autoShotSmart":true,"autoShotTrash":true,
         "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
@@ -196,6 +196,15 @@ impl Profile {
             } else {
                 seconds().clamp(10, 150)
             }),
+            // Metres per second. Zero follows the measured speed.
+            "walkSpeed" | "sprintSpeed" => {
+                let [low, high] = crate::tracking::speed_range(key == "sprintSpeed");
+                json!(if numeric() <= 0. {
+                    0.
+                } else {
+                    (numeric().clamp(low, high) * 10.).round() / 10.
+                })
+            }
             "spawnSeconds" => json!(seconds().clamp(0, 3600)),
             "raidView" if value == "auto" => value,
             "raidView" => json!(seconds().clamp(0, 2000)),
@@ -250,6 +259,11 @@ mod tests {
         assert!(profile.set("raidView", json!(160)));
         assert!(profile.set("autoShotSeconds", json!(2)));
         assert!(!profile.set("autoShot", json!("yes")));
+        assert!(profile.set("walkSpeed", json!(2.84)));
+        assert_eq!(profile.settings["walkSpeed"], 2.8);
+        assert!(profile.set("sprintSpeed", json!(50)));
+        assert_eq!(profile.settings["sprintSpeed"], 9.0);
+        assert!(profile.set("walkSpeed", json!(0)));
         assert!(!profile.set("hotkeys.unknown", json!("Ctrl+Alt+X")));
         assert_eq!(profile.settings["autoShotSeconds"], 5);
         profile.save_settings().unwrap();

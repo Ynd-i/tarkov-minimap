@@ -71,9 +71,12 @@ impl Ui<'_> {
             self.note("Off", MUTED);
             return;
         }
-        let speed = |id: &str, assumed: f64| {
-            let v = num(&m["speeds"][id]);
-            if v > 0. {
+        let s = &self.state["settings"];
+        let speed = |id: &str, key: &str, assumed: f64| {
+            let (fixed, v) = (num(&s[key]), num(&m["speeds"][id]));
+            if fixed > 0. {
+                format!("{fixed:.1} m/s (set by you)")
+            } else if v > 0. {
                 format!("{v:.1} m/s")
             } else {
                 format!("{assumed:.1} m/s (assumed)")
@@ -81,8 +84,8 @@ impl Ui<'_> {
         };
         let mut line = format!(
             "Running {} · sprinting {}",
-            speed("walk", 3.),
-            speed("sprint", 6.5)
+            speed("walk", "walkSpeed", 3.),
+            speed("sprint", "sprintSpeed", 6.5)
         );
         let check = &m["check"];
         if check.is_object() {

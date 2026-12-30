@@ -212,6 +212,10 @@ impl App<'_> {
                 "hide" => self.hide(),
                 _ => {}
             },
+            "autoSpeed" => {
+                self.set("walkSpeed", 0.into());
+                self.set("sprintSpeed", 0.into());
+            }
             "navigate" => self.view.navigate(id),
             "fit" => self.view.fit(),
             "open" if !self.options.isolated => system::open_link(self.window.hwnd, id),

@@ -8,7 +8,9 @@ pub(super) const SPRINT: usize = 1;
 pub(super) const CROUCH: f64 = 0.55;
 const DEFAULTS: [f64; 2] = [3.0, 6.5];
 const MIN: [f64; 2] = [1.2, 4.2];
-const MAX: [f64; 2] = [4.8, 8.6];
+// Clean walks in recorded raids measured 2.8 to 2.9 m/s. Faster ones held a
+// sprint that the keys did not show.
+const MAX: [f64; 2] = [3.4, 8.6];
 const KEEP: usize = 40;
 
 #[derive(Default, Clone, Copy)]
@@ -33,8 +35,20 @@ impl Row {
     }
 }
 
+/// The speeds that can be set by hand, in metres per second.
+pub fn speed_range(sprint: bool) -> [f64; 2] {
+    if sprint {
+        [3.0, 9.0]
+    } else {
+        [1.0, 6.0]
+    }
+}
+
 pub(super) struct Learning {
-    pub speed: [f64; 2],
+    /// Measured from screenshots, or assumed until there are enough.
+    speed: [f64; 2],
+    /// Set by the player. Measuring goes on but does not change these.
+    manual: [Option<f64>; 2],
     pub scale: f64,
     pub slow_sample: Option<f64>,
     limits: [f64; 2],
@@ -49,7 +63,8 @@ impl Learning {
     pub fn new(saved: &Value) -> Self {
         let positive = |key: &str| saved[key].as_f64().filter(|v| *v > 0.0);
         let walk = positive("walk")
-            .filter(|v| *v > DEFAULTS[WALK] * CROUCH || saved["walkConfirmed"] == true);
+            .filter(|v| *v > DEFAULTS[WALK] * CROUCH || saved["walkConfirmed"] == true)
+            .filter(|v| *v <= MAX[WALK] * 1.02);
         let sprint = positive("sprint");
         let mut ratios = saved["ring"]
             .as_array()
@@ -66,6 +81,7 @@ impl Learning {
                 walk.unwrap_or(DEFAULTS[WALK]),
                 sprint.unwrap_or(DEFAULTS[SPRINT]),
             ],
+            manual: [None; 2],
             scale: 1.0,
             slow_sample: None,
             limits: MAX,
@@ -85,8 +101,17 @@ impl Learning {
         }
     }
 
+    pub fn configure(&mut self, settings: &Value) {
+        self.manual = ["walkSpeed", "sprintSpeed"]
+            .map(|key| settings[key].as_f64().filter(|v| v.is_finite() && *v > 0.0));
+    }
+
+    pub fn speed(&self, kind: usize) -> f64 {
+        self.manual[kind].unwrap_or(self.speed[kind])
+    }
+
     pub fn share(&self, kind: usize) -> f64 {
-        if self.obs[kind].is_empty() {
+        if self.obs[kind].is_empty() && self.manual[kind].is_none() {
             0.10
         } else {
             0.07
@@ -306,6 +331,34 @@ mod tests {
         near(l.speed[WALK], 2.0);
         near(l.speed[SPRINT], 7.0);
         assert_eq!(singular.speed, [2.1, 6.8]);
+    }
+
+    #[test]
+    fn a_missed_sprint_cannot_raise_the_walking_speed_and_old_ones_are_dropped() {
+        let saved = json!({"walk":4.39,"sprint":6.08,"walkConfirmed":true});
+        let mut l = Learning::new(&saved);
+        assert_eq!([l.speed(WALK), l.speed(SPRINT)], [3.0, 6.08]);
+        let mut walk = |speed: f64| {
+            let unit = Xz::new(0.0, 8.0);
+            let parts = [Portion { unit, time: 8.0 }, Portion::default()];
+            l.learn(parts, unit * speed, 8000);
+            l.speed(WALK)
+        };
+        assert_eq!(walk(4.4), 3.0);
+        near(walk(2.8), 2.8);
+    }
+
+    #[test]
+    fn speeds_set_by_hand_hold_while_measuring_goes_on() {
+        let mut l = Learning::new(&Value::Null);
+        l.configure(&json!({"walkSpeed":2.5,"sprintSpeed":0}));
+        assert_eq!([l.speed(WALK), l.speed(SPRINT)], [2.5, 6.5]);
+        let unit = Xz::new(0.0, 8.0);
+        let parts = [Portion { unit, time: 8.0 }, Portion::default()];
+        l.learn(parts, unit * 2.9, 8000);
+        assert_eq!(l.speed(WALK), 2.5);
+        l.configure(&json!({"walkSpeed":0}));
+        near(l.speed(WALK), 2.9);
     }
 
     #[test]

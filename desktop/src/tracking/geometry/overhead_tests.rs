@@ -2,12 +2,10 @@ use super::*;
 use crate::tracking::{
     near,
     overhead::{detect, OverheadExit},
-    quat_of_yaw,
     tgeo::{
-        tests::{cuboid, floor, ground, Fixture, Mesh, Tri},
+        tests::{cuboid, floor, ground, Mesh, Tri},
         Face,
     },
-    Tracker,
 };
 use serde_json::json;
 
@@ -258,83 +256,6 @@ fn camera_switches_to_lower_ground_only_for_a_proven_exit_in_range() {
     let guide = Guide::start(&mut mesh, camera, true).unwrap().unwrap();
     near(guide.floor, 1.15);
     assert!(!guide.pending());
-}
-
-#[test]
-fn backing_out_then_returning_contacts_the_same_edge_even_after_a_late_fix() {
-    let f = Fixture::new();
-    f.write_factory(&scene());
-    let settings = json!({"geometryDir":f.0, "facing":{"k":0.1}, "motion":{"walk":3.0}});
-    let mut tracker = Tracker::new(&settings, &f.0, &f.0.join("test.exe"));
-    tracker.set_map("factory", Some("factory"));
-    let camera = Fix {
-        y: 1.55,
-        z: 2.0,
-        ..Fix::default()
-    };
-    tracker.screenshot(camera, quat_of_yaw(180.0), 0, false, true, 0);
-    let start = Fix {
-        t: 1000,
-        ..Fix::default()
-    };
-    tracker
-        .game_position(start, "Run", None, true, 1000)
-        .unwrap();
-    tracker.keys(2, 1000, false);
-    for (t, z, state) in [
-        (1050, 0.15, "uncertain"),
-        (1100, 0.30, "uncertain"),
-        (1150, 0.45, "active"),
-    ] {
-        let estimate = tracker.tick(t).unwrap();
-        near(estimate.z, z);
-        assert!(!estimate.blocked);
-        assert_eq!(tracker.status()["geometry"]["state"], state);
-    }
-    let outside = Fix {
-        z: tracker.estimate().unwrap().z,
-        ..start
-    };
-    let guide = Guide::start(&mut Mesh(scene()), outside, false)
-        .unwrap()
-        .unwrap();
-    assert!(!guide.pending());
-    tracker.keys(1, 1150, false);
-    let contact = tracker.tick(1200).unwrap();
-    assert!(contact.blocked);
-    near(contact.z, 0.35);
-
-    let late = Fix {
-        t: 1010,
-        z: 0.03,
-        ..start
-    };
-    let replay = tracker
-        .game_position(late, "Run", None, true, 1200)
-        .unwrap();
-    let check = replay.check.unwrap();
-    near(check.err.unwrap(), 0.0);
-    assert_eq!(check.departed, Some(false));
-    assert!(!check.assisted);
-    let replayed = replay.estimate.unwrap();
-    assert!(replayed.blocked);
-    near(replayed.z, 0.35);
-    assert_eq!(tracker.status()["geometry"]["state"], "active");
-
-    let end = Fix {
-        t: 1200,
-        z: 0.35,
-        ..start
-    };
-    let check = tracker
-        .game_position(end, "Run", None, true, 1200)
-        .unwrap()
-        .check
-        .unwrap();
-    assert!(check.assisted && !check.collided);
-    assert_eq!(check.departed, Some(true));
-    near(check.err.unwrap(), 0.0);
-    near(late.z + check.said, 0.30);
 }
 
 type Decision = Option<(f64, bool, [(bool, Option<bool>, bool); 5])>;

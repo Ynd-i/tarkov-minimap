@@ -28,7 +28,7 @@ fn shot(m: &mut Tracker, at: i64, yaw: f64, x: f64, z: f64, lag: i64) -> Correct
     )
 }
 
-fn controls(toggle: bool) -> Controls {
+pub(super) fn controls(toggle: bool) -> Controls {
     Controls::from_json(&json!({
         "MouseSensitivity":0.7,"MouseAimingSensitivity":0.5,
         "keyBindings":[
@@ -428,7 +428,7 @@ fn manual_contacts_override_log_pace_and_rounded_fixes_stay_blocked() {
 }
 
 #[test]
-fn indexed_contacts_have_bounded_offset_and_do_not_stop_a_sprint() {
+fn walls_hold_the_marker_without_stopping_a_sprint_until_the_way_proves_open() {
     let f = Fixture::new();
     f.factory();
     let mut m = Tracker::new(
@@ -445,10 +445,9 @@ fn indexed_contacts_have_bounded_offset_and_do_not_stop_a_sprint() {
     m.keys(RUN, 0, false);
     for t in (50..=1500).step_by(50) {
         let e = m.tick(t).unwrap();
-        assert!((e.z - e.moved).abs() <= 1.5);
-        if t == 250 {
-            near(e.z, 0.7);
-            near(e.moved, 1.1);
+        if (250..=1100).contains(&t) {
+            near(e.z, 0.75);
+            assert!(e.blocked);
             near(m.velocity()[1], 0.0);
         }
         if t == 1500 {
@@ -457,11 +456,27 @@ fn indexed_contacts_have_bounded_offset_and_do_not_stop_a_sprint() {
         }
     }
     let before = m
-        .game_position(fix(300, 0.0, 0.7), "Run", None, true, 1500)
+        .game_position(fix(300, 0.0, 0.75), "Run", None, true, 1500)
         .unwrap();
     let check = before.check.unwrap();
     assert!(check.assisted && !check.collided);
     near(check.err.unwrap(), 0.0);
+}
+
+#[test]
+fn a_speed_set_by_hand_applies_at_once_and_late_fixes_still_line_up() {
+    let mut m = setup(false);
+    m.keys(FORWARD, 0, false);
+    near(m.tick(1000).unwrap().z, 3.0);
+    m.configure(&json!({"walkSpeed":2.0}));
+    near(m.velocity()[1], 2.0);
+    near(m.tick(2000).unwrap().z, 5.0);
+    let c = m
+        .game_position(fix(1000, 0.0, 3.0), "Run", None, true, 2000)
+        .unwrap();
+    near(c.check.unwrap().err.unwrap(), 0.0);
+    near(c.estimate.unwrap().z, 5.0);
+    assert_eq!(m.status()["motion"]["using"]["walk"], 2.0);
 }
 
 #[test]
@@ -499,7 +514,7 @@ fn reselecting_a_repaired_export_reloads_guidance_without_resetting_motion() {
         m.tick(t);
     }
     m.configure(&settings);
-    near(m.estimate().unwrap().z, 0.7);
+    near(m.estimate().unwrap().z, 0.75);
     m.reload_geometry(&settings);
     assert!(m.wall_layer().is_none());
     near(m.estimate().unwrap().z, 0.9);
@@ -507,42 +522,6 @@ fn reselecting_a_repaired_export_reloads_guidance_without_resetting_motion() {
         .game_position(fix(500, 0.0, 0.9), "Run", None, true, 500)
         .unwrap();
     assert!(!fix.check.unwrap().assisted);
-}
-
-#[test]
-fn pending_departure_survives_duplicate_fixes_and_rewinds() {
-    let f = Fixture::new();
-    f.factory();
-    let mut m = Tracker::new(
-        &json!({"facing":{"k":0.1},"geometryDir":f.0}),
-        &f.0,
-        &f.0.join("app.exe"),
-    );
-    m.set_map("factory", Some("factory"));
-    let p = Fix {
-        y: 1.5,
-        ..fix(1000, 0.0, 0.96)
-    };
-    m.screenshot(p, quat_of_yaw(180.0), 0, false, true, 1000);
-    assert_eq!(m.status()["geometry"]["state"], "uncertain");
-    m.keys(FORWARD, 1000, false);
-    m.set_map("factory", Some("factory-night"));
-    assert!(m
-        .game_position(p, "Run", None, true, 1001)
-        .unwrap()
-        .check
-        .is_none());
-    assert_eq!(m.status()["geometry"]["preset"], "factory");
-    near(m.tick(1050).unwrap().z, 0.81);
-    near(m.tick(1100).unwrap().z, 0.66);
-    assert_eq!(m.status()["geometry"]["state"], "active");
-    m.set_map("factory", Some("factory"));
-    let c = m
-        .game_position(fix(1050, 0.0, 0.81), "Run", None, true, 1100)
-        .unwrap();
-    assert_eq!(c.check.unwrap().departed, Some(false));
-    near(c.check.unwrap().err.unwrap(), 0.0);
-    assert_eq!(m.status()["geometry"]["state"], "active");
 }
 
 #[test]

@@ -2,11 +2,15 @@
 mod controls;
 mod diagnostics;
 mod facing;
+#[cfg_attr(not(test), allow(dead_code))]
 mod geometry;
 mod learning;
+#[cfg_attr(not(test), allow(dead_code))]
 mod low_prop;
 mod motion;
+#[cfg_attr(not(test), allow(dead_code))]
 mod overhead;
+mod solid;
 mod tgeo;
 mod track;
 mod walls;
@@ -15,6 +19,7 @@ pub use controls::{
     read_controls, sync_binding, Binding, Controls, DoubleTap, EXITS_BIT, PACK_BIT,
 };
 pub use facing::{quat_of_yaw, yaw_of, Turn, SHOT_LAG_MS};
+pub use learning::speed_range;
 pub use motion::{Check, Estimate, Parts};
 pub use track::{extend_trail, Leg, Point};
 pub use walls::{catalog, event_base, preset_for, Catalog, MapRow, WallLayer};
@@ -272,7 +277,6 @@ impl Tracker {
             return None;
         }
         self.motion.advance(t);
-        self.motion.sync_walls();
         self.sample(t)
     }
 
@@ -360,6 +364,7 @@ impl Tracker {
             "facing":{"on":self.live_facing,"calibrated":self.motion.facing.k.is_some(),
                 "lastError":self.motion.facing.last_error,"k":self.motion.facing.k,"sens":self.sensitivity},
             "motion":{"on":self.live_move,"speeds":self.motion.learning.measured(),
+                "using":{"walk":self.motion.learning.speed(0),"sprint":self.motion.learning.speed(1)},
                 "ring":self.motion.learning.scale,"check":d.last_check},
             "geometry":self.motion.walls.status(),
             "corrections":{"last":d.big,"causes":d.whys,"checks":d.checks},
@@ -367,5 +372,7 @@ impl Tracker {
         })
     }
 }
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod tests;

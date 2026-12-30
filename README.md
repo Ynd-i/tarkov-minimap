@@ -404,38 +404,31 @@ starting position or an unreadable page leaves the ordinary estimate available.
 Log corrections report a position near the feet. Screenshot coordinates
 describe the camera. For a screenshot the app looks for the nearest walkable
 surface 0.15–1.95 m below the camera. This only sets the height for wall tests.
-The minimap sweeps a 0.30 m radius along the step and slides past steep faces
-between 0.45 and 1.65 m above that plane. Static geometry cannot predict
-which doors are open, a change of floor, or whether the player vaults a rail.
-The marker correction stays within 1.5 m of the key-based estimate and fades
-when input conflicts with the wall, the player jumps or uncertainty grows.
-It never changes the reported fix, sprint state, or speed calibration.
+The native app cuts the export 0.9 m above the floor and keeps outlines at least
+1.5 m across, such as walls, containers and vehicles. These stop the marker
+until the next fix, and it slides along them. Smaller objects and doors are
+ignored. The floor follows stairs and slopes. For 1.5 s after a jump only
+obstacles taller than 1.7 m count.
 
-If a supported fix overlaps a wall, the marker can resume guidance after
-walking clear. The first 0.60 m of movement must leave all initial contacts
-without moving deeper, crossing a new wall or losing floor support. A step
-that clears the overlap stays unadjusted. Guidance starts on the next step.
-Jumps, missed input or ambiguous wall sides keep guidance off until the next fix.
+When you walk straight at a wall, the marker looks for an opening up to 2 m to
+either side and moves to it. If you keep walking for 6 m without one, you are
+probably not where the marker is, so it follows you to the other side.
+Collision never changes the reported fix, sprint state or measured speed.
+In four recorded raids it cut passes through walls from 394 to 32 over 192
+stretches between screenshots. The typical position error stayed about the
+same (3.0 to 2.9 m). To repeat this, set `MINIMAP_REPLAY` to a copy of the data
+folder with a `sessions.json`, set `MINIMAP_GEOMETRY` to the export and run
+`cargo test --release --lib -- --ignored --nocapture recorded_raids`.
 
-If the center itself is inside an obstacle, the app normally waits for a new
-fix. One exception is a low, closed prop near its edge. The app checks for
-a separate, continuous floor across the full 0.90 m reach of the player
-disc, a clear path and enough headroom above the prop. Input must take the
-marker out through the nearest side and clear the whole prop by 0.30 m.
-Only then can guidance resume. A turn back still encounters the same prop.
-The floor check never changes the reported height or moves the marker to
-the top of the object. Later steps use the same height as the initial fix.
-Static surfaces can be incomplete or overlap, and a camera fix can select
-a different surface from a log correction at the same X/Z.
+The Electron version keeps the earlier guide. It adjusts by up to 1.5 m and
+stops after a jump or once the position is uncertain.
 
-For a fix just under a projecting edge, the app checks that the underside
-meets a single exposed side. It requires a continuous floor, an unobstructed
-exit and movement almost straight out. The same 0.60 m limit and 0.30 m
-radius apply. Turning back, jumping, losing input or meeting another obstacle
-keeps guidance off. Clearing the edge never changes your position or stance.
-If a screenshot would select an unusable underside as the floor, the app
-can use the upward-facing ground below it only after the same checks.
-Both surfaces must be within the normal camera height range.
+### Set the movement speed yourself
+
+If your marker runs ahead of you or falls behind, change **Normal speed** or
+**Sprint speed** under **Settings > Preferences > Movement speed**. Each step is
+0.1 m/s and applies at once. **Measure automatically** goes back to the speeds
+measured from your screenshots.
 
 ### Test the wall guide without an export
 

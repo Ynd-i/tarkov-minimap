@@ -178,7 +178,7 @@ impl Session {
         }
         if matches!(
             path,
-            "liveMove" | "liveGeometry" | "liveFacing" | "show.walls"
+            "liveMove" | "liveGeometry" | "liveFacing" | "show.walls" | "walkSpeed" | "sprintSpeed"
         ) {
             self.tracker.configure(&self.profile.settings);
             if path == "show.walls" && self.profile.settings["show"]["walls"] == false {
