@@ -470,13 +470,8 @@
     placeFriendNames(placed, w, h) {
       const bottom = h - (this.insetBottom || 0);
       for (const f of this.friends) {
-        const p = this.toScreen(f.u, f.v);
-        f.screen = this.markerInView(p, w, bottom, f.edge) ? p : null;
-        if (f.screen) placed.push({ x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 });
-      }
-      for (const f of this.friends) {
         const p = f.screen;
-        if (!p) { f.name.hidden = true; continue; }
+        if (!this.markerInView(p, w, bottom, f.edge)) { f.name.hidden = true; continue; }
         let box = MMFriends.nameBox(p, f.labelWidth, w, bottom, placed);
         const label = box ? f.label : f.edge;
         if (!box) box = MMFriends.nameBox(p, f.shortWidth, w, bottom, placed, 12, true);
@@ -891,17 +886,36 @@
       this.placeLabels();
     }
 
-    placeLabels() {
-      const placed = [];
+    placeLabels(placed = []) {
       const from = this.player && this.screenOf(this.player.x, this.player.z);
       if (from) placed.push({ x0: from.x - 9, x1: from.x + 9, y0: from.y - 9, y1: from.y + 9 });
       if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
+
+      // Squad and numbered exit dots stay on the map even when their tags move to the frame.
+      const W = this.w, H = this.h, otherDots = [];
+      const reserve = (p, boxes) => {
+        if (p.x < -8 || p.x > W + 8 || p.y < -8 || p.y > H + 8) return;
+        const box = { x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 };
+        boxes.push(box);
+        return box;
+      };
+      for (const it of this.items) {
+        const dot = it.kind !== 'place' && (it.kind !== 'spawn' || this.def.grid);
+        if (!dot && !it.lbl) continue;
+        it.screen = this.toScreen(it.u, it.v);
+        if (dot && !it.off) it.box = reserve(it.screen, it.ex ? placed : otherDots);
+      }
+      for (const f of this.friends) {
+        f.screen = this.toScreen(f.u, f.v);
+        reserve(f.screen, placed);
+      }
       this.drawEdges(placed, from);
+      placed.push(...otherDots);
       this.declutter(placed);
     }
 
     // Hide labels that would sit on top of a more important one.
-    declutter(placed = []) {
+    declutter(placed) {
       const show = this.opts.show || {};
       const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
@@ -911,14 +925,6 @@
         !(info && b.x1 > info.x0 && b.y0 < info.y1);
       const free = (b, own) => !placed.some(q => q !== own &&
         b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0);
-      // names keep clear of the markers themselves, not only of each other
-      for (const it of this.items) {
-        if (it.kind === 'place' || (it.kind === 'spawn' && !this.def.grid) || (it.el && it.el.classList.contains('off'))) continue;
-        const sp = this.toScreen(it.u, it.v);
-        if (sp.x < -8 || sp.x > W + 8 || sp.y < -8 || sp.y > H + 8) continue;
-        it.box = { x0: sp.x - 6, x1: sp.x + 6, y0: sp.y - 6, y1: sp.y + 6 };
-        placed.push(it.box);
-      }
       if (this.friends.length) this.placeFriendNames(placed, W, H);
       const order = this.items.filter((it) => it.lbl).sort((a, b) => a.prio - b.prio);
       for (const it of order) {
@@ -927,7 +933,7 @@
             : it.kind === 'place' ? show.labels !== false && !it.off && (!this.opts.placeZoom || this.zoomedIn())
             : it.kind === 'pack' ? true
             : show.extractLabels !== false);
-        const sp = wanted && this.toScreen(it.u, it.v);
+        const sp = it.screen;
         let hide = !wanted || !this.markerInView(sp, W, bottom, it.ex), up = false, dx = 0;
         let labelTop = '';
         if (!hide) {
@@ -991,20 +997,20 @@
       const cands = [];
       for (const it of this.items) {
         if ((it.kind !== 'quest' && it.kind !== 'pack') || it.faded) continue;
-        const sp = this.toScreen(it.u, it.v);
+        const sp = it.screen;
         if (this.markerInView(sp, W, bottom)) continue;
         cands.push({ it, sp, d: Math.hypot(it.x - this.player.x, it.z - this.player.z) });
       }
       // this raid's exits, by the game's own numbers: always
       for (const it of this.items) {
         if (it.kind !== 'extract' || !it.ex) continue;
-        const sp = this.toScreen(it.u, it.v);
+        const sp = it.screen;
         if (this.markerInView(sp, W, bottom, it.ex)) continue;
         cands.push({ it, sp, d: Math.hypot(it.x - this.player.x, it.z - this.player.z) });
       }
       // the others in the group always get their arrow
       for (const f of this.friends) {
-        const sp = this.toScreen(f.u, f.v);
+        const sp = f.screen;
         if (this.markerInView(sp, W, bottom, f.edge)) continue;
         cands.push({ it: { kind: 'friend', colour: f.colour, edge: f.edge, stale: f.stale }, sp, d: Math.hypot(f.x - this.player.x, f.z - this.player.z) });
       }

@@ -311,7 +311,7 @@ test('map labels avoid the clock, the exit strip and clipped names beyond the vi
   const gate = exit(234, 24, 40), outside = exit(254, 156, 80), low = exit(95, 207, 48);
   Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, def: {}, friends: [],
     items: [exit(173, 16, 104), gate, outside, low], proj: {}, edgesEl: {}, toScreen: (x, y) => ({ x, y }) });
-  view.declutter();
+  view.placeLabels();
   assert.equal(gate.lbl['mm-up'], true);
   view.setOverlays({ width: 40, height: 16 }, 0, null);
   assert.equal(gate.lbl['mm-hide'], false);
@@ -333,15 +333,16 @@ test('map labels avoid the clock, the exit strip and clipped names beyond the vi
 test('a crowded corner keeps the short squad tag and its age in the nearest free space', () => {
   const view = Object.create(window.MMMapView.prototype);
   const name = { style: {} };
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, items: [], edgesEl: {} });
   view.toScreen = (x, y) => ({ x, y });
   view.friends = [{ u: 0, v: 0, label: 'A1 Alexandra 15s ago', labelWidth: 102, edge: 'A1 15s ago', shortWidth: 41, name }];
   const placed = [{ x0: 41, x1: 240, y0: 0, y1: 17 }, { x0: 15, x1: 52, y0: 23, y1: 53 },
     { x0: 6, x1: 56, y0: 60, y1: 78 }];
-  view.placeFriendNames(placed, 240, 240);
+  view.placeLabels(placed);
   assert.equal(name.hidden, false);
   assert.equal(name.textContent, 'A1 15s ago');
   assert.deepEqual(placed.at(-1), { x0: 53, x1: 94, y0: 18, y1: 30 });
-  view.placeFriendNames([{ x0: 0, x1: 240, y0: 0, y1: 240 }], 240, 240);
+  view.placeLabels([{ x0: 0, x1: 240, y0: 0, y1: 240 }]);
   assert.equal(name.hidden, true);
 });
 
@@ -350,8 +351,8 @@ test('a numbered exit clears a crowded edge instead of covering an arrow', () =>
   const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
   Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, def: {}, friends: [],
     items: [{ kind: 'extract', u: 235, v: 24, lbl, lblW: 28, ex: 2 }], toScreen: (x, y) => ({ x, y }),
-    infoWidth: 199, infoHeight: 17 });
-  view.declutter([{ x0: 186, x1: 223, y0: 23, y1: 53 },
+    infoWidth: 199, infoHeight: 17, edgesEl: {} });
+  view.placeLabels([{ x0: 186, x1: 223, y0: 23, y1: 53 },
     { x0: 180, x1: 234, y0: 59, y1: 77 }, { x0: 180, x1: 234, y0: 84, y1: 102 }]);
   assert.equal(lbl['mm-hide'], false);
   assert.equal(lbl.style.transform, 'translateX(calc(-50% + -66px))');
@@ -503,21 +504,22 @@ test('a solo pan reveals an exit and moves an obscured number to the edge only o
   const gate = { kind: 'extract', u: 200, v: 0, lbl, lblW: 26, ex: 2 };
   const tiles = { update() {} };
   Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: { show: {} }, def: {}, friends: [],
-    items: [gate], proj: geo.createProjection({}), edgesEl: {}, world: { style: { setProperty() {} } },
-    baseTiles: tiles, floorTiles: tiles, theta: 0, s: 1, cu: 0, cv: 0 });
-  view.declutter();
+    items: [gate], proj: geo.createProjection({}), edgesEl: edgeElement(), world: { style: { setProperty() {} } },
+    edgeCtx: { measureText: () => ({ width: 45 }) }, baseTiles: tiles, floorTiles: tiles, theta: 0, s: 1, cu: 0, cv: 0 });
+  view.placeLabels();
   assert.equal(lbl['mm-hide'], true);
   view.centerOnGame(200, 0);
   assert.equal(lbl['mm-hide'], false);
 
   view.setOverlays({ width: 180, height: 16 }, 0, null);
   view.player = { x: 200, z: 0 };
-  gate.u = 310; gate.v = -115;
+  gate.u = gate.x = 310; gate.v = -115; gate.z = 115;
   assert.equal(view.markerInView({ x: 230, y: 5 }, 240, 240), false);
-  view.declutter();
+  view.placeLabels();
   assert.equal(lbl['mm-hide'], true, 'the edge arrow already carries this exit number');
+  assert.match(view.edgesEl.textContent, /^EX2 \d+$/);
   view.opts.show.edges = false;
-  view.declutter();
+  view.placeLabels();
   assert.equal(lbl['mm-hide'], false);
 });
 
