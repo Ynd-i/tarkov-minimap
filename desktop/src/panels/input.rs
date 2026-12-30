@@ -185,7 +185,9 @@ impl Panels {
     fn dismiss_dropdown(&mut self) {
         if let Some(menu) = self.dropdown.take() {
             self.reset_focus();
-            self.focus = Some(menu.source);
+            if let Dropdown::Choices { source, .. } = menu {
+                self.focus = Some(source);
+            }
             self.menu_scroll = 0.;
         }
     }
@@ -232,6 +234,7 @@ impl Panels {
                 let close = matches!(self.open, Some(Panel::Map | Panel::Floor))
                     || matches!(&action, Action::Command("navigate" | "windowAction", _))
                     || (self.open == Some(Panel::Quests)
+                        && !matches!(self.dropdown, Some(Dropdown::Map))
                         && matches!(&action, Action::Command("selectMap", _)));
                 self.dismiss_dropdown();
                 if close {
@@ -243,7 +246,7 @@ impl Panels {
             Op::Close => effects.extend(self.close()),
             Op::Select(choices) => {
                 let selected = choices.iter().position(|c| c.on);
-                self.dropdown = Some(Dropdown {
+                self.dropdown = Some(Dropdown::Choices {
                     choices,
                     anchor: rect,
                     source: index,
@@ -452,7 +455,7 @@ impl Panels {
             if self.editor.take().is_some() {
                 return vec![];
             }
-            if self.dropdown.is_some() {
+            if matches!(self.dropdown, Some(Dropdown::Choices { .. })) {
                 self.dismiss_dropdown();
                 return vec![];
             }

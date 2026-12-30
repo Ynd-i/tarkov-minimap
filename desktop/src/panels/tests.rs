@@ -204,6 +204,29 @@ fn menus_track_main_camera_follow_and_manual_modes() {
 }
 
 #[test]
+fn map_picker_overlays_the_current_panel_and_leaves_it_on_selection() {
+    let s = data();
+    for current in [Panel::Quests, Panel::Settings] {
+        let mut m = panel(current);
+        let page = labels(&frame(&mut m, &s, ROOM));
+        m.toggle(Panel::Map);
+        let popup = frame(&mut m, &s, ROOM);
+        assert!(labels(&popup).contains(&page));
+        assert!(!popup.overlay.is_empty());
+        assert_eq!(
+            click(&mut m, &s, "Village"),
+            command("selectMap", json!(["b"]))
+        );
+        assert_eq!(m.open(), Some(current));
+        assert!(m.dropdown.is_none());
+        m.toggle(Panel::Map);
+        frame(&mut m, &s, ROOM);
+        key(&mut m, "Escape");
+        assert_eq!(m.open(), None);
+    }
+}
+
+#[test]
 fn map_tasks_use_nearest_unfinished_point_then_name_and_keep_optional_actions() {
     let mut s = data();
     let mut m = panel(Panel::Quests);

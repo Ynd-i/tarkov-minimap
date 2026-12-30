@@ -147,7 +147,12 @@ impl<'a> Ui<'a> {
                     ui.page.controls.clear();
                     ui.page.frame.hits.clear();
                     ui.tip = None;
-                    ui.choices(&menu.choices, Some(menu.anchor), "");
+                    match menu {
+                        Dropdown::Map => ui.map_menu(),
+                        Dropdown::Choices {
+                            choices, anchor, ..
+                        } => ui.choices(choices, Some(*anchor), ""),
+                    }
                 }
             }
             None => (),
@@ -804,7 +809,7 @@ impl<'a> Ui<'a> {
         let mut entries = vec![];
         let map = &self.state["map"];
         let mut note = "";
-        if self.model.open == Some(Panel::Map) {
+        if self.model.open != Some(Panel::Floor) {
             let detected = text(&map["detectedKey"]);
             note = if detected.is_empty() {
                 "no raid yet"

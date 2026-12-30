@@ -114,10 +114,13 @@ impl Choice {
 }
 
 #[derive(Debug)]
-struct Dropdown {
-    choices: Vec<Choice>,
-    anchor: Rect,
-    source: usize,
+enum Dropdown {
+    Map,
+    Choices {
+        choices: Vec<Choice>,
+        anchor: Rect,
+        source: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,6 +206,14 @@ impl Panels {
     }
 
     pub fn toggle(&mut self, panel: Panel) -> Vec<Action> {
+        if panel == Panel::Map && matches!(self.open, Some(Panel::Quests | Panel::Settings)) {
+            let actions = self.blur();
+            self.dropdown =
+                (!matches!(self.dropdown, Some(Dropdown::Map))).then_some(Dropdown::Map);
+            self.menu_scroll = 0.;
+            self.reset_focus();
+            return actions;
+        }
         let show = self.open != Some(panel);
         let actions = self.close();
         if show {
