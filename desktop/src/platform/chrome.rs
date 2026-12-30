@@ -17,6 +17,7 @@ pub(super) enum Button {
     Settings,
     Hide,
     Close,
+    Floor,
     Side,
 }
 
@@ -24,6 +25,8 @@ pub(super) enum Button {
 pub(super) struct Chrome {
     pub grip: Rect,
     buttons: Vec<(Rect, Button, String)>,
+    tips: Vec<(Rect, String)>,
+    pub focus: Option<Button>,
     pub paint: Vec<Paint>,
 }
 
@@ -129,6 +132,46 @@ fn icon(paint: &mut Vec<Paint>, button: Button, at: Point, c: u32) {
 }
 
 impl Chrome {
+    pub fn area(&self, button: Button) -> Option<Rect> {
+        self.buttons.iter().find(|e| e.1 == button).map(|e| e.0)
+    }
+
+    pub fn tab(&mut self, back: bool) {
+        let n = self.buttons.len();
+        if n == 0 {
+            self.focus = None;
+            return;
+        }
+        let current = self.buttons.iter().position(|b| self.focus == Some(b.1));
+        let index = match (current, back) {
+            (None, true) => n - 1,
+            (None, false) => 0,
+            (Some(i), true) => (i + n - 1) % n,
+            (Some(i), false) => (i + 1) % n,
+        };
+        self.focus = Some(self.buttons[index].1);
+    }
+
+    pub fn finish(&mut self, floor: Option<Rect>, panel: bool) {
+        if panel {
+            return;
+        }
+        if let Some(area) = floor {
+            // The map draws the floor tooltip with the current selection mode.
+            self.buttons.push((area, Button::Floor, String::new()));
+        }
+        if let Some(area) = self.focus.and_then(|b| self.area(b)) {
+            self.paint.push(Paint::Rect {
+                rect: area.expand(-0.5),
+                radius: 4.,
+                fill: None,
+                stroke: Some(Stroke::new(ACTIVE, 1.5)),
+            });
+        } else {
+            self.focus = None;
+        }
+    }
+
     pub fn hit(&self, p: Point) -> Option<Button> {
         self.buttons.iter().find(|e| e.0.contains(p)).map(|e| e.1)
     }
@@ -143,6 +186,7 @@ impl Chrome {
     ) {
         self.paint.clear();
         self.buttons.clear();
+        self.tips.clear();
         self.grip = Rect::default();
         let s = &ui["settings"];
         let stage = stage(size, s);
@@ -245,7 +289,23 @@ impl Chrome {
                         false,
                     ));
                 }
-                self.buttons.push((area, button, tooltip.into()));
+                let action = match button {
+                    Button::Lock => "lock",
+                    Button::Hide => "toggle",
+                    _ => "",
+                };
+                let key = s["hotkeys"][action]
+                    .as_str()
+                    .filter(|_| ui["status"]["hotkeys"][action] == "ok");
+                let title = match (button, key) {
+                    (Button::Lock, Some(k)) => format!("{tooltip} ({k} unlocks)"),
+                    (Button::Hide, Some(k)) => format!("{tooltip} ({k} shows it again)"),
+                    (Button::Hide, None) => {
+                        format!("{tooltip} (use the tray icon to show it again)")
+                    }
+                    _ => tooltip.to_string(),
+                };
+                self.buttons.push((area, button, title));
             }
         }
         if stage.y1 < size.y {
@@ -259,12 +319,17 @@ impl Chrome {
                 0x18ffffff,
             ));
             let mut end = width - 7.;
-            for (s, color) in [(&hud.age, hud.age_color), (&hud.friends, ACTIVE)] {
+            for (s, color, tip) in [
+                (&hud.age, hud.age_color, &hud.status_tip),
+                (&hud.friends, ACTIVE, &hud.friends_tip),
+            ] {
                 if s.is_empty() {
                     continue;
                 }
                 let display = clip(device, s, font, (end - 100.).max(20.));
                 let w = device.measure(&display, font);
+                self.tips
+                    .push((Rect::new(end - w, y, end, size.y), tip.clone()));
                 self.paint.push(Paint::label(
                     Rect::new(end - w, y, end, size.y),
                     display,
@@ -296,6 +361,8 @@ impl Chrome {
                 ));
                 if hud.side_choice {
                     self.buttons.push((r, Button::Side, hud.exits_tip.clone()));
+                } else {
+                    self.tips.push((r, hud.exits_tip.clone()));
                 }
             }
         }
@@ -306,6 +373,13 @@ impl Chrome {
             .iter()
             .find(|e| e.0.contains(point))
             .map(|e| e.2.as_str())
+            .or_else(|| {
+                self.tips
+                    .iter()
+                    .find(|e| e.0.contains(point))
+                    .map(|e| e.1.as_str())
+            })
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -356,4 +430,31 @@ pub(super) fn notice(device: &mut Device, area: Rect, text: &str, top: bool) -> 
         ));
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_wraps_in_both_directions_and_skips_a_covered_floor_picker() {
+        let mut chrome = Chrome::default();
+        let floor = Rect::new(4., 40., 65., 65.);
+        chrome
+            .buttons
+            .push((Rect::default(), Button::Map, "Map".into()));
+        chrome.finish(Some(floor), true);
+        assert!(chrome.hit(floor.center()).is_none());
+        chrome.finish(Some(floor), false);
+        chrome.tab(true);
+        assert_eq!(chrome.focus, Some(Button::Floor));
+        assert_eq!(chrome.tooltip(floor.center()), None);
+        chrome.tab(false);
+        assert_eq!(chrome.focus, Some(Button::Map));
+        chrome.tab(true);
+        assert_eq!(chrome.focus, Some(Button::Floor));
+        chrome.buttons.clear();
+        chrome.finish(None, false);
+        assert_eq!(chrome.focus, None);
+    }
 }

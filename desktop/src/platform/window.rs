@@ -55,9 +55,10 @@ struct Messages {
     motion: Motion,
     locked: bool,
     grip: Rect,
+    footer: Option<(Rect, Option<Rect>)>,
     scale: f64,
     taskbar: u32,
-    tracking: bool,
+    leave_message: u32,
     pointer: bool,
 }
 
@@ -89,13 +90,21 @@ unsafe fn local(hwnd: HWND, lp: LPARAM, screen: bool) -> Point {
 }
 
 unsafe fn hit(hwnd: HWND, lp: LPARAM) -> u32 {
-    let (grip, scale) = MESSAGES.with_borrow(|m| (m.grip, m.scale.max(0.5)));
     let p = local(hwnd, lp, true);
     let mut r = RECT::default();
     if GetClientRect(hwnd, &mut r).is_err() {
         return HTCLIENT;
     }
-    let (w, h) = (r.right as f64 / scale, r.bottom as f64 / scale);
+    MESSAGES.with_borrow(|m| {
+        let scale = m.scale.max(0.5);
+        hit_region(m, p, r.right as f64 / scale, r.bottom as f64 / scale)
+    })
+}
+
+fn hit_region(m: &Messages, p: Point, w: f64, h: f64) -> u32 {
+    let draggable = m.grip.contains(p)
+        || m.footer
+            .is_some_and(|(area, side)| area.contains(p) && !side.is_some_and(|r| r.contains(p)));
     let x = if p.x < 4. {
         -1
     } else if p.x >= w - 4. {
@@ -119,13 +128,16 @@ unsafe fn hit(hwnd: HWND, lp: LPARAM) -> u32 {
         (1, _) => HTRIGHT,
         (_, -1) => HTTOP,
         (_, 1) => HTBOTTOM,
-        _ if grip.contains(p) => HTCAPTION,
+        _ if draggable => HTCAPTION,
         _ => HTCLIENT,
     }
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        // WS_THICKFRAME enables the system sizing loop. Keep the entire popup
+        // as client area so the frame doesn't cover or inset the map.
+        WM_NCCALCSIZE => return LRESULT(0),
         WM_NCHITTEST if MESSAGES.with_borrow(|m| m.locked) => {
             return LRESULT(HTTRANSPARENT as isize)
         }
@@ -147,17 +159,18 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_DPICHANGED => {
             MESSAGES.with_borrow_mut(|m| m.scale = (wp.0 & 0xffff) as f64 / 96.);
-            let r = *(lp.0 as *const RECT);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            set_bounds(hwnd, *(lp.0 as *const RECT));
             post(Event::Resize);
+        }
+        WM_DISPLAYCHANGE => {
+            let mut r = RECT::default();
+            if !IsIconic(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() {
+                let screens = monitors();
+                if !screens.is_empty() && !screens.iter().any(|m| m.reachable(r)) {
+                    set_bounds(hwnd, default_bounds(GetDpiForSystem() as f64 / 96.));
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
         WM_SETCURSOR if lp.0 as u16 == HTCLIENT as u16 => {
             let hand = MESSAGES.with_borrow(|m| m.pointer);
@@ -180,21 +193,34 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_LBUTTONDBLCLK => post(Event::Double(local(hwnd, lp, false))),
         WM_RBUTTONUP => post(Event::Right(local(hwnd, lp, false))),
-        WM_MOUSEMOVE => {
-            let track = MESSAGES.with_borrow_mut(|m| std::mem::replace(&mut m.tracking, true));
-            if !track {
+        WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
+            let nonclient = msg == WM_NCMOUSEMOVE;
+            let (leave, flags) = if nonclient {
+                (WM_NCMOUSELEAVE, TME_LEAVE | TME_NONCLIENT)
+            } else {
+                (WM_MOUSELEAVE, TME_LEAVE)
+            };
+            if MESSAGES.with_borrow(|m| m.leave_message != leave) {
                 let mut options = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
+                    dwFlags: flags,
                     hwndTrack: hwnd,
                     ..Default::default()
                 };
-                let _ = TrackMouseEvent(&mut options);
+                if TrackMouseEvent(&mut options).is_ok() {
+                    MESSAGES.with_borrow_mut(|m| m.leave_message = leave);
+                }
             }
-            post(Event::Hover(Some(local(hwnd, lp, false))));
+            let hover =
+                (!nonclient || wp.0 == HTCAPTION as usize).then(|| local(hwnd, lp, nonclient));
+            post(Event::Hover(hover));
+            if nonclient {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
         }
-        WM_MOUSELEAVE => {
-            MESSAGES.with_borrow_mut(|m| m.tracking = false);
+        // A delayed client leave must not cancel the new caption hover, or vice versa.
+        WM_MOUSELEAVE | WM_NCMOUSELEAVE if MESSAGES.with_borrow(|m| m.leave_message == msg) => {
+            MESSAGES.with_borrow_mut(|m| m.leave_message = 0);
             post(Event::Hover(None));
         }
         WM_MOUSEWHEEL => post(Event::Wheel(
@@ -284,6 +310,18 @@ pub(super) struct Window {
     pub height: u32,
 }
 
+unsafe fn set_bounds(hwnd: HWND, r: RECT) {
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        r.left,
+        r.top,
+        r.right - r.left,
+        r.bottom - r.top,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
 fn default_bounds(scale: f64) -> RECT {
     let mut wa = RECT::default();
     unsafe {
@@ -308,38 +346,153 @@ fn default_bounds(scale: f64) -> RECT {
     }
 }
 
-fn bounds(saved: &Value, scale: f64, size: Option<(u32, u32)>) -> RECT {
+struct Monitor {
+    device: String,
+    screen: RECT,
+    work: RECT,
+    dpi: u32,
+}
+
+impl Monitor {
+    fn read(handle: HMONITOR) -> Option<Self> {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if !unsafe { GetMonitorInfoW(handle, std::ptr::addr_of_mut!(info).cast()) }.as_bool() {
+            return None;
+        }
+        let end = info.szDevice.iter().position(|&v| v == 0)?;
+        let (mut dpi, mut y) = (0, 0);
+        unsafe {
+            if GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut dpi, &mut y).is_err() || dpi == 0 {
+                dpi = GetDpiForSystem();
+            }
+        }
+        Some(Self {
+            device: String::from_utf16_lossy(&info.szDevice[..end]),
+            screen: info.monitorInfo.rcMonitor,
+            work: info.monitorInfo.rcWork,
+            dpi,
+        })
+    }
+
+    fn scale(&self) -> f64 {
+        self.dpi as f64 / 96.
+    }
+
+    // Electron stores integer desktop DIPs. Anchor each display at its edge
+    // nearest the primary origin, scaling only the distance within it.
+    fn dip_origin(&self, primary_scale: f64) -> Point {
+        let axis = |start: i32, end: i32| {
+            let anchor = 0.clamp(start, end);
+            anchor as f64 / primary_scale + (start - anchor) as f64 / self.scale()
+        };
+        Point::new(
+            axis(self.screen.left, self.screen.right),
+            axis(self.screen.top, self.screen.bottom),
+        )
+    }
+
+    fn placement(&self, r: RECT, primary_scale: f64) -> Value {
+        let origin = self.dip_origin(primary_scale);
+        let dip = |px: i32| px as f64 / self.scale();
+        let x = dip(r.left - self.screen.left);
+        let y = dip(r.top - self.screen.top);
+        json!({
+            "x": (origin.x + x).round() as i32, "y": (origin.y + y).round() as i32,
+            "width": dip(r.right - r.left).round() as i32,
+            "height": dip(r.bottom - r.top).round() as i32,
+            "monitor": {"device": self.device, "x": x, "y": y}
+        })
+    }
+
+    fn reachable(&self, r: RECT) -> bool {
+        let margin = (40. * self.scale()).round() as i32;
+        r.right > self.work.left + margin
+            && r.left < self.work.right - margin
+            && r.top > self.work.top - margin / 2
+            && r.top < self.work.bottom - margin
+    }
+
+    fn candidate(&self, saved: &Value, primary_scale: f64) -> Option<RECT> {
+        let offset = if let Some(m) = saved.get("monitor") {
+            // Never reinterpret a disconnected monitor's offsets as a location
+            // on a different display, even if its old desktop bounds overlap.
+            if m["device"].as_str()? != self.device {
+                return None;
+            }
+            Point::new(m["x"].as_f64()?, m["y"].as_f64()?)
+        } else {
+            let origin = self.dip_origin(primary_scale);
+            Point::new(
+                saved["x"].as_f64()? - origin.x,
+                saved["y"].as_f64()? - origin.y,
+            )
+        };
+        let pixels = |dip: f64| (dip * self.scale()).round() as i32;
+        let dimension = |value: &Value| {
+            let dip = value.as_f64()?;
+            let px = pixels(dip);
+            (dip >= 200. && px <= 32768).then_some(px)
+        };
+        let left = self.screen.left.checked_add(pixels(offset.x))?;
+        let top = self.screen.top.checked_add(pixels(offset.y))?;
+        Some(RECT {
+            left,
+            top,
+            right: left.checked_add(dimension(&saved["width"])?)?,
+            bottom: top.checked_add(dimension(&saved["height"])?)?,
+        })
+    }
+}
+
+fn restore(saved: &Value, screens: &[Monitor], primary_scale: f64) -> Option<(RECT, u32)> {
+    // A window can straddle two displays. Choose its largest overlap in DIPs
+    // for legacy bounds, and allow the title bar on either display.
+    screens
+        .iter()
+        .filter_map(|m| {
+            let r = m.candidate(saved, primary_scale)?;
+            let s = m.screen;
+            let w = r.right.min(s.right).saturating_sub(r.left.max(s.left));
+            let h = r.bottom.min(s.bottom).saturating_sub(r.top.max(s.top));
+            if w <= 0 || h <= 0 || !screens.iter().any(|screen| screen.reachable(r)) {
+                return None;
+            }
+            let area = w as f64 * h as f64 / m.scale().powi(2);
+            Some((area.round() as i64, r, m.dpi))
+        })
+        .max_by_key(|(area, _, _)| *area)
+        .map(|(_, r, dpi)| (r, dpi))
+}
+
+fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        if let Some(monitor) = Monitor::read(h) {
+            (*(data.0 as *mut Vec<Monitor>)).push(monitor);
+        }
+        BOOL(1)
+    }
+    let mut screens = Vec::new();
+    unsafe {
+        let data = LPARAM(std::ptr::addr_of_mut!(screens) as isize);
+        let _ = EnumDisplayMonitors(None, None, Some(collect), data);
+    }
+    screens
+}
+
+fn bounds(saved: &Value, size: Option<(u32, u32)>) -> (RECT, u32) {
+    let dpi = unsafe { GetDpiForSystem() };
+    let scale = dpi as f64 / 96.;
     let mut r = default_bounds(scale);
     if let Some((w, h)) = size {
         r.left = r.right - w as i32;
         r.bottom = r.top + h as i32;
-        return r;
+    } else if saved.is_object() {
+        if let Some(restored) = restore(saved, &monitors(), scale) {
+            return restored;
+        }
     }
-    let pixels = |name: &str| (saved[name].as_f64().unwrap_or_default() * scale).round() as i32;
-    let (w, h) = (pixels("width"), pixels("height"));
-    if !(200..=32768).contains(&w) || !(200..=32768).contains(&h) {
-        return r;
-    }
-    let (x, y) = (pixels("x"), pixels("y"));
-    let inset = (40. * scale) as i32;
-    let visible = RECT {
-        left: x.saturating_add(inset),
-        right: x.saturating_add(w - inset),
-        top: y,
-        bottom: y.saturating_add(20),
-    };
-    if unsafe { MonitorFromRect(&visible, MONITOR_DEFAULTTONULL) }
-        .0
-        .is_null()
-    {
-        return r;
-    }
-    RECT {
-        left: x,
-        right: x.saturating_add(w),
-        top: y,
-        bottom: y.saturating_add(h),
-    }
+    (r, dpi)
 }
 
 impl Window {
@@ -366,19 +519,17 @@ impl Window {
             if RegisterClassW(&wc) == 0 {
                 return Err(windows::core::Error::from_win32());
             }
-            let dpi = GetDpiForSystem();
-            let scale = dpi as f64 / 96.;
+            let (b, dpi) = bounds(saved, size);
             let taskbar = RegisterWindowMessageW(w!("TaskbarCreated"));
             MESSAGES.with_borrow_mut(|m| {
-                m.scale = scale;
+                m.scale = dpi as f64 / 96.;
                 m.taskbar = taskbar;
             });
-            let b = bounds(saved, scale, size);
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW,
                 CLASS,
                 TITLE,
-                WS_POPUP,
+                WS_POPUP | WS_THICKFRAME,
                 b.left,
                 b.top,
                 b.right - b.left,
@@ -426,32 +577,26 @@ impl Window {
         }
         (self.width, self.height, self.dpi) = size;
         MESSAGES.with_borrow_mut(|m| m.scale = self.scale());
+        self.grip(Rect::default(), false);
+        self.footer(None, None);
         true
     }
 
     pub fn placement(&self) -> Option<Value> {
         let mut rect = RECT::default();
         unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                return None;
+            }
             GetWindowRect(self.hwnd, &mut rect).ok()?;
+            let monitor = Monitor::read(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL))?;
+            Some(monitor.placement(rect, GetDpiForSystem() as f64 / 96.))
         }
-        let dip = |px: i32| (px as f64 / self.scale()).round() as i32;
-        Some(
-            json!({"x":dip(rect.left),"y":dip(rect.top),"width":dip(rect.right-rect.left),"height":dip(rect.bottom-rect.top)}),
-        )
     }
 
     pub fn reset(&self) {
-        let b = default_bounds(self.scale());
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                None,
-                b.left,
-                b.top,
-                b.right - b.left,
-                b.bottom - b.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            set_bounds(self.hwnd, default_bounds(GetDpiForSystem() as f64 / 96.));
         }
     }
 
@@ -495,6 +640,9 @@ impl Window {
             m.grip = area;
             m.pointer = pointer;
         });
+    }
+    pub fn footer(&self, area: Option<Rect>, exclusion: Option<Rect>) {
+        MESSAGES.with_borrow_mut(|m| m.footer = area.map(|rect| (rect, exclusion)));
     }
     pub fn show(&self, focus: bool) {
         unsafe {
@@ -606,6 +754,151 @@ impl Drop for Window {
             keys::unregister(self.hwnd);
             let _ = DestroyWindow(self.hwnd);
             let _ = DestroyIcon(self.icon);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    fn monitor(device: &str, left: i32, dpi: u32) -> Monitor {
+        Monitor {
+            device: device.into(),
+            screen: rect(left, 0, left + 1920, 1080),
+            work: rect(left, 0, left + 1920, 1040),
+            dpi,
+        }
+    }
+
+    #[test]
+    fn mixed_dpi_placement_round_trips_and_tracks_the_display() {
+        let secondary = monitor("second", 1920, 144);
+        let r = rect(2100, 151, 2610, 709);
+        let saved = secondary.placement(r, 1.);
+        assert_eq!(saved["x"], 2040);
+        assert_eq!(saved["y"], 101);
+        assert_eq!(saved["width"], 340);
+        assert_eq!(saved["height"], 372);
+        assert_eq!(
+            restore(&saved, &[monitor("primary", 0, 96), secondary], 1.),
+            Some((r, 144))
+        );
+
+        // Same monitor, now on the left at 125% with a 150% primary.
+        let moved = monitor("second", -1920, 120);
+        assert_eq!(
+            restore(&saved, &[moved], 1.5),
+            Some((rect(-1770, 126, -1345, 591), 120))
+        );
+    }
+
+    #[test]
+    fn legacy_desktop_dips_work_to_either_side_of_the_primary() {
+        for (left, x) in [(1920, 2040), (-1920, -1160)] {
+            let screens = [monitor("primary", 0, 96), monitor("second", left, 144)];
+            let legacy = json!({"x": x, "y": 100, "width": 340, "height": 372});
+            let r = rect(left + 180, 150, left + 690, 708);
+            assert_eq!(restore(&legacy, &screens, 1.), Some((r, 144)));
+            let mut saved = screens[1].placement(r, 1.);
+            saved.as_object_mut().unwrap().remove("monitor");
+            assert_eq!(saved, legacy);
+        }
+    }
+
+    #[test]
+    fn a_window_between_displays_can_have_its_title_on_the_other_monitor() {
+        let legacy = json!({"x": 1840, "y": 100, "width": 340, "height": 372});
+        let screens = [monitor("primary", 0, 96), monitor("second", 1920, 144)];
+        assert_eq!(
+            restore(&legacy, &screens, 1.),
+            Some((rect(1800, 150, 2310, 708), 144))
+        );
+
+        let lower = Monitor {
+            device: "lower".into(),
+            screen: rect(0, 1080, 1920, 2160),
+            work: rect(0, 1080, 1920, 2120),
+            dpi: 144,
+        };
+        let r = rect(300, 970, 810, 1528);
+        let saved = lower.placement(r, 1.);
+        assert_eq!(
+            restore(&saved, &[monitor("primary", 0, 96), lower], 1.),
+            Some((r, 144))
+        );
+    }
+
+    #[test]
+    fn missing_display_or_inaccessible_title_uses_default_bounds() {
+        let mut saved = monitor("detached", 1920, 144).placement(rect(2100, 150, 2610, 708), 1.);
+        saved["x"] = 100.into();
+        assert_eq!(bounds(&saved, None), bounds(&Value::Null, None));
+        let screens = [monitor("second", 1920, 144)];
+        for (x, y) in [(120., 680.), (1260., 10.), (120., -20.), (1.0e30, 10.)] {
+            saved["monitor"] = json!({"device": "second", "x": x, "y": y});
+            assert_eq!(restore(&saved, &screens, 1.), None);
+        }
+    }
+
+    #[test]
+    fn footer_drag_keeps_side_clickable_and_edges_resizable() {
+        let mut messages = Messages {
+            grip: Rect::new(50., 0., 100., 30.),
+            footer: Some((
+                Rect::new(0., 352., 340., 372.),
+                Some(Rect::new(40., 352., 300., 372.)),
+            )),
+            ..Default::default()
+        };
+        let hit = |m: &Messages, x, y| hit_region(m, Point::new(x, y), 340., 372.);
+        assert_eq!(hit(&messages, 75., 10.), HTCAPTION);
+        assert_eq!(hit(&messages, 20., 362.), HTCAPTION);
+        assert_eq!(hit(&messages, 100., 362.), HTCLIENT);
+        assert_eq!(hit(&messages, 100., 368.), HTBOTTOM);
+        assert_eq!(hit(&messages, 338., 370.), HTBOTTOMRIGHT);
+        assert_eq!(hit(&messages, 338., 100.), HTRIGHT);
+        messages.footer = None;
+        assert_eq!(hit(&messages, 20., 362.), HTCLIENT);
+    }
+
+    #[test]
+    fn popup_uses_the_whole_frame_and_tracks_caption_hover_in_client_dips() {
+        let win = Window::new(&Value::Null, None).unwrap();
+        let mut r = RECT::default();
+        unsafe {
+            GetWindowRect(win.hwnd, &mut r).unwrap();
+            assert_eq!(r.right - r.left, win.width as i32);
+            assert_eq!(r.bottom - r.top, win.height as i32);
+
+            let x = 20;
+            let y = win.height as i32 - 10;
+            let position =
+                LPARAM((((r.top + y) as u16 as isize) << 16) | (r.left + x) as u16 as isize);
+            let expected = Point::new(x as f64 / win.scale(), y as f64 / win.scale());
+            // Simulate an active tracker without moving the real pointer over the hidden window.
+            MESSAGES.with_borrow_mut(|m| m.leave_message = WM_NCMOUSELEAVE);
+            SendMessageW(
+                win.hwnd,
+                WM_NCMOUSEMOVE,
+                WPARAM(HTCAPTION as usize),
+                position,
+            );
+            SendMessageW(win.hwnd, WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+            MESSAGES.with_borrow(|m| {
+                assert!(matches!(m.events.back(), Some(Event::Hover(Some(p))) if *p == expected));
+            });
+            SendMessageW(win.hwnd, WM_NCMOUSELEAVE, WPARAM(0), LPARAM(0));
+            MESSAGES.with_borrow(|m| assert!(matches!(m.events.back(), Some(Event::Hover(None)))));
         }
     }
 }

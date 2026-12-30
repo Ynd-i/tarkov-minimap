@@ -269,8 +269,11 @@ impl App<'_> {
     }
 
     fn button(&mut self, button: Button) {
+        let edits = self.panels.blur();
+        self.actions(edits);
         match button {
             Button::Map => self.panel(Panel::Map),
+            Button::Floor => self.panel(Panel::Floor),
             Button::Quests => self.panel(Panel::Quests),
             Button::Settings => self.panel(Panel::Settings),
             Button::Follow => self.toggle("follow"),
@@ -380,7 +383,16 @@ impl App<'_> {
             }
             _ if locked => {}
             Event::Down(p) | Event::Double(p) => {
-                if let Some(b) = self.display.as_ref().and_then(|d| d.chrome.hit(p)) {
+                if let Some(d) = self.display.as_mut() {
+                    d.chrome.focus = None;
+                }
+                let panel = self.panels.open().is_some();
+                if let Some(b) = self
+                    .display
+                    .as_ref()
+                    .and_then(|d| d.chrome.hit(p))
+                    .filter(|&b| !panel || b != Button::Floor)
+                {
                     self.button(b);
                 } else if self.panels.open().is_some() {
                     self.pointer.panel_down = true;
@@ -444,6 +456,24 @@ impl App<'_> {
                     self.actions(actions);
                 } else {
                     match vk {
+                        9 => {
+                            if let Some(d) = self.display.as_mut() {
+                                d.chrome.tab(shift);
+                            }
+                            self.redraw = true;
+                        }
+                        27 => {
+                            if let Some(d) = self.display.as_mut() {
+                                d.chrome.focus = None;
+                            }
+                            self.redraw = true;
+                        }
+                        13 | 32 => {
+                            if let Some(active) = self.display.as_ref().and_then(|d| d.chrome.focus)
+                            {
+                                self.button(active);
+                            }
+                        }
                         187 | 107 => self.zoom(1.3, t),
                         189 | 109 => self.zoom(1. / 1.3, t),
                         _ => {}

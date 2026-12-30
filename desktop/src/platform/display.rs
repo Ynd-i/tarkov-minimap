@@ -222,6 +222,17 @@ impl Display {
             size,
             pointer.at,
         );
+        let floor = self
+            .frame
+            .hits
+            .iter()
+            .find(|h| h.action == crate::layout::Action::Floor)
+            .map(|h| offset(h.rect, origin));
+        self.chrome.finish(floor, opened);
+        window.footer(
+            (stage.y1 < size.y).then_some(Rect::new(0., stage.y1, size.x, size.y)),
+            self.chrome.area(chrome::Button::Side),
+        );
         self.panels = panels.frame(
             &session.ui,
             view,

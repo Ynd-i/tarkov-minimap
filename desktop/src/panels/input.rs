@@ -162,7 +162,7 @@ impl Panels {
         self.editor.is_some()
     }
 
-    pub(super) fn blur(&mut self) -> Vec<Action> {
+    pub(crate) fn blur(&mut self) -> Vec<Action> {
         self.hotkey = None;
         let Some(editor) = self.editor.take() else {
             return Vec::new();
