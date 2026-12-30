@@ -733,11 +733,12 @@ them; measured from one PC the relays took about 30 ms, between two homes that w
 (Settings > Friends shows it). That is about how live it is, not how exact:
 it follows the friend's own estimate, errors included.
 
-Each friend has a local tag such as **M1** beside their name. Look for the same tag and colour on
-the edge arrow when they move out of view. These numbers stay with connected friends as others
-join or leave. Other PCs can assign different numbers. A solid name tag means the friend is
-within 40 m horizontally. ▲ and ▼ mean their reported height is more than 3 m above or below
-yours. Slopes and old height readings can make this misleading.
+Each friend has a local tag such as **M1** beside their name. When the map follows you,
+friends near the edge or out of view have the same tag on an arrow in their colour.
+These numbers stay with connected friends as others join or leave. Other PCs can assign
+different numbers. A solid name tag means the friend is within 40 m horizontally. ▲ and ▼
+mean their reported height is more than 3 m above or below yours. Slopes and old height
+readings can make this misleading.
 
 If the last update showed movement, the marker becomes hollow after two seconds without
 a current report. The limit is 12 seconds for stationary friends and older versions that
@@ -786,11 +787,11 @@ on you again. Inside a building (standing on a shape the map draws as a building
 floor or in a basement) the view moves closer: 60 % of the outdoor width, at most 110 m; maps that
 are one building anyway keep their view. It changes after a second and a half, so a doorway does
 not pump the zoom, and can be switched off under Settings > Map.
-While locked in a raid the window shows only the map. Your exits are green arrows on the window
-edge with the game's number and the metres ("EX2 242"), and "EX2" next to the dot once the exit is
-in view; a hollow arrow is an exit that asks for something (money, a flare). On a map whose
-numbers are not typed in yet, the exits are one thin line at the bottom instead (arrow, short
-name, metres; usable exits first). A dashed line points to your current destination.
+While locked in a raid the window shows only the map. For exits near the edge or out of view,
+green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
+window, "EX2" appears beside the dot. A hollow arrow means you need something, such as money
+or a flare. Without exit numbers, a thin strip at the bottom shows each exit's arrow, short
+name and distance, with usable exits first. A dashed line points to your current destination.
 Open Quests to read the objective details. Place names appear one zoom step closer
 than the raid view. The clock in the top right corner shows the time left in the raid.
 It turns yellow below ten minutes and red below five.
@@ -817,9 +818,12 @@ Quests > All quests.
 
 - The spawn filter keeps new or renamed exits it does not recognise. The exit list and display
   settings can still hide them.
-- Arrows on the window edge never cover each other: one that would is moved along the edge to the
-  nearest free place (it still points the true way). In a very small window the less important
-  quest arrows are left out first; exits, friends, the backpack and the destination always stay.
+- While you pan the map, visible friends and numbered exits keep their labels near the edge.
+  Arrows for hidden markers point from your position and move aside to keep your dot clear.
+- Arrows move along the edge to avoid each other. When the edge fills up, a numbered exit
+  arrow can move inside the map with its number and distance. It still points from your
+  position toward the exit. The minimap drops optional quest arrows first. If no space
+  remains, even a numbered exit arrow can disappear.
 - The EX numbers are certain only in a raid where the game's list was read (Quests > Exits says
   so). Before that they come from the last raid on that map and spawn side, or, for Ground Zero,
   from one PMC raid on game 1.4.0.0.49581; whether the game keeps the same order every raid is not

@@ -7,6 +7,7 @@
   const PPM_MAX = 16;          // closest zoom: pixels per metre
   const FOLLOW_SPAN_M = 240;   // default zoom shows about this many metres across
   const PLACE_SPAN_M = 120;    // "zoomed in": the window shows less than this many metres across
+  const EDGE_PAD = 15;         // pixels from the usable map boundary to the arrow frame
   const FONT = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif';
   const LABEL_FONT = '600 10px ' + FONT;
 
@@ -453,9 +454,14 @@
       }
     }
 
-    markerInView(p, w, bottom) {
+    frameClearance(p, w, bottom) {
+      return Math.min(p.x, w - p.x, p.y - (this.infoHeight || 0), bottom - p.y) - EDGE_PAD;
+    }
+
+    markerInView(p, w, bottom, edgeTag) {
       if (p.x < 0 || p.x > w || p.y < 0 || p.y > bottom) return false;
       if (!this.player || this.opts.show?.edges === false) return true;
+      if (edgeTag && this.opts.follow && this.frameClearance(p, w, bottom) < 0) return false;
       if (p.y < this.infoHeight && p.x > w - this.infoWidth) return false;
       const b = this.avoid;
       return !b || p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
@@ -464,16 +470,11 @@
     placeFriendNames(placed, w, h) {
       const bottom = h - (this.insetBottom || 0);
       for (const f of this.friends) {
-        const p = this.toScreen(f.u, f.v);
-        f.screen = this.markerInView(p, w, bottom) ? p : null;
-        if (f.screen) placed.push({ x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 });
-      }
-      for (const f of this.friends) {
         const p = f.screen;
-        if (!p) { f.name.hidden = true; continue; }
+        if (!this.markerInView(p, w, bottom, f.edge)) { f.name.hidden = true; continue; }
         let box = MMFriends.nameBox(p, f.labelWidth, w, bottom, placed);
         const label = box ? f.label : f.edge;
-        if (!box) box = MMFriends.nameBox(p, f.shortWidth, w, bottom, placed);
+        if (!box) box = MMFriends.nameBox(p, f.shortWidth, w, bottom, placed, 12, true);
         f.name.hidden = !box;
         if (!box) continue;
         placed.push(box);
@@ -885,37 +886,45 @@
       this.placeLabels();
     }
 
-    placeLabels() {
-      this.drawEdges();
-      this.declutter();
+    placeLabels(placed = []) {
+      const from = this.player && this.screenOf(this.player.x, this.player.z);
+      if (from) placed.push({ x0: from.x - 9, x1: from.x + 9, y0: from.y - 9, y1: from.y + 9 });
+      if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
+
+      // Squad and numbered exit dots stay on the map even when their tags move to the frame.
+      const W = this.w, H = this.h, otherDots = [];
+      if (this.infoWidth) placed.push({ x0: W - this.infoWidth, y0: 0, x1: W, y1: this.infoHeight });
+      const reserve = (p, boxes) => {
+        if (p.x < -8 || p.x > W + 8 || p.y < -8 || p.y > H + 8) return;
+        const box = { x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 };
+        boxes.push(box);
+        return box;
+      };
+      for (const it of this.items) {
+        const dot = it.kind !== 'place' && (it.kind !== 'spawn' || this.def.grid);
+        if (!dot && !it.lbl) continue;
+        it.screen = this.toScreen(it.u, it.v);
+        if (dot && !it.off) it.box = reserve(it.screen, it.ex ? placed : otherDots);
+      }
+      for (const f of this.friends) {
+        f.screen = this.toScreen(f.u, f.v);
+        reserve(f.screen, placed);
+      }
+      this.drawEdges(placed, from);
+      placed.push(...otherDots);
+      this.declutter(placed);
     }
 
     // Hide labels that would sit on top of a more important one.
-    declutter() {
+    declutter(placed) {
       const show = this.opts.show || {};
-      const placed = [];
-      if (this.player) {
-        const p = this.proj.project(this.player.x, this.player.z);
-        const sp = this.toScreen(p[0], p[1]);
-        placed.push({ x0: sp.x - 9, x1: sp.x + 9, y0: sp.y - 9, y1: sp.y + 9 });
-      }
       const W = this.w, H = this.h;
-      placed.push(...(this.edgeBoxes || []));
       const bottom = H - (this.insetBottom || 0);
-      const info = this.infoWidth && { x0: W - this.infoWidth, y0: 0, x1: W, y1: this.infoHeight };
-      if (info) placed.push(info);
+      const infoLeft = this.infoWidth ? W - this.infoWidth : Infinity;
       const fits = b => b.x0 >= 0 && b.x1 <= W && b.y0 >= 0 && b.y1 < bottom &&
-        !(info && b.x1 > info.x0 && b.y0 < info.y1);
+        !(b.x1 > infoLeft && b.y0 < this.infoHeight);
       const free = (b, own) => !placed.some(q => q !== own &&
         b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0);
-      // names keep clear of the markers themselves, not only of each other
-      for (const it of this.items) {
-        if (it.kind === 'place' || (it.kind === 'spawn' && !this.def.grid) || (it.el && it.el.classList.contains('off'))) continue;
-        const sp = this.toScreen(it.u, it.v);
-        if (sp.x < -8 || sp.x > W + 8 || sp.y < -8 || sp.y > H + 8) continue;
-        it.box = { x0: sp.x - 6, x1: sp.x + 6, y0: sp.y - 6, y1: sp.y + 6 };
-        placed.push(it.box);
-      }
       if (this.friends.length) this.placeFriendNames(placed, W, H);
       const order = this.items.filter((it) => it.lbl).sort((a, b) => a.prio - b.prio);
       for (const it of order) {
@@ -924,8 +933,8 @@
             : it.kind === 'place' ? show.labels !== false && !it.off && (!this.opts.placeZoom || this.zoomedIn())
             : it.kind === 'pack' ? true
             : show.extractLabels !== false);
-        const sp = wanted && this.toScreen(it.u, it.v);
-        let hide = !wanted || !this.markerInView(sp, W, bottom), up = false, dx = 0;
+        const sp = it.screen;
+        let hide = !wanted || !this.markerInView(sp, W, bottom, it.ex), up = false, dx = 0;
         let labelTop = '';
         if (!hide) {
           const half = it.lblW / 2 + 2;
@@ -937,7 +946,7 @@
           const exit = it.kind === 'extract' || it.kind === 'transit';
           const below = exit ? 5 : it === this.target && it.kind === 'quest' ? 11 : 8;
           const tops = it.kind === 'place' ? [sp.y - 7] : [sp.y + below, sp.y - 21];
-          if (exit && info && sp.x + half > info.x0 && sp.y - 21 < info.y1) tops.push(sp.y + 21);
+          if (exit && sp.x + half > infoLeft && sp.y - 21 < this.infoHeight) tops.push(sp.y + 21);
           // On the grid, a boss or a start can be almost on top of an exit.
           const gridLabel = this.def.grid && exit;
           if (gridLabel && sp.y >= 32) tops.push(sp.y - 31);
@@ -956,7 +965,7 @@
             if (r) break;
           }
           if (!r && it.ex) {
-            r = MMFriends.nameBox(sp, 2 * half, W, bottom, placed, 14);
+            r = MMFriends.nameBox(sp, 2 * half, W, bottom, placed, 14, true);
             if (r) {
               dx = r.x0 + half - sp.x;
               labelTop = Math.round(r.y0 - sp.y) + 'px';
@@ -976,38 +985,33 @@
       }
     }
 
-    // Arrows on the window edge for quest places that are outside the view.
-    drawEdges() {
+    // Arrows for offscreen markers and tags outside the arrow frame.
+    drawEdges(placed, from) {
       this.edgesEl.textContent = '';
-      const placed = this.edgeBoxes = [];
-      if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
-      const show = this.opts.show || {};
-      if (!this.player || show.edges === false) return;
-      const W = this.w, H = this.h, pad = 15;
+      if (!from || this.opts.show?.edges === false) return;
+      const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
-      const top = pad + (this.infoHeight || 0), bot = bottom - pad;
-      const pp = this.proj.project(this.player.x, this.player.z);
-      const from = this.toScreen(pp[0], pp[1]);
-      const cx = clamp(from.x, pad, W - pad), cy = clamp(from.y, top, bot);
-      const seen = (sp) => this.markerInView(sp, W, bottom);
+      const top = EDGE_PAD + (this.infoHeight || 0), bot = bottom - EDGE_PAD;
+      // When panned, place arrows from the frame centre but keep their bearings relative to the player.
+      const cx = this.opts.follow ? from.x : W / 2, cy = this.opts.follow ? from.y : (top + bot) / 2;
       const cands = [];
       for (const it of this.items) {
         if ((it.kind !== 'quest' && it.kind !== 'pack') || it.faded) continue;
-        const sp = this.toScreen(it.u, it.v);
-        if (seen(sp)) continue;
+        const sp = it.screen;
+        if (this.markerInView(sp, W, bottom)) continue;
         cands.push({ it, sp, d: Math.hypot(it.x - this.player.x, it.z - this.player.z) });
       }
       // this raid's exits, by the game's own numbers: always
       for (const it of this.items) {
         if (it.kind !== 'extract' || !it.ex) continue;
-        const sp = this.toScreen(it.u, it.v);
-        if (seen(sp)) continue;
+        const sp = it.screen;
+        if (this.markerInView(sp, W, bottom, it.ex)) continue;
         cands.push({ it, sp, d: Math.hypot(it.x - this.player.x, it.z - this.player.z) });
       }
       // the others in the group always get their arrow
       for (const f of this.friends) {
-        const sp = this.toScreen(f.u, f.v);
-        if (seen(sp)) continue;
+        const sp = f.screen;
+        if (this.markerInView(sp, W, bottom, f.edge)) continue;
         cands.push({ it: { kind: 'friend', colour: f.colour, edge: f.edge, stale: f.stale }, sp, d: Math.hypot(f.x - this.player.x, f.z - this.player.z) });
       }
       const must = (c) => c.it.kind === 'friend' || c.it.kind === 'pack' || c.it.kind === 'extract' || c.it === this.target;
@@ -1021,7 +1025,7 @@
       // text (the text is always on the inner side); one that would touch another is moved along
       // the frame, round a corner if need be, to the nearest free place. It keeps pointing the true
       // way, since it is turned by the bearing and not by where it sits.
-      const fx0 = pad, fy0 = top, fx1 = W - pad, fy1 = bot, fw = fx1 - fx0, fh = fy1 - fy0;
+      const fx0 = EDGE_PAD, fy0 = top, fx1 = W - EDGE_PAD, fy1 = bot, fw = fx1 - fx0, fh = fy1 - fy0;
       if (fw < 30 || fh < 30) return;
       const per = 2 * (fw + fh);
       const at = (q) => { // a point of the frame, clockwise from its top left corner
@@ -1043,7 +1047,9 @@
       const free = (b) => !placed.some((q) => b.x0 < q.x1 + 3 && b.x1 > q.x0 - 3 && b.y0 < q.y1 + 2 && b.y1 > q.y0 - 2);
       if (!this.edgeCtx) { this.edgeCtx = document.createElement('canvas').getContext('2d'); this.edgeCtx.font = '700 9px ' + FONT; }
       for (const c of shown) {
-        const dx = c.sp.x - cx, dy = c.sp.y - cy;
+        const bx = c.sp.x - from.x, by = c.sp.y - from.y;
+        let dx = c.sp.x - cx, dy = c.sp.y - cy;
+        if (!dx && !dy) { dx = bx; dy = by; } // a panel can hide a marker at the frame centre
         let t = Infinity;
         if (dx > 0) t = Math.min(t, (fx1 - cx) / dx); else if (dx < 0) t = Math.min(t, (fx0 - cx) / dx);
         if (dy > 0) t = Math.min(t, (fy1 - cy) / dy); else if (dy < 0) t = Math.min(t, (fy0 - cy) / dy);
@@ -1064,6 +1070,14 @@
             if (free(b)) { spot = { p, b }; break; }
           }
         }
+        if (!spot && isExit) {
+          const b = MMFriends.nameBox({ x, y }, 21 + lw, W, bottom, placed, 18, true);
+          if (b) {
+            const left = b.x0 + b.x1 < W;
+            const p = { x: left ? b.x0 + 9 : b.x1 - 9, y: b.y0 + 9, edge: left ? 'left' : 'right' };
+            spot = { p, b };
+          }
+        }
         if (!spot) continue;
         placed.push(spot.b);
         const p = spot.p;
@@ -1079,7 +1093,7 @@
           e.classList.toggle('stale', c.it.stale);
           e.style.setProperty('--fc', c.it.colour);
         }
-        arrow.style.transform = 'rotate(' + (Math.atan2(dy, dx) * 180) / Math.PI + 'deg)';
+        arrow.style.transform = 'rotate(' + (Math.atan2(by, bx) * 180) / Math.PI + 'deg)';
         // the text: the game's number for an exit, and the metres, on the inner side of the arrow
         const dist = el('span', null, isExit ? '' : text);
         if (isExit) { dist.appendChild(el('b', null, 'EX' + c.it.ex)); dist.append(' ' + metres); }

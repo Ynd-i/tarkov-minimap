@@ -55,20 +55,17 @@
     }
   }
 
-  function nameBox(point, width, w, h, placed, height = 12) {
+  function nameBox(point, width, w, h, placed, height = 12, required = false) {
     if (width > w - 4) return null;
     const center = point.x - width / 2;
     const middle = point.y - height / 2;
-    const rows = [point.y + 9, point.y - 9 - height, middle];
-    const nearby = placed.filter(b => b.x0 < point.x + width + 20 && b.x1 > point.x - width - 20 &&
-      b.y0 < point.y + 80 && b.y1 > point.y - 80).sort((a, b) => a.x0 - b.x0);
-    const sides = nearby.flatMap(b => [b.y1 + 1, b.y0 - height - 1]);
-    rows.push(...sides.filter(y => Math.abs(y - middle) <= 72).sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle)));
-    for (const y0 of rows) {
+    const byLeft = (a, b) => a.x0 - b.x0;
+    const sides = b => [b.y1 + 1, b.y0 - height - 1];
+    function onRow(y0, boxes, shift) {
       const y1 = y0 + height;
-      if (y0 < 2 || y1 > h - 2) continue;
-      const taken = nearby.filter(b => y0 < b.y1 + 1 && y1 > b.y0 - 1);
-      let left = 2, best = null, shift = width / 2 + 20;
+      if (y0 < 2 || y1 > h - 2) return null;
+      const taken = boxes.filter(b => y0 < b.y1 + 1 && y1 > b.y0 - 1);
+      let left = 2, best = null;
       for (let i = 0; i <= taken.length; i++) {
         const right = i < taken.length ? Math.min(w - 2, taken[i].x0 - 1) : w - 2;
         if (right - left >= width) {
@@ -80,9 +77,31 @@
         }
         if (i < taken.length) left = Math.max(left, taken[i].x1 + 1);
       }
-      if (best) return best;
+      return best;
     }
-    return null;
+
+    const rows = [point.y + 9, point.y - 9 - height, middle];
+    const rowLimit = 72, reach = Math.max(80, rowLimit + height / 2 + 1);
+    const nearby = placed.filter(b => b.x0 < point.x + width + 20 && b.x1 > point.x - width - 20 &&
+      b.y0 < point.y + reach && b.y1 > point.y - reach).sort(byLeft);
+    rows.push(...nearby.flatMap(sides).filter(y => Math.abs(y - middle) <= rowLimit).sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle)));
+    for (const y of rows) {
+      const box = onRow(y, nearby, width / 2 + 20);
+      if (box) return box;
+    }
+    if (!required) return null;
+
+    // The nearest free box is level with the marker or flush against a box or the viewport.
+    const all = placed.slice().sort(byLeft);
+    let best = null, distance = Infinity;
+    for (const y of [middle, 2, h - height - 2, ...all.flatMap(sides)]) {
+      if (Math.abs(y - middle) >= distance) continue;
+      const box = onRow(y, all, distance);
+      if (!box) continue;
+      const d = Math.hypot(box.x0 - center, y - middle);
+      if (d < distance) { best = box; distance = d; }
+    }
+    return best;
   }
 
   const api = { Squad, nameBox };

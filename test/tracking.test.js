@@ -10,7 +10,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const geo = require('../renderer/geo');
 const window = { MMGeo: geo };
-vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/mapview'), 'utf8'), { window, MMFriends: require('../renderer/friends') });
+const document = { createElement: edgeElement, createElementNS: edgeElement };
+vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/mapview'), 'utf8'), { window, document, MMFriends: require('../renderer/friends') });
 
 function near(a, b) { assert.ok(Math.abs(a - b) < 1e-7, a + ' expected ' + b); }
 function setup(k = 0.1, toggle = false) {
@@ -310,7 +311,7 @@ test('map labels avoid the clock, the exit strip and clipped names beyond the vi
   const gate = exit(234, 24, 40), outside = exit(254, 156, 80), low = exit(95, 207, 48);
   Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, def: {}, friends: [],
     items: [exit(173, 16, 104), gate, outside, low], proj: {}, edgesEl: {}, toScreen: (x, y) => ({ x, y }) });
-  view.declutter();
+  view.placeLabels();
   assert.equal(gate.lbl['mm-up'], true);
   view.setOverlays({ width: 40, height: 16 }, 0, null);
   assert.equal(gate.lbl['mm-hide'], false);
@@ -329,27 +330,237 @@ test('map labels avoid the clock, the exit strip and clipped names beyond the vi
   assert.match(ex.lbl.style.transform, /\+ -\d+px/, 'move left when the right side is occupied');
 });
 
+test('a crowded corner keeps the short squad tag and its age in the nearest free space', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const name = { style: {} };
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, items: [], edgesEl: {} });
+  view.toScreen = (x, y) => ({ x, y });
+  view.friends = [{ u: 0, v: 0, label: 'A1 Alexandra 15s ago', labelWidth: 102, edge: 'A1 15s ago', shortWidth: 41, name }];
+  const placed = [{ x0: 41, x1: 240, y0: 0, y1: 17 }, { x0: 15, x1: 52, y0: 23, y1: 53 },
+    { x0: 6, x1: 56, y0: 60, y1: 78 }];
+  view.placeLabels(placed);
+  assert.equal(name.hidden, false);
+  assert.equal(name.textContent, 'A1 15s ago');
+  assert.deepEqual(placed.at(-1), { x0: 53, x1: 94, y0: 18, y1: 30 });
+  view.placeLabels([{ x0: 0, x1: 240, y0: 0, y1: 240 }]);
+  assert.equal(name.hidden, true);
+});
+
+test('a numbered exit clears a crowded edge instead of covering an arrow', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, def: {}, friends: [],
+    items: [{ kind: 'extract', u: 235, v: 24, lbl, lblW: 28, ex: 2 }], toScreen: (x, y) => ({ x, y }),
+    infoWidth: 199, infoHeight: 17, edgesEl: {} });
+  view.placeLabels([{ x0: 186, x1: 223, y0: 23, y1: 53 },
+    { x0: 180, x1: 234, y0: 59, y1: 77 }, { x0: 180, x1: 234, y0: 84, y1: 102 }]);
+  assert.equal(lbl['mm-hide'], false);
+  assert.equal(lbl.style.transform, 'translateX(calc(-50% + -66px))');
+  assert.equal(lbl.style.top, '-6px');
+});
+
+function edgeElement() {
+  return {
+    children: [], style: { setProperty() {} }, classList: { add() {}, toggle() {} }, setAttribute() {},
+    get textContent() { return this.children.map(child => child.textContent ?? child).join(''); },
+    set textContent(text) { this.children = text ? [text] : []; },
+    appendChild(child) { this.children.push(child); },
+    append(...parts) { this.children.push(...parts); },
+  };
+}
+
+function edgeView() {
+  const view = Object.create(window.MMMapView.prototype);
+  const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
+  const gate = { kind: 'extract', ex: 2, lbl, lblW: 28 };
+  const friend = { name: { style: {} }, label: 'K4 Kai 56s ago', labelWidth: 75, edge: 'K4 56s ago', shortWidth: 45 };
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: { follow: true, show: {} }, def: {},
+    player: { x: 120, z: 120 }, friends: [friend], items: [gate], proj: { project: (x, z) => [x, z] },
+    toScreen: (x, y) => ({ x, y }), edgesEl: edgeElement(), edgeCtx: { measureText: () => ({ width: 45 }) } });
+  view.infoHeight = 17; view.infoWidth = 199; view.insetBottom = 16;
+  function check(x, y, gx, gy, arrows) {
+    friend.u = friend.x = x; friend.v = friend.z = y;
+    gate.u = gate.x = gx; gate.v = gate.z = gy;
+    view.placeLabels();
+    assert.deepEqual([friend.name.hidden, lbl['mm-hide']], [arrows, arrows]);
+    if (arrows) assert.match(view.edgesEl.textContent, /^K4 56s agoEX2 \d+$/);
+    else assert.equal(view.edgesEl.textContent, '');
+  }
+  return { view, gate, lbl, check };
+}
+
+test('squad tags and numbered exits switch to arrows outside the inset frame', () => {
+  const { view, gate, lbl, check } = edgeView();
+  check(4.9, 3.3, 235, 24, true);
+  check(15, 32, 225, 209, false);
+  check(14, 120, 226, 120, true);
+  check(120, 31, 120, 210, true);
+  view.opts.show.edges = false;
+  check(4.9, 3.3, 235, 24, false);
+  view.opts.show.edges = true;
+  view.player = null;
+  check(4.9, 3.3, 235, 24, false);
+
+  view.player = { x: 120, z: 120 };
+  view.friends = [];
+  gate.ex = 0;
+  for (const kind of ['extract', 'quest', 'pack']) {
+    gate.kind = kind;
+    view.placeLabels();
+    assert.equal(view.edgesEl.textContent, '', kind);
+    assert.equal(lbl['mm-hide'], false, kind);
+  }
+});
+
+test('four squad dots at the edges of a short map leave all eight exit arrows readable', () => {
+  const { view } = edgeView();
+  view.root.clientHeight = 190;
+  view.insetBottom = 0;
+  view.player.z = 95;
+  view.friends = [[5, 115.9], [235, 115.9], [5, 74.1], [235, 74.1]].map(([x, z], i) =>
+    ({ x, z, u: x, v: z, edge: 'F' + (i + 1) + ' 117', name: {} }));
+  view.items = Array.from({ length: 8 }, (_, i) =>
+    ({ kind: 'extract', ex: i + 1, x: 420 + i, u: 420 + i, z: 95, v: 95 }));
+  view.placeLabels();
+  assert.deepEqual(view.edgesEl.children.map(e => e.textContent), [
+    'F1 117', 'F2 117', 'F3 117', 'F4 117',
+    'EX1 300', 'EX2 301', 'EX3 302', 'EX4 303', 'EX5 304', 'EX6 305', 'EX7 306', 'EX8 307',
+  ]);
+  assert.equal(view.edgesEl.children.at(-1).children[0].style.transform, 'rotate(0deg)');
+});
+
+test('only a numbered exit can move off a full frame, clear of the clock and bottom strip', () => {
+  const { view, gate } = edgeView();
+  view.friends = [];
+  Object.assign(gate, { x: 420, u: 420, z: 120, v: 120 });
+  view.items.push({ kind: 'quest', x: 500, u: 500, z: 120, v: 120 });
+  view.placeLabels();
+  const [exit] = view.edgesEl.children;
+  assert.deepEqual([exit.style.left, exit.style.top], ['225px', '120px']);
+  const occupied = { x0: 0, x1: 240, y0: 22, y1: 210 };
+  view.placeLabels([occupied]);
+  assert.equal(view.edgesEl.textContent, '');
+  view.infoWidth = 70;
+  view.placeLabels([occupied]);
+  assert.equal(view.edgesEl.textContent, 'EX2 300');
+  const { left, top } = view.edgesEl.children[0].style;
+  assert.ok(parseFloat(left) + 9 <= 170 && parseFloat(top) - 9 >= 0 && parseFloat(top) + 9 <= 22);
+  const upper = { x0: 0, x1: 240, y0: 0, y1: 182 }, lower = { x0: 0, x1: 240, y0: 200, y1: 224 };
+  view.placeLabels([upper, lower]);
+  assert.equal(view.edgesEl.textContent, '', 'the arrow would touch a reserved box');
+  view.placeLabels([upper, { ...lower, x0: 143 }, { ...lower, x1: 143, y0: 203 }]);
+  assert.equal(view.edgesEl.textContent, 'EX2 300');
+  assert.ok(parseFloat(view.edgesEl.children[0].style.left) < 143, 'the arrow fits left of the lower box');
+});
+
+test('panning the player to the edge keeps visible squad tags and exit numbers on the map', () => {
+  const { view, check } = edgeView();
+  view.opts.follow = false;
+  view.player = { x: 7, z: 198 };
+  check(11, 45, 9, 135, false);
+  view.player = { x: 15, z: 120 };
+  check(13, 120, 9, 135, false);
+  view.opts.follow = true;
+  view.player = { x: 120, z: 120 };
+  check(13, 120, 9, 135, true);
+});
+
+test('panning one pixel inside the frame keeps the visible name and exit number beside their dots', () => {
+  const { view, check } = edgeView();
+  view.opts.follow = false;
+  view.player = { x: 16, z: 190 };
+  check(2, 133, 1, 45, false);
+  assert.equal(view.friends[0].name.textContent, 'K4 Kai 56s ago');
+});
+
+test('a stale arrow and its age clear a live teammate at the edge', () => {
+  const { view } = edgeView();
+  view.items = [];
+  const [old] = view.friends;
+  const live = { ...old, name: { style: {} }, label: 'B2 Bert ▼ 42 m', edge: 'B2▼ 42', v: 120, z: 120 };
+  view.friends.push(live);
+  Object.assign(old, { stale: true, v: 120, z: 120 });
+  for (const [x, other, clearance] of [[5, 19, 15], [-22, 43, 12]]) {
+    old.u = old.x = x;
+    live.u = live.x = other;
+    view.placeLabels();
+    assert.equal(view.edgesEl.textContent, 'K4 56s ago');
+    assert.equal(live.name.hidden, false);
+    const y = parseFloat(view.edgesEl.children[0].style.top);
+    assert.ok(Math.abs(y - 120) >= clearance, `arrow at y=${y} covers B2 at x=${other}`);
+  }
+});
+
+test('a panned squad arrow keeps its age clear of a numbered exit dot', () => {
+  const { view, gate, lbl } = edgeView();
+  view.opts.follow = false;
+  Object.assign(view.friends[0], { u: -22, x: -22, v: 120.5, z: 120.5 });
+  Object.assign(gate, { u: 43, x: 43, v: 120.5, z: 120.5 });
+  view.placeLabels();
+  assert.equal(view.edgesEl.textContent, 'K4 56s ago');
+  assert.equal(lbl['mm-hide'], false);
+  const y = parseFloat(view.edgesEl.children[0].style.top);
+  assert.ok(Math.abs(y - 120.5) >= 12, `age at y=${y} covers EX2`);
+  gate.v = gate.z = 160;
+  view.placeLabels();
+  assert.equal(view.edgesEl.children[0].style.top, '120.5px');
+});
+
+test('panned offscreen arrows clear the player and stay near their markers', () => {
+  const { view, check } = edgeView();
+  view.opts.follow = false;
+  view.player = { x: 16, z: 120.5 };
+  check(-22, 120.5, -22, 35, true);
+  const [friend, exit] = view.edgesEl.children;
+  assert.equal(friend.children[0].style.transform, 'rotate(180deg)');
+  assert.equal(friend.style.left, '15px');
+  assert.ok(Math.abs(parseFloat(friend.style.top) - 120.5) >= 18, 'the arrow overlaps the player');
+  const y = parseFloat(exit.style.top);
+  assert.ok(Math.abs(y - 35) < Math.abs(y - 120.5), 'the exit arrow belongs closer to the exit than the player');
+  view.player = { x: 120, z: 120.5 };
+  check(-22, 120.5, -22, 35, true);
+  assert.equal(view.edgesEl.children[0].style.top, '120.5px');
+});
+
+test('panned arrows point from the player to an offscreen friend and an exit under the clock', () => {
+  const { view, check } = edgeView();
+  view.opts.follow = false;
+  view.player = { x: -34, z: 10 };
+  check(-14, 10, 90, 10, true);
+  const [friend, exit] = view.edgesEl.children;
+  assert.equal(friend.children[0].style.transform, 'rotate(0deg)');
+  assert.equal(exit.children[0].style.transform, 'rotate(0deg)');
+  assert.equal(friend.style.left, '15px');
+  assert.ok(parseFloat(friend.style.top) > 32, 'the arrow clears the corner where the player would be clamped');
+
+  view.avoid = { x0: 5, x1: 142, y0: 103, y1: 210 };
+  view.player = { x: -34, z: 120.5 };
+  check(120, 120.5, 90, 10, true); // the exit panel covers a friend at the centre of the frame
+  assert.equal(view.edgesEl.children[0].children[0].style.transform, 'rotate(0deg)');
+});
+
 test('a solo pan reveals an exit and moves an obscured number to the edge only once', () => {
   const view = Object.create(window.MMMapView.prototype);
   const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
   const gate = { kind: 'extract', u: 200, v: 0, lbl, lblW: 26, ex: 2 };
   const tiles = { update() {} };
   Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: { show: {} }, def: {}, friends: [],
-    items: [gate], proj: geo.createProjection({}), edgesEl: {}, world: { style: { setProperty() {} } },
-    baseTiles: tiles, floorTiles: tiles, theta: 0, s: 1, cu: 0, cv: 0 });
-  view.declutter();
+    items: [gate], proj: geo.createProjection({}), edgesEl: edgeElement(), world: { style: { setProperty() {} } },
+    edgeCtx: { measureText: () => ({ width: 45 }) }, baseTiles: tiles, floorTiles: tiles, theta: 0, s: 1, cu: 0, cv: 0 });
+  view.placeLabels();
   assert.equal(lbl['mm-hide'], true);
   view.centerOnGame(200, 0);
   assert.equal(lbl['mm-hide'], false);
 
   view.setOverlays({ width: 180, height: 16 }, 0, null);
   view.player = { x: 200, z: 0 };
-  gate.u = 310; gate.v = -115;
+  gate.u = gate.x = 310; gate.v = -115; gate.z = 115;
   assert.equal(view.markerInView({ x: 230, y: 5 }, 240, 240), false);
-  view.declutter();
+  view.placeLabels();
   assert.equal(lbl['mm-hide'], true, 'the edge arrow already carries this exit number');
+  assert.match(view.edgesEl.textContent, /^EX2 \d+$/);
   view.opts.show.edges = false;
-  view.declutter();
+  view.placeLabels();
   assert.equal(lbl['mm-hide'], false);
 });
 
