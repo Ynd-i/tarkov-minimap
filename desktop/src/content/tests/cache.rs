@@ -79,6 +79,53 @@ fn refresh_and_offline_restart_keep_modes_separate() {
 }
 
 #[test]
+fn unchanged_catalog_and_item_updates_do_not_replace_map_data() {
+    let cache = Cache::new();
+    let mut store = DataStore::load(&cache.0, "en");
+    let empty = store.clone();
+    store.refresh(NOW, &feed).unwrap();
+    assert!(!empty.same_catalog(&store));
+    let original = store.clone();
+    store.refresh(NOW + 1, &feed).unwrap();
+    assert!(original.same_catalog(&store));
+    store.refresh_items(NOW + 1, &feed).unwrap();
+    assert!(original.same_catalog(&store));
+    assert!(!original.same_items(&store));
+    let changed = |url: &str| {
+        if url.ends_with("/maps_en") {
+            Ok(br#"{"data":{"m.name":"Changed name"}}"#.to_vec())
+        } else {
+            feed(url)
+        }
+    };
+    store.refresh(NOW + 2, &changed).unwrap();
+    assert!(!original.same_catalog(&store));
+    assert_eq!(store.map_name(GRID), "Changed name");
+}
+
+#[test]
+fn session_uses_the_previous_language_until_the_new_catalog_is_complete() {
+    let cache = Cache::new();
+    let mut original = DataStore::load(&cache.0, "en");
+    original.refresh(NOW, &feed).unwrap();
+    original.refresh_items(NOW, &feed).unwrap();
+    let mut attempt = DataStore::load_for_session(cache.0.clone(), "es");
+    assert_eq!(attempt.lang, "en");
+    assert_eq!(attempt.items["items"]["ms"]["name"], "Marker");
+    attempt.lang = "es".into();
+    assert!(attempt
+        .refresh(NOW + 1, &|_| Err("offline".into()))
+        .is_err());
+    let restored = DataStore::load_for_session(cache.0.clone(), "es");
+    assert_eq!(restored.lang, "en");
+    assert_eq!(restored.map_name(GRID), "End of the Line");
+    attempt.refresh(NOW + 2, &feed).unwrap();
+    let spanish = DataStore::load_for_session(cache.0.clone(), "es");
+    assert_eq!(spanish.lang, "es");
+    assert_eq!(spanish.map_name(GRID), "Fin de la línea");
+}
+
+#[test]
 fn seasonal_fallback_and_mandatory_mode_failure_preserve_good_files() {
     let cache = Cache::new();
     let mut store = DataStore::load(&cache.0, "en");

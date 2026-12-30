@@ -14,7 +14,11 @@ use crate::{
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, SyncSender},
+    Arc,
+};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(super) struct Mail<T> {
@@ -200,7 +204,6 @@ pub(super) enum Background {
     Panel(Inspection),
     Retry(Recycle),
     Drawing(String),
-    Icon(String, Option<Pixels>),
 }
 
 pub(super) fn refresh(
@@ -225,14 +228,6 @@ pub(super) fn refresh(
         }) {
             return;
         }
-        let defs = store.map_defs.clone();
-        let tile_post = post.clone();
-        let tiles = cache.clone();
-        std::thread::spawn(move || {
-            let mut saved = 0;
-            let done = tiles.prefetch(&offline_jobs(&defs), |n| saved = n);
-            tile_post.send(Background::Offline { tiles: saved, done });
-        });
         store.prefetch_svgs(&fetch);
         if items && store.meta["lang"] == store.lang {
             let _ = store.refresh_items(now(), &fetch);
@@ -244,27 +239,64 @@ pub(super) fn refresh(
     });
 }
 
+pub(super) fn prefetch(cache: Cache, defs: Arc<Vec<Value>>, post: Post<Background>) {
+    std::thread::spawn(move || {
+        let mut saved = 0;
+        let done = cache.prefetch(&offline_jobs(&defs), |n| saved = n);
+        post.send(Background::Offline { tiles: saved, done });
+    });
+}
+
 pub(super) struct Icons {
     request: SyncSender<String>,
+    pub replies: Receiver<(String, Option<Pixels>)>,
+    stopped: Arc<AtomicBool>,
 }
 impl Icons {
-    pub fn start(cache: Cache, post: Post<Background>) -> Self {
+    pub fn start(cache: Cache, wake: Wake) -> Self {
+        Self::spawn(wake, move |id| {
+            let url = format!("https://assets.tarkov.dev/{id}-icon.webp");
+            cache.load(&url).ok().flatten()
+        })
+    }
+
+    fn spawn(wake: Wake, load: impl Fn(&str) -> Option<Pixels> + Send + 'static) -> Self {
+        // A display owns both sides of the work queue. A late download
+        // cannot overwrite a bitmap on a newly created graphics device.
+        let Mail {
+            read: replies,
+            post,
+        } = Mail::new(wake);
         let (request, rx) = mpsc::sync_channel::<String>(32);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let quit = stopped.clone();
         std::thread::spawn(move || {
             while let Ok(id) = rx.recv() {
-                let url = format!("https://assets.tarkov.dev/{id}-icon.webp");
-                let pixels = cache.load(&url).ok().flatten();
-                if !post.send(Background::Icon(id, pixels)) {
+                if quit.load(Ordering::Acquire) {
+                    break;
+                }
+                let pixels = load(&id);
+                if quit.load(Ordering::Acquire) || !post.send((id, pixels)) {
                     break;
                 }
             }
         });
-        Self { request }
+        Self {
+            request,
+            replies,
+            stopped,
+        }
     }
     pub fn request(&self, id: &str) -> bool {
         id.len() == 24
             && id.bytes().all(|c| c.is_ascii_hexdigit())
             && self.request.try_send(id.into()).is_ok()
+    }
+}
+
+impl Drop for Icons {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
     }
 }
 
@@ -364,8 +396,39 @@ mod tests {
     use super::*;
     use std::fs::{self, FileTimes, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
-    use std::sync::Arc;
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+
+    #[test]
+    fn discarding_the_display_stops_queued_icon_loads_and_late_paints() {
+        let (seen, requests) = mpsc::channel();
+        let (resume, wait) = mpsc::channel::<()>();
+        let (signal, paints) = mpsc::channel();
+        let icons = Icons::spawn(
+            Arc::new(move || {
+                let _ = signal.send(());
+            }),
+            move |id| {
+                seen.send(id.to_owned()).unwrap();
+                let _ = wait.recv();
+                None
+            },
+        );
+        let first = "a".repeat(24);
+        assert!(icons.request(&first));
+        assert!(icons.request(&"b".repeat(24)));
+        assert_eq!(
+            requests.recv_timeout(Duration::from_secs(3)).unwrap(),
+            first
+        );
+        drop(icons);
+        drop(resume);
+        let disconnected = Err(mpsc::RecvTimeoutError::Disconnected);
+        assert_eq!(requests.recv_timeout(Duration::from_secs(3)), disconnected);
+        assert_eq!(
+            paints.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 
     #[test]
     fn detects_a_new_screenshot_even_when_directory_time_is_unchanged() {

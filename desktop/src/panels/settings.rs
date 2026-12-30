@@ -258,6 +258,20 @@ impl Ui<'_> {
             ],
         );
         self.setting_list("Quest and map names", "language", LANGUAGES);
+        if status["data"]["has"] == true
+            && status["requestedLang"].is_string()
+            && status["requestedLang"] != status["lang"]
+        {
+            let cached = text(&status["lang"]);
+            let label = LANGUAGES
+                .iter()
+                .find(|(code, _)| *code == cached)
+                .map_or(cached, |(_, label)| *label);
+            self.note(
+                &format!("Using saved {label} names until the next successful update."),
+                MUTED,
+            );
+        }
 
         let paths = &status["paths"];
         self.section("Screenshots");

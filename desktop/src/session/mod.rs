@@ -74,7 +74,7 @@ pub struct Session {
 impl Session {
     pub fn new(profile: Profile, game_lang: &str, exe: &Path, isolated: bool) -> Self {
         let lang = profile::language(&profile.settings, game_lang);
-        let data = DataStore::load(profile.root.join("mapdata"), &lang);
+        let data = DataStore::load_for_session(profile.root.join("mapdata"), &lang);
         let tracker = Tracker::new(&profile.settings, &profile.root, exe);
         let ui = json!({
             "maps":data.map_list(),"look":false,"friends":[],"ready":false,"errors":[],
@@ -112,6 +112,14 @@ impl Session {
             saved_raid: None,
             bundle_id: None,
         }
+    }
+
+    pub fn requested_language(&self) -> String {
+        profile::language(&self.profile.settings, text(&self.ui["status"]["gameLang"]))
+    }
+
+    pub fn needs_refresh(&self, now: i64) -> bool {
+        self.data.lang != self.requested_language() || self.data.is_stale(now)
     }
 
     pub fn mode(&self) -> &str {
@@ -282,6 +290,7 @@ impl Session {
         let helper = self.ui["status"]["facing"]["helper"].take();
         let look = self.ui["look"].clone();
         let ready = self.ui["ready"].clone();
+        let requested = self.requested_language();
         let status = &mut self.ui["status"];
         for k in ["facing", "motion", "corrections", "geometry"] {
             status[k] = tracking[k].take();
@@ -291,6 +300,7 @@ impl Session {
         status["modeOverride"] = s["modeOverride"].clone();
         status["customControls"] = s["controlsDir"].is_string().into();
         status["lang"] = self.data.lang.as_str().into();
+        status["requestedLang"] = requested.into();
         status["ready"] = ready;
         status["data"]["has"] = self.data.has_data().into();
         status["data"]["fetchedAt"] = self.data.meta["fetchedAt"].clone();

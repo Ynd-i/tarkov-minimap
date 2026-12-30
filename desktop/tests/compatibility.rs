@@ -334,10 +334,21 @@ fn play(run: &mut Run) {
     assert_eq!(run.app.detected["preset"], "factory-event");
     assert_eq!(run.app.ui["raid"]["side"], "scav");
     assert!(run.app.ui["raid"]["sideOverride"].is_null());
+    run.edit(21, "set", "language", json!("es"));
+    run.restart();
+    run.check("explicit choice of the cached language");
+    let cached_map = run.app.ui["bundle"].clone();
     run.edit(21, "set", "language", json!("en"));
     run.restart();
-    run.check("different cache language");
-    assert!(run.app.detected.is_null());
+    // Deliberate difference: Electron loses the map on this restart. Native
+    // retains the saved names while the selected language is unavailable.
+    run.app.sync(true);
+    assert_eq!(run.app.ui["status"]["requestedLang"], "en");
+    assert_eq!(run.app.data.lang, "es");
+    assert_eq!(run.app.detected["apiMapId"], "night");
+    assert_eq!(run.app.ui["bundle"], cached_map);
+    run.steps
+        .push(json!(["uncached-language", run.app.profile.settings]));
     run.edit(22, "set", "language", json!("auto"));
     run.restart();
     run.check("original cache restored");

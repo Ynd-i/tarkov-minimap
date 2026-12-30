@@ -699,6 +699,9 @@ fn hint_priority_loading_unknown_map_manual_browse_and_shot_failure() {
     s["status"]["data"] = json!({"has":false,"error":"offline"});
     v.sync(&s, NOW);
     assert!(frame(&mut v, NOW).hud.hint_bad);
+    s["status"]["data"] = json!({"has":false,"offline":true});
+    v.sync(&s, NOW);
+    assert!(frame(&mut v, NOW).hud.hint.contains("without --offline"));
     s["status"]["data"] = json!({"has":true});
     s["map"]["detectedKey"] = json!("customs");
     s["status"]["autoShot"] = json!({"on":true,"state":"unconfirmed"});

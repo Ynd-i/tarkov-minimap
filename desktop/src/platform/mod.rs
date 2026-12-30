@@ -80,6 +80,7 @@ struct App<'a> {
     rescan: bool,
     startup_pending: bool,
     refreshing: bool,
+    prefetching: bool,
     pending_refresh: bool,
     report_refresh: bool,
     hover_shown: bool,
@@ -140,6 +141,7 @@ impl<'a> App<'a> {
             profile.save_settings()?;
         }
         let mut session = Session::new(profile, &game, &exe, options.isolated);
+        session.ui["status"]["data"]["offline"] = options.offline.into();
         session.ui["status"]["party"] = party.status();
         let wake = window.wake();
         let jobs = Mail::new(wake.clone());
@@ -191,6 +193,7 @@ impl<'a> App<'a> {
             rescan: false,
             startup_pending: !options.isolated,
             refreshing: false,
+            prefetching: false,
             pending_refresh: false,
             report_refresh: false,
             hover_shown: false,
@@ -212,7 +215,7 @@ impl<'a> App<'a> {
         app.sync();
         if !options.offline {
             let update = !app.session.data.has_data()
-                || (!options.has("no-refresh") && app.session.data.is_stale(now()));
+                || (!options.has("no-refresh") && app.session.needs_refresh(now()));
             app.refresh(update);
         }
         Ok(app)
@@ -266,12 +269,7 @@ impl<'a> App<'a> {
             self.session.preview_route(k);
         }
         if self.display.is_none() {
-            let display = Display::new(
-                &self.window,
-                self.cache.clone(),
-                self.jobs.post.clone(),
-                &self.session.ui,
-            )?;
+            let display = Display::new(&self.window, self.cache.clone(), &self.session.ui)?;
             self.session.ui["status"]["softwareRendering"] = display.device.software.into();
             self.display = Some(display);
         }

@@ -202,6 +202,31 @@ fn a_rescan_applies_only_the_final_sensitivity_once() {
 }
 
 #[test]
+fn metadata_updates_preserve_the_scene_and_cached_data_across_language_changes() {
+    exercise("catalog", |s| {
+        s.replay(history());
+        assert!(s.sync(true));
+        let mut data = s.data.clone();
+        data.meta["fetchedAt"] = 20000.into();
+        assert!(!s.replace_data(data));
+        assert!(!s.sync(true));
+        assert_eq!(s.ui["status"]["data"]["fetchedAt"], 20000);
+        s.set("language", "es".into());
+        let root = &s.profile.root;
+        let mut retry = Session::new(
+            Profile::load(root.clone()).unwrap(),
+            "en",
+            &root.join("native.exe"),
+            true,
+        );
+        retry.sync(false);
+        assert_eq!(retry.ui["status"]["lang"], "en");
+        assert_eq!(retry.ui["status"]["requestedLang"], "es");
+        assert!(retry.data.has_data() && retry.needs_refresh(20000));
+    });
+}
+
+#[test]
 fn early_photo_and_exit_fallback_survive_a_cold_start_and_missing_listener() {
     exercise("cold", |s| {
         let regular = s.data.clone();

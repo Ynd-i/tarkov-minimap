@@ -1,11 +1,11 @@
 use super::{
-    background::{Background, Icons, Post},
+    background::Icons,
     chrome::{self, Chrome},
     graphics::{Device, MapScene},
     window::Window,
 };
 use crate::{
-    imagery::{tiles::Cache, Pixels},
+    imagery::tiles::Cache,
     layout::{Frame, Kind, MapView, Point, Rect},
     panels::{Panel, PanelFrame, Panels},
     session::Session,
@@ -53,7 +53,6 @@ pub(super) struct Display {
     icons: HashMap<String, Option<ID2D1Bitmap>>,
     loader: Option<Icons>,
     cache: Cache,
-    post: Post<Background>,
 }
 
 pub(super) struct Pointer {
@@ -87,7 +86,7 @@ impl Pointer {
 }
 
 impl Display {
-    pub fn new(window: &Window, cache: Cache, post: Post<Background>, ui: &Value) -> Result<Self> {
+    pub fn new(window: &Window, cache: Cache, ui: &Value) -> Result<Self> {
         let device = unsafe {
             Device::new(
                 window.hwnd,
@@ -103,7 +102,6 @@ impl Display {
             had_notice: false,
             device,
             cache,
-            post,
             scene,
             missing_drawings,
             chrome: Chrome::default(),
@@ -125,12 +123,17 @@ impl Display {
         self.preview = None;
     }
 
-    pub fn preview_drawing(&mut self, session: &Session, win: &Window, key: &str) {
+    pub fn preview_drawing(&mut self, session: &Session, win: &Window) -> bool {
         if let Some(preview) = &mut self.preview {
-            if session.data.attach_drawing(&mut preview.bundle, key) {
+            if session
+                .data
+                .attach_drawing(&mut preview.bundle, &preview.map)
+            {
                 preview.scene = MapScene::new(&preview.bundle, self.cache.clone(), win.repaint());
+                return true;
             }
         }
+        false
     }
 
     pub fn ready(&self) -> bool {
@@ -139,13 +142,14 @@ impl Display {
             && !self.frame.animating
     }
 
-    pub fn icon(&mut self, id: String, pixels: Option<Pixels>) {
-        if let Some(slot) = self.icons.get_mut(&id) {
-            *slot = pixels.and_then(|p| self.device.upload(p).ok());
-        }
-    }
-
     fn panel_images(&mut self, session: &Session, win: &Window, t: i64) -> Result<()> {
+        if let Some(loader) = &self.loader {
+            for (id, pixels) in loader.replies.try_iter() {
+                if let Some(slot) = self.icons.get_mut(&id) {
+                    *slot = pixels.and_then(|p| self.device.upload(p).ok());
+                }
+            }
+        }
         for icon in &self.panels.icons {
             if self.icons.contains_key(&icon.id) {
                 continue;
@@ -156,7 +160,7 @@ impl Display {
             }
             let loader = self
                 .loader
-                .get_or_insert_with(|| Icons::start(self.cache.clone(), self.post.clone()));
+                .get_or_insert_with(|| Icons::start(self.cache.clone(), win.repaint()));
             if loader.request(&icon.id) {
                 self.icons.insert(icon.id.clone(), None);
             }

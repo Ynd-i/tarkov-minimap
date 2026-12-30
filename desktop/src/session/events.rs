@@ -84,7 +84,13 @@ impl Session {
         self.raid.settle(&self.profile.quests);
     }
 
-    pub fn replace_data(&mut self, data: DataStore) {
+    /// Returns true if the displayed quests or route supplies need an update.
+    pub fn replace_data(&mut self, data: DataStore) -> bool {
+        if self.data.same_catalog(&data) {
+            let items_changed = !self.data.same_items(&data);
+            self.data = data;
+            return items_changed;
+        }
         self.data = data;
         self.bundle_id = None;
         self.detected_mode = self.quests.rebuild(&self.data, &self.history);
@@ -94,6 +100,7 @@ impl Session {
         }
         self.detected = found;
         self.refresh_rules();
+        true
     }
 
     pub fn replay(&mut self, events: Vec<Value>) {

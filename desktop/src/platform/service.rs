@@ -16,12 +16,11 @@ impl App<'_> {
         }
         self.refreshing = true;
         self.session.ui["status"]["data"]["loading"] = true.into();
+        if !self.session.data.has_data() {
+            self.session.sync_view(&mut self.view, ticks());
+        }
         let mut data = self.session.data.clone();
-        let lang = profile::language(
-            &self.session.profile.settings,
-            text(&self.session.ui["status"]["gameLang"]),
-        );
-        data.lang = lang;
+        data.lang = self.session.requested_language();
         background::refresh(
             data,
             self.cache.clone(),
@@ -209,6 +208,23 @@ impl App<'_> {
         }
     }
 
+    fn attach_drawings(&mut self, t: i64) {
+        let key = self.session.map_key().to_owned();
+        if self
+            .session
+            .data
+            .attach_drawing(&mut self.session.ui["bundle"], &key)
+        {
+            self.session.sync_view(&mut self.view, t);
+            self.redraw = true;
+            if let Some(display) = self.display.as_mut() {
+                display.reset_map(&self.window, &self.session.ui);
+            }
+        } else if let Some(display) = self.display.as_mut() {
+            self.redraw |= display.preview_drawing(&self.session, &self.window);
+        }
+    }
+
     fn results(&mut self, t: i64) {
         let mut changed = false;
         while let Ok(event) = self.logs.read.try_recv() {
@@ -228,11 +244,19 @@ impl App<'_> {
             };
             match result {
                 Background::Data { store, complete } => {
-                    let wanted = profile::language(
-                        &self.session.profile.settings,
-                        text(&self.session.ui["status"]["gameLang"]),
-                    );
+                    let wanted = self.session.requested_language();
                     if wanted == store.lang {
+                        if !complete
+                            && !self.prefetching
+                            && self.session.ui["status"]["offline"]["done"] != true
+                        {
+                            self.prefetching = true;
+                            background::prefetch(
+                                self.cache.clone(),
+                                store.map_defs.clone(),
+                                self.jobs.post.clone(),
+                            );
+                        }
                         self.session.ui["status"]["data"]["error"] = store.meta["error"].clone();
                         self.session.ui["status"]["data"]["loading"] = false.into();
                         let had_map = self.session.detected.is_object();
@@ -247,14 +271,24 @@ impl App<'_> {
                             };
                             self.notify(message, 3000);
                         }
-                        if store.has_data() && store.meta["lang"] == store.lang {
-                            self.session.replace_data(store);
+                        if store.has_data()
+                            && store.meta["lang"] == store.lang
+                            && self.session.replace_data(store)
+                        {
+                            self.sync();
                             if !had_map && self.session.in_raid() {
                                 self.start_screens();
                                 self.raid_window(true);
                             }
+                        } else {
+                            self.session.refresh_status();
+                            if !self.session.data.has_data() {
+                                self.session.sync_view(&mut self.view, t);
+                                self.redraw = true;
+                            }
                         }
-                        self.sync();
+                        self.redraw |= self.panels.open() == Some(Panel::Settings);
+                        self.attach_drawings(t);
                     }
                     if complete {
                         self.refreshing = false;
@@ -263,33 +297,20 @@ impl App<'_> {
                         }
                     }
                 }
-                Background::Panel(job) => self.panel_result(job, t),
+                Background::Panel(job) => {
+                    self.panel_result(job, t);
+                    self.redraw |= self.panels.open().is_some();
+                }
                 Background::Retry(item) => self.recycle.push(item),
                 Background::Drawing(key) => {
                     self.drawings.remove(&key);
-                    if self
-                        .session
-                        .data
-                        .attach_drawing(&mut self.session.ui["bundle"], &key)
-                    {
-                        self.session.sync_view(&mut self.view, t);
-                        if let Some(display) = self.display.as_mut() {
-                            display.reset_map(&self.window, &self.session.ui);
-                        }
-                    } else if let Some(display) = self.display.as_mut() {
-                        display.preview_drawing(&self.session, &self.window, &key);
-                    }
+                    self.attach_drawings(t);
                 }
                 Background::Offline { tiles, done } => {
+                    self.prefetching = false;
                     self.session.ui["status"]["offline"] = json!({"tiles":tiles,"done":done})
                 }
-                Background::Icon(id, pixels) => {
-                    if let Some(display) = self.display.as_mut() {
-                        display.icon(id, pixels);
-                    }
-                }
             }
-            self.redraw = true;
         }
         if self.startup_pending
             && self.session.ui["ready"] == true
@@ -496,7 +517,7 @@ impl App<'_> {
             self.timers.refresh = t + 600_000;
             if !self.options.has("no-refresh")
                 && !self.session.in_raid()
-                && self.session.data.is_stale(t)
+                && self.session.needs_refresh(now())
             {
                 self.refresh(true);
             }

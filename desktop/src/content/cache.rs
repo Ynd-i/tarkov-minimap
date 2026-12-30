@@ -174,6 +174,24 @@ fn encoded(data: &Value) -> Result<Option<Vec<u8>>, String> {
 }
 
 impl DataStore {
+    /// Keep the last complete catalog available while a new translation
+    /// downloads, including on an offline restart.
+    pub fn load_for_session(cache_dir: PathBuf, requested: &str) -> Self {
+        let current = Self::load(&cache_dir, requested);
+        if !current.has_data() {
+            if let Some(lang) = current.meta["lang"]
+                .as_str()
+                .filter(|&lang| lang != requested && crate::profile::LANGUAGES.contains(&lang))
+            {
+                let cached = Self::load(cache_dir, lang);
+                if cached.has_data() {
+                    return cached;
+                }
+            }
+        }
+        current
+    }
+
     pub fn load(cache_dir: impl Into<PathBuf>, lang: &str) -> Self {
         let cache_dir = cache_dir.into();
         let lang = if lang.is_empty() { "en" } else { lang };
@@ -216,6 +234,24 @@ impl DataStore {
         !self.map_defs.is_empty() && self.datasets.contains_key("regular")
     }
 
+    // The download worker reuses unchanged Arc values, so the UI can
+    // distinguish a catalog change from an item-only or metadata update.
+    pub(crate) fn same_catalog(&self, other: &Self) -> bool {
+        self.lang == other.lang
+            && Arc::ptr_eq(&self.map_defs, &other.map_defs)
+            && self.datasets.len() == other.datasets.len()
+            && self.datasets.iter().all(|(mode, data)| {
+                other
+                    .datasets
+                    .get(mode)
+                    .is_some_and(|v| Arc::ptr_eq(v, data))
+            })
+    }
+
+    pub(crate) fn same_items(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.items, &other.items)
+    }
+
     pub fn is_stale(&self, now: i64) -> bool {
         !self.has_data()
             || !self.datasets.contains_key("pve")
@@ -250,7 +286,13 @@ impl DataStore {
             match download_dataset(mode, &self.lang, fetch) {
                 Ok((ds, bytes)) => {
                     files.push((file, Some(bytes)));
-                    datasets.insert(mode, Arc::new(ds));
+                    let loaded = self
+                        .datasets
+                        .get(mode)
+                        .filter(|old| old.as_ref() == &ds)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(ds));
+                    datasets.insert(mode, loaded);
                 }
                 Err(_) if mode == "pvp-season" => {
                     if let Some(old) = self
@@ -272,10 +314,10 @@ impl DataStore {
             json!({"fetchedAt":now,"lang":self.lang,"error":null,"seasonError":season_error});
         files.push(("meta.json".into(), encoded(&meta)?));
         publish(&self.cache_dir, &files).map_err(|e| e.to_string())?;
-        if let Some((_, defs)) = defs {
+        if let Some((_, defs)) = defs.filter(|(_, next)| *next != *self.map_defs) {
             self.map_defs = Arc::new(defs);
         }
-        if self.items["lang"] != self.lang {
+        if self.items["lang"].is_string() && self.items["lang"] != self.lang {
             self.items = Arc::new(json!({"lang":null,"fetchedAt":0,"items":{}}));
         }
         self.datasets = datasets;

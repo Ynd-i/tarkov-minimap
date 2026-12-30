@@ -42,6 +42,14 @@ impl App<'_> {
                     self.notify("Windows could not change the startup setting.", 5000);
                 }
             }
+            "language" if self.options.offline => {
+                if self.session.requested_language() != self.session.data.lang {
+                    self.notify(
+                        "Saved. Names will change after the next online update.",
+                        4000,
+                    );
+                }
+            }
             "language" => self.refresh(true),
             "liveFacing" | "liveMove" | "packMark" | "exitRead" | "autoShot" => self.controls(),
             k if k.starts_with("hotkeys.") => self.hotkeys(),
@@ -213,7 +221,7 @@ impl App<'_> {
                 self.report_refresh = true;
                 self.refresh(true);
             }
-            "rescanLogs" => self.rescan_logs(),
+            "rescanLogs" if !self.rescan => self.rescan_logs(),
             "party" => {
                 if self.options.offline {
                     self.notify("Sharing is disabled in offline mode.", 3000);

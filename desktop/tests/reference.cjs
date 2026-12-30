@@ -78,6 +78,13 @@ async function replay() {
       case 'photo': now = c; app.photo(a, b); break;
       case 'edit': now = t; await ipc(a, b, c); break;
       case 'restart': app.flush(); app = await start(); break;
+      case 'uncached-language': {
+        const { settings, status } = ipc('init');
+        assert.deepStrictEqual(settings, a);
+        assert.equal(status.lang, 'en');
+        assert.equal(app.state.detected, null);
+        break;
+      }
       case 'check': await check(app, a, b); break;
       default: throw new Error('Unknown action ' + action);
     }

@@ -107,6 +107,12 @@ fn hint(
     let map = &state["map"];
     let detected = text(&map["detectedKey"]);
     if data.is_object() && data["has"] != true {
+        if data["offline"] == true {
+            return (
+                "No saved map data. Start without --offline to download it.".into(),
+                true,
+            );
+        }
         if (!text(&data["error"]).is_empty() || data["error"] == true) && data["loading"] != true {
             return (
                 "Could not download map data. Check your connection, then Settings › Update now."
