@@ -142,8 +142,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
-            let _ = ValidateRect(hwnd, None);
-            post(Event::Paint);
+            // ValidateRect alone can leave a hidden layered window with
+            // pending non-client paint. Complete the Windows paint cycle
+            // even before the first show, without creating a graphics device.
+            let mut paint = PAINTSTRUCT::default();
+            BeginPaint(hwnd, &mut paint);
+            let _ = EndPaint(hwnd, &paint);
+            if IsWindowVisible(hwnd).as_bool() {
+                post(Event::Paint);
+            }
         }
         WM_SIZE => post(Event::Resize),
         WM_MOVE | WM_EXITSIZEMOVE => post(Event::Move),

@@ -123,7 +123,7 @@ $backdrop.Show()
 $hwnd=[IntPtr]::Zero
 $owned=$false
 try {
-    $program=Start-Process -FilePath $exe -ArgumentList $options -PassThru
+    $program=Start-Process -FilePath $exe -ArgumentList ($options + '--hidden') -PassThru
     [void]$program.Handle
     Wait-Until { (Find-Minimap) -ne [IntPtr]::Zero } 'native launch'
     $hwnd=Find-Minimap
@@ -131,6 +131,19 @@ try {
     [void][MinimapTest]::GetWindowThreadProcessId($hwnd,[ref]$owner)
     if ($owner -ne $program.Id) {throw 'Unexpected window owner'}
     $owned=$true
+    Wait-Until {Test-Path -LiteralPath "$root\data\last-start.json"} 'tray startup'
+    if ([MinimapTest]::IsWindowVisible($hwnd)) {throw 'Expected hidden startup'}
+    Start-Sleep -Milliseconds 1500
+    $program.Refresh()
+    $before=$program.TotalProcessorTime.TotalSeconds
+    $idle=[Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds 3
+    $program.Refresh()
+    $share=($program.TotalProcessorTime.TotalSeconds-$before)/$idle.Elapsed.TotalSeconds
+    # Detect a continuously running UI thread even on many-core PCs.
+    if ($share -gt 0.25) {throw "Hidden startup consumed $share of one core"}
+    Write-Output ("Hidden startup used {0:N2}% of one core" -f (100*$share))
+    Send-Action 1
     Wait-Until { [MinimapTest]::IsWindowVisible($hwnd) } 'initial show'
     $rect=New-Object MinimapTest+Bounds
     if (![MinimapTest]::GetWindowRect($hwnd,[ref]$rect)) {throw 'No window bounds'}
