@@ -61,6 +61,21 @@ test('matches a full X/Z scan including cell edges, all heights, slopes and very
   assert.throws(() => reader.queryFaces(0, 0, 0, () => {}), /closed/);
 });
 
+test('the lab scores wall contact at the same precision as an indexed TGEO', t => {
+  const { trials, runTrial } = require('../scripts/lab/guidance-check');
+  const trial = trials.find(row => row.name === 'wall' && row.fixMs === 1000);
+  const { root, open } = fixture(t, [
+    [-40, 0, -40], [-40, 0, 40], [40, 0, 40], [40, 0, -40],
+    [-40, 0, 2.4], [-40, 2, 2.4], [40, 2, 2.4], [40, 0, 2.4],
+  ], [[0, 1, 2], [2, 3, 0], [4, 5, 6], [6, 7, 4]]);
+  buildIndex(root, 'yard');
+  const reader = open();
+  const indexed = runTrial(trial, reader);
+  reader.close();
+  assert.ok(indexed.summary.contacts > 0);
+  assert.deepEqual(runTrial(trial).checks, indexed.checks);
+});
+
 test('walks multiple pages of IDs, distant vertices and the final short page without reading unrelated pages', t => {
   const points = Array(70000).fill([100, 4, 100]);
   points[0] = [1, 0, 1];
