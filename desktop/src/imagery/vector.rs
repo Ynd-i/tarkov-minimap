@@ -7,6 +7,10 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::ops::Range;
 
+mod tile;
+
+pub(super) const TILE_SIZE: u32 = 256;
+
 pub struct Drawing {
     xml: String,
     pub groups: Vec<(String, Option<String>)>,
@@ -155,6 +159,13 @@ struct Shape {
     winding: sk::FillRule,
 }
 
+fn winding(fill: &usvg::Fill) -> sk::FillRule {
+    match fill.rule() {
+        usvg::FillRule::NonZero => sk::FillRule::Winding,
+        usvg::FillRule::EvenOdd => sk::FillRule::EvenOdd,
+    }
+}
+
 pub struct Indoors {
     size: sk::Size,
     paths: Vec<Shape>,
@@ -172,11 +183,10 @@ impl Indoors {
                     let Some(path) = p.data().clone().transform(p.abs_transform()) else {
                         continue;
                     };
-                    let winding = match fill.rule() {
-                        usvg::FillRule::NonZero => sk::FillRule::Winding,
-                        usvg::FillRule::EvenOdd => sk::FillRule::EvenOdd,
-                    };
-                    self.paths.push(Shape { path, winding });
+                    self.paths.push(Shape {
+                        path,
+                        winding: winding(fill),
+                    });
                 }
                 _ => {}
             }
@@ -230,7 +240,15 @@ pub fn raster(
         -origin[0] as f32,
         -origin[1] as f32,
     );
-    resvg::render(tree, transform, &mut buf.as_mut());
+    // Leave overview rendering, text, gradients and general SVG effects
+    // with resvg. A failed tile attempt may have painted earlier siblings.
+    if width > TILE_SIZE
+        || height > TILE_SIZE
+        || tile::render(tree.root(), transform, &mut buf).is_none()
+    {
+        buf.fill(sk::Color::TRANSPARENT);
+        resvg::render(tree, transform, &mut buf.as_mut());
+    }
     let mut bgra = buf.take();
     for pixel in bgra.chunks_exact_mut(4) {
         pixel.swap(0, 2);
@@ -246,6 +264,95 @@ pub fn raster(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn compare_crop(tree: &usvg::Tree, full: [f64; 2], origin: [f64; 2], fast: bool) {
+        let size = [48, 37];
+        let ts = sk::Transform::from_row(
+            full[0] as f32 / tree.size().width(),
+            0.,
+            0.,
+            full[1] as f32 / tree.size().height(),
+            -origin[0] as f32,
+            -origin[1] as f32,
+        );
+        let mut reference = sk::Pixmap::new(size[0], size[1]).unwrap();
+        let mut probe = reference.clone();
+        assert_eq!(tile::render(tree.root(), ts, &mut probe).is_some(), fast);
+        resvg::render(tree, ts, &mut reference.as_mut());
+        let actual = raster(tree, size, full, origin).unwrap();
+        for (i, p) in reference.pixels().iter().enumerate() {
+            assert_eq!(
+                &actual.bgra[i * 4..i * 4 + 4],
+                &[p.blue(), p.green(), p.red(), p.alpha()],
+                "crop {origin:?}, pixel {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn adjacent_fractional_crops_match_full_svg_with_shadows_and_strokes() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
+        <rect width="300" height="200" fill="#aa2277" fill-opacity=".26"/>
+        <path fill="none" stroke="#fefefe" stroke-width="8" stroke-dasharray="4,2" d="M5 10L230 180M0 94H250"/>
+        <g transform="translate(2.42 -1.375) rotate(7)" opacity=".74" style="filter:drop-shadow(0 0 2px #000)">
+          <path fill="#0077ef" fill-rule="evenodd" d="M0 0L260 190H10Z M80 52h40v40H80Z"/>
+          <circle cx="97" cy="85" r="13.2" fill="#6fde66"/>
+        </g></svg>"##;
+        let tree = Drawing::parse(svg, &Value::Null)
+            .unwrap()
+            .render_tree(&[])
+            .unwrap();
+        assert_eq!(tree.filters().len(), 1);
+        for x in [72.5, 120.5] {
+            for y in [65.75, 102.75] {
+                compare_crop(&tree, [411., 236.], [x, y], true);
+            }
+        }
+        // A small blur has unbounded support and stays with resvg.
+        compare_crop(&tree, [210., 145.], [42., 26.], false);
+    }
+
+    #[test]
+    fn fallback_clears_partly_drawn_tiles_before_compositing_a_floor() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 50">
+        <rect width="80" height="50" fill="#dd3355" fill-opacity=".4"/>
+        <g id="upper" transform="translate(17 3) rotate(22)">
+          <rect width="25" height="20" fill="#889911"/>
+          <circle cx="14" cy="15" r="11" fill="#225566"/>
+        </g></svg>"##;
+        let tree = Drawing::parse(svg, &Value::Null)
+            .unwrap()
+            .render_tree(&[0.45])
+            .unwrap();
+        compare_crop(&tree, [84., 52.], [-5., -3.5], false);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn transformed_text_uses_original_glyph_positions() {
+        #[cfg(target_os = "macos")]
+        let font = std::path::PathBuf::from("/System/Library/Fonts/Supplemental/Arial.ttf");
+        #[cfg(windows)]
+        let font = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("Fonts/arial.ttf");
+        let mut options = usvg::Options::default();
+        options
+            .fontdb_mut()
+            .load_font_data(std::fs::read(font).unwrap());
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">
+            <g transform="translate(6.75 3) rotate(-12)">
+              <text id="label" font-family="Arial" font-size="16" x="6" y="25">Gate</text>
+            </g></svg>"#,
+            &options,
+        )
+        .unwrap();
+        assert!(matches!(
+            tree.node_by_id("label"),
+            Some(usvg::Node::Text(_))
+        ));
+        compare_crop(&tree, [125., 72.], [13.375, 3.5], false);
+    }
 
     #[test]
     fn roofs_exclude_holes_yards_and_other_floors() {

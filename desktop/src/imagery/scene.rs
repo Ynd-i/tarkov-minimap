@@ -2,7 +2,7 @@
 //! Dropping its receiver discards late results after a map or device change.
 use super::{
     tiles::{Cache, Grid, Tile},
-    vector::{raster, Drawing, Indoors},
+    vector::{raster, Drawing, Indoors, TILE_SIZE},
     Pixels,
 };
 use crate::layout::{Camera, Layers, MapView, Point, Projection, Rect};
@@ -20,7 +20,6 @@ enum Layer {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key(Layer, Tile);
 const OVERVIEW: Key = Key(Layer::Overview, Tile { z: 0, x: 0, y: 0 });
-const TILE_SIZE: u32 = 256;
 const DRAWING_GRID: Grid = Grid {
     size: TILE_SIZE as f64,
     min: -8,
@@ -261,7 +260,7 @@ impl<B> Scene<B> {
             let bounds = camera.svg_rect;
             let mut z = DRAWING_GRID.zoom(scale);
             // Keep a viewport of drawing tiles resident, even on large displays.
-            let cells = loop {
+            let mut cells = loop {
                 if let Some(tiles) =
                     DRAWING_GRID.visible(z, intersection(visible, bounds), VISIBLE_LIMIT)
                 {
@@ -272,6 +271,7 @@ impl<B> Scene<B> {
                 }
                 z -= 1;
             };
+            clip_corners(&mut cells, camera, z);
             if !self.bitmaps.contains_key(&OVERVIEW) {
                 next = Some(OVERVIEW);
             }
@@ -351,16 +351,49 @@ impl<B> Scene<B> {
                 });
             }
         }
-        if self.bitmaps.len() > self.draw.len() + 12 {
-            self.bitmaps
-                .retain(|key, _| *key == OVERVIEW || self.draw.iter().any(|p| p.key == *key));
-        }
+        self.trim_cache(camera.use_svg && layers.floor_tiles.is_none());
         let worker = self.worker.as_mut().unwrap();
         if let Some(key) = next.filter(|_| !worker.busy) {
             worker.busy = worker.request.send(key).is_ok();
         }
         Ok(())
     }
+
+    fn trim_cache(&mut self, vector_only: bool) {
+        // Keep recently loaded neighbors during zoom animation. Evict just
+        // the oldest surplus, never the active viewport. Eight spare vector
+        // tiles cost 2 MiB. Keep downloaded imagery's existing retry policy.
+        let spare = if vector_only { 8 } else { 12 };
+        let mut excess = self.bitmaps.len().saturating_sub(self.draw.len() + spare);
+        if excess != 0 {
+            self.bitmaps.retain(|key, _| {
+                if (vector_only && excess == 0)
+                    || *key == OVERVIEW
+                    || self.draw.iter().any(|p| p.key == *key)
+                {
+                    true
+                } else {
+                    excess = excess.saturating_sub(1);
+                    false
+                }
+            });
+        }
+    }
+}
+
+fn clip_corners(cells: &mut Vec<Tile>, camera: &Camera, z: i32) {
+    if camera.theta == 0. {
+        return;
+    }
+    // visible_rect checked the two map axes. Also check each square's
+    // screen projection, allowing a pixel for Direct2D's float transform.
+    let (s, c) = camera.theta.sin_cos();
+    let half = (s.abs() + c.abs()) * DRAWING_GRID.size * camera.scale / (2. * 2f64.powi(z)) + 1.;
+    // Keep the bottom edge under the translucent hint below camera.height.
+    cells.retain(|&t| {
+        let p = camera.to_screen(region(t, &DRAWING_GRID).center());
+        p.x >= -half && p.x <= camera.width + half && p.y >= -half
+    });
 }
 
 fn region(tile: Tile, grid: &Grid) -> Rect {
@@ -400,4 +433,150 @@ pub fn offline_jobs(defs: &[Value]) -> Vec<(String, Vec<Tile>)> {
         }
     }
     jobs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::imagery::Downloads;
+    use serde_json::json;
+
+    fn cache() -> Cache {
+        Cache {
+            dir: Default::default(),
+            downloads: Downloads::default(),
+        }
+    }
+
+    #[test]
+    fn rotated_corners_can_be_skipped_without_losing_any_screen_pixel() {
+        let mut view = MapView::default();
+        view.resize(343., 277.);
+        view.sync(
+            &json!({"map":{"key":"city"},"bundle":{"def":{"bounds":[[-2000,-2000],[2000,2000]]}}}),
+            0,
+        );
+        let mut camera = view.camera().unwrap();
+        camera.center = Point::new(-256.25, -127.75);
+        let mut culled = 0;
+        for angle in [0_f64, 15., 45., 89., 134., 232.] {
+            camera.theta = angle.to_radians();
+            for z in [-1, 0, 1, 3] {
+                camera.scale = 0.75 * 2f64.powi(z);
+                let bounds = intersection(camera.visible_rect(), camera.svg_rect);
+                let mut cells = DRAWING_GRID.visible(z, bounds, VISIBLE_LIMIT).unwrap();
+                let before = cells.len();
+                clip_corners(&mut cells, &camera, z);
+                culled += before - cells.len();
+                let span = DRAWING_GRID.size / 2f64.powi(z);
+                for y in 0..camera.height as i32 {
+                    for x in 0..camera.width as i32 {
+                        let point = camera.to_map(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                        let cell = Tile {
+                            z,
+                            x: (point.x / span).floor() as i32,
+                            y: (point.y / span).floor() as i32,
+                        };
+                        assert!(cells.contains(&cell), "{cell:?} at {angle} degrees");
+                    }
+                }
+            }
+        }
+        assert!(culled > 0);
+    }
+
+    #[test]
+    fn one_eviction_keeps_the_overview_visible_tile_and_recent_zoom() {
+        let mut scene = Scene::new(&Value::Null, cache(), Arc::new(|| {}));
+        let key = |x| {
+            Key(
+                Layer::Vector,
+                Tile {
+                    x,
+                    y: -3,
+                    z: if x == 0 { 3 } else { 4 },
+                },
+            )
+        };
+        scene.bitmaps.insert(OVERVIEW, Some(-1));
+        for x in 0..9 {
+            scene.bitmaps.insert(key(x), Some(x));
+        }
+        scene.draw.push(Placement {
+            key: key(0),
+            rect: Rect::default(),
+            opacity: 1.,
+        });
+        scene.trim_cache(true);
+        assert_eq!(scene.bitmaps.len(), 9);
+        assert!(!scene.bitmaps.contains_key(&key(1)));
+        assert!(scene.bitmaps.contains_key(&OVERVIEW));
+        assert_eq!(scene.images().next().unwrap().0, &0);
+        scene.draw[0].key = key(8);
+        assert_eq!(scene.images().next().unwrap().0, &8);
+    }
+
+    #[test]
+    fn floor_and_map_changes_discard_pending_rasters_and_indoor_shapes() {
+        let bundle = json!({
+            "def":{"bounds":[[-128,-128],[128,128]],"svgLayer":"ground",
+                "layers":[{"name":"Upper","svgLayer":"up"}]},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <g id="ground" class="building"><rect width="256" height="256" fill="red"/></g>
+                <g id="up"><rect width="256" height="256" fill="blue"/></g></svg>"#
+        });
+        let mut view = MapView::default();
+        view.resize(192., 192.);
+        view.sync(&json!({"map":{"key":"city","detectedKey":"city"},"bundle":bundle,"player":{"x":0,"z":0}}), 0);
+        let (wake, ready) = mpsc::channel();
+        let notify: Wake = Arc::new(move || {
+            let _ = wake.send(());
+        });
+        let mut scene = Scene::new(&bundle, cache(), notify.clone());
+        let update = |scene: &mut Scene<[u8; 4]>, view: &MapView| {
+            scene
+                .update(view, &view.camera().unwrap(), 1., 0, |p| {
+                    let offset = ((p.width * p.height / 2 + p.width / 2) * 4) as usize;
+                    Ok::<_, ()>(p.bgra[offset..offset + 4].try_into().unwrap())
+                })
+                .unwrap();
+        };
+        let wait = || {
+            ready
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+        };
+        update(&mut scene, &view);
+        wait();
+        update(&mut scene, &view);
+        assert!(scene.inside(&view));
+        assert_eq!(scene.images().next().unwrap().0, &[0, 0, 255, 255]);
+        wait(); // Ground tile is queued when the user changes floor.
+        view.set_floor(0, false);
+        update(&mut scene, &view);
+        assert!(scene.images().next().is_none());
+        assert!(!scene.inside(&view));
+        wait();
+        update(&mut scene, &view);
+        assert_eq!(scene.images().next().unwrap().0, &[255, 0, 0, 255]);
+        wait();
+        // The display replaces the scene when the map changes. Reuse tile
+        // coordinates to expose any stale worker replies or cached bitmaps.
+        let next = json!({
+            "def":{"bounds":[[-128,-128],[128,128]]},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <rect width="256" height="256" fill="lime"/></svg>"#
+        });
+        view.sync(&json!({"map":{"key":"park","detectedKey":"park"},"bundle":next,"player":{"x":0,"z":0}}), 1);
+        scene = Scene::new(&next, cache(), notify);
+        update(&mut scene, &view);
+        assert!(scene.images().next().is_none());
+        wait();
+        update(&mut scene, &view);
+        assert_eq!(scene.images().next().unwrap().0, &[0, 255, 0, 255]);
+        assert!(!scene.inside(&view));
+        scene.clear();
+        assert!(scene.ready() && scene.images().next().is_none());
+        assert!(!scene.inside(&view));
+    }
 }
