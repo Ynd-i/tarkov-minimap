@@ -13,6 +13,11 @@ indexmap = "2"
 icu_collator = "=2.1.1"
 icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data"] }
 regex = "1"
+ring = "0.17"
+scrypt = { version = "0.11", default-features = false }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 resvg = { version = "=0.45.1", default-features = false, features = ["text", "raster-images"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
@@ -52,6 +57,10 @@ windows = { version = "=0.58.0", features = [
   "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+embed-resource = "=3.0.6"
+serde_json = "1"
 
 [profile.release]
 opt-level = 3
