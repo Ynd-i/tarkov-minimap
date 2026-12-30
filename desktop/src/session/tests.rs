@@ -43,6 +43,21 @@ fn photo(t: i64, x: f64) -> Photo {
 }
 
 #[test]
+fn startup_report_preserves_raid_times_without_party_invites() {
+    exercise("report", |s| {
+        s.sync(false);
+        assert!(s.startup_report()["raid"]["started"].is_null());
+        s.replay(history());
+        s.sync(false);
+        s.ui["status"]["party"] = json!({"on":true,"code":"invitation","name":"player"});
+        let report = s.startup_report();
+        assert_eq!(report["raid"]["started"], "1970-01-01T00:00:10.000Z");
+        assert_eq!(report["status"]["party"], json!({"on":true}));
+        assert_eq!(s.ui["status"]["party"]["code"], "invitation");
+    });
+}
+
+#[test]
 fn raid_start_enables_follow_through_the_next_sync_and_restart() {
     exercise("follow", |s| {
         s.set("follow", false.into());

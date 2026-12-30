@@ -81,7 +81,7 @@ fn exits_text(r: &Value, enabled: bool) -> String {
     }
 }
 
-fn shot_error(state: &str) -> Option<&'static str> {
+pub(crate) fn shot_error(state: &str) -> Option<&'static str> {
     Some(match state {
         "missing" => "Control.ini not found. Save your controls in Tarkov.",
         "invalid" => "Cannot parse Control.ini. Save your controls again in Tarkov.",

@@ -15,6 +15,7 @@ mod tests;
 
 pub use camera::Camera;
 pub use geo::{Layers, Point, Projection, Rect};
+pub(crate) use hud::shot_error;
 pub use hud::Hud;
 pub use items::{exit_label, needs_short, Target};
 pub use paint::{Action, Color, Font, Frame, Hit, Kind, Marker, Paint, Stroke};

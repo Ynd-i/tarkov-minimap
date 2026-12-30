@@ -230,6 +230,25 @@ impl Session {
         self.effects.push(Effect::Notice(msg, ms));
     }
 
+    pub fn startup_report(&self) -> Value {
+        let mut status = self.ui["status"].clone();
+        if let Some(party) = status["party"].as_object_mut() {
+            party.remove("code");
+            party.remove("name");
+        }
+        let mut raid = self.ui["raid"].clone();
+        let iso = |at: chrono::DateTime<chrono::Utc>| {
+            at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        raid["started"] = json!(self.raid.data["startT"]
+            .as_i64()
+            .filter(|&t| t > 0)
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(iso));
+        json!({"at":iso(chrono::Utc::now()), "map":self.ui["map"], "status":status,
+               "raid":raid, "quests":self.quests.summary()})
+    }
+
     pub fn refresh_status(&mut self) {
         let s = &self.profile.settings;
         let mode = self.mode().to_owned();
@@ -375,12 +394,24 @@ impl Session {
                 return json!(true);
             }
             "route-here" => {
-                return json!(content::route_here(&mut self.raid.data, &self.ui["player"]))
+                let ok = content::route_here(&mut self.raid.data, &self.ui["player"]);
+                if ok {
+                    self.notice("Ruta recalculada desde tu posición".into(), 2600);
+                }
+                return json!(ok);
             }
             "facing-reset" => {
                 self.tracker.clear_calibration();
                 self.profile.settings["facing"] = json!({"k":null,"sens":null});
                 self.save_settings();
+                let message = if self.profile.settings["autoShot"] == true
+                    && crate::layout::shot_error(text(&self.shots.info["state"])).is_none()
+                {
+                    "Measuring your turning again from the next screenshots"
+                } else {
+                    "Take two screenshots a few seconds apart with a quarter turn in between"
+                };
+                self.notice(message.into(), 4000);
                 return json!(true);
             }
             _ => json!(self
