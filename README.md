@@ -155,7 +155,7 @@ prints. Press Ctrl+C in the terminal to stop it. The lab runs without Electron, 
 game input helpers, or a party connection. It keeps calibration changes in memory.
 
 1. Start with **Blocked sprint**. The teal player and the amber tracker stop at the wall.
-   The grey baseline keeps moving. Switch between **Collision-aware** and **Baseline**
+   The grey baseline keeps moving. Switch between **Hard stops** and **Baseline**
    to inspect each prediction. Scrub past 4.30 s to see the delayed fix take effect.
    Set **Tracker wall offset Z** to 0.5 to test an inaccurate map. Set **Fix period ms**
    to 0 to run without another fix.
@@ -171,8 +171,24 @@ game input helpers, or a party connection. It keeps calibration changes in memor
    Use **Open run** or `npm run simulate -- path/to/manual.json` to repeat the test
    after a code change. Restart the lab to pick up changes to the tracker.
 
-`npm run simulate` compares the baseline and collision-aware trackers.
-Use `wall`, `turns`, `flick`, `stamina`, `friend`, or `throw` after `--` to run a single case.
+Select **Open door** to see a map mistake at 1.20 s. The player walks through
+a 2 m gap. The dashed amber wall across it exists only on the tracker's map.
+Press **Play** to watch the **Bounded guide** release the marker. Change
+**Wall response** to **Hard stops** and replay the walk to see the marker stay
+at the wall.
+
+**Open door** starts in **Close-up**. Turn it off to see the full route if a
+distant friend or impact leaves the view.
+
+You can change **Wall response** on manual recordings and map candidates too.
+Saved runs use `options.guidance` set to `1` for the bounded guide or `0` for
+hard stops. Older runs keep hard stops. The guide uses the same correction as
+indexed replay for both you and your friend. The lab builds synthetic wall
+faces on a flat floor and assumes a camera height of 1.5 m. The guide can
+shift the marker by up to 1.5 m. Total position error can be larger.
+
+`npm run simulate` compares the baseline and mapped trackers.
+Use `wall`, `door`, `turns`, `flick`, `stamina`, `friend`, or `throw` after `--` to run a single case.
 For a frame-by-frame comparison, use `npm run --silent simulate -- wall --json`.
 Add scripted inputs in [simulate.js](scripts/lab/simulate.js) as a sequence of
 `[duration in ms, held key mask, mouse counts per 50 ms]` entries.
@@ -182,7 +198,7 @@ initial position, then key changes, mouse counts, and delayed fixes through the 
 functions used in a raid. World settings change the simulation. **Tracker °/count** sets
 the tracker's initial calibration. The world applies the sprint cap every 50 ms, while
 the tracker allows a short burst for batched mouse reports. Both trackers receive the
-same inputs and fixes. Only the collision-aware tracker receives the obstacle bounds.
+same inputs and fixes. Only the mapped tracker receives wall geometry.
 Neither receives the world's collision decisions.
 
 **Friend signal gap** drops two seconds of updates. A second tracker sends its estimate
@@ -196,7 +212,7 @@ bounce. Use recordings to check game accuracy before changing live tracking defa
 
 Open **SPT · Endurance** in the lab or run `npm run simulate -- stamina`.
 The 28-second route has no walls or follow-up fixes. Use **Baseline** to see
-the fixed sprint turns. Switch to **SPT + collisions** for predicted stamina.
+the fixed sprint turns. Switch to **SPT + hard stops** for predicted stamina.
 Change **World start %** to 80 while leaving **Tracker start %** at 100 to
 see how an incorrect initial estimate affects the path. Set **Sprint response**
 to **SPT** to use the same model on a manual route or community map.
