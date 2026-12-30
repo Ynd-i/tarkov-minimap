@@ -1,0 +1,126 @@
+param(
+  [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]+$')][string]$Batch,
+  [ValidateSet('pilot','measured')][string]$Mode='pilot',
+  [ValidateRange(1,8)][int]$Rounds=1,
+  [ValidateSet('rust','electron','both','reverse')][string]$Order='both'
+)
+$ErrorActionPreference='Stop'
+$Mode = $Mode.ToLowerInvariant()
+$Order = $Order.ToLowerInvariant()
+$root=$PSScriptRoot
+if ($env:OS -ne 'Windows_NT' -or (Split-Path -Parent $root) -ne $env:TEMP.TrimEnd('\') -or
+    (Split-Path -Leaf $root) -notmatch '^MM-Rust-D2D-[a-z0-9-]+$' -or $root -match '\s') {
+    throw 'Use an isolated, space-free MM-Rust-D2D-* folder directly under TEMP on Windows'
+}
+Set-Location -LiteralPath $root
+$inputs = @{}
+foreach ($line in Get-Content -LiteralPath "$root\fingerprints.txt") {
+    if ($line -notmatch '^([0-9a-f]{64})  ((?:mapdata/(?:svg/)?)?[a-z0-9_-]+\.[a-z0-9]+)$') {
+        throw 'Invalid input fingerprint'
+    }
+    $name = $Matches[2]
+    $inputs[$name] = $Matches[1]
+    if ((Get-FileHash -LiteralPath (Join-Path $root $name)).Hash -ne $inputs[$name]) {
+        throw "Changed kit input $name"
+    }
+}
+$mapFiles = @($inputs.Keys | Where-Object { $_ -like 'mapdata/*' })
+if ($mapFiles.Count -ne 13) { throw 'Incomplete map cache' }
+foreach ($name in 'tarkov-minimap.exe','sampler.exe','poses.tsv','bench-entry.cjs','run.ps1','collect.ps1') {
+    if (-not $inputs.ContainsKey($name)) { throw "Missing fingerprint for $name" }
+}
+$runtime=Join-Path $root 'runtime\Tarkov Minimap 0.1.7'
+$app=Join-Path $runtime 'resources\app'
+$results=Join-Path $root 'runs'
+$utf8=New-Object System.Text.UTF8Encoding($false)
+function Write-FixtureText([string]$File, [string]$Value) {
+    [IO.File]::WriteAllText($File,$Value,$utf8)
+}
+function New-TestFolder([string]$Folder) {
+    [void][IO.Directory]::CreateDirectory($Folder)
+}
+function Get-TestTime([datetime]$When) { $When.ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture) }
+function Prepare-Electron {
+    if((Get-FileHash -LiteralPath "$app\main.js").Hash -ne 'D03339FE670A4AD9D85D3A68232397B0D4AEB27F9A2590C89C8EDB0457CD3316'){throw 'unexpected Electron source'}
+    if((Get-FileHash -LiteralPath "$app\renderer\mapview.js").Hash -ne '5F3CB013EA727622336078461B33DF166B20772E22A8990EF02E10FB5EEF50FD'){throw 'unexpected renderer'}
+    if((Get-FileHash -LiteralPath "$app\renderer\app.js").Hash -ne '469300722E5DFF858461C276BE36E472BFE3C9544D8D5C309FC70235DB96665E'){throw 'unexpected window logic'}
+    Copy-Item -LiteralPath "$root\bench-entry.cjs" -Destination "$app\bench-entry.cjs"
+    $pkg=Get-Content -LiteralPath "$app\package.json" -Raw | ConvertFrom-Json
+    $pkg.main='bench-entry.cjs'
+    Write-FixtureText "$app\package.json" ($pkg | ConvertTo-Json -Depth 16)
+}
+function New-MapFixture([string]$dir) {
+    New-TestFolder "$dir\data\mapdata\svg"
+    New-TestFolder "$dir\screens"
+    New-TestFolder "$dir\logs\log_2026.12.30_10-15-00"
+    foreach ($file in $mapFiles) {
+        Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path "$dir\data" $file)
+    }
+    Get-ChildItem -LiteralPath "$dir\data\mapdata\svg" -File | ForEach-Object {$_.LastWriteTime=[DateTime]::Now}
+    $t=[DateTime]::Now.AddSeconds(-215)
+    $log=@(
+        "$(Get-TestTime $t.AddSeconds(-5))|1|Info|application|Session mode: Regular"
+        "$(Get-TestTime $t.AddMilliseconds(-4200))|1|Info|application|CompleteSelectedProfile ProfileId: 990022bb00ff11223344aacc"
+        "$(Get-TestTime $t.AddSeconds(-2))|1|Info|application|scene preset path: maps/customs_preset.bundle"
+        "$(Get-TestTime $t.AddSeconds(-1))|1|Info|application|TRACE-NetworkGameCreate Location: bigmap Profileid: 990022bb00ff11223344aacc"
+        "$(Get-TestTime $t)|1|Info|application|GameStarted:1"
+        ''
+    )
+    Write-FixtureText "$dir\logs\log_2026.12.30_10-15-00\fixture application.log" ($log -join [Environment]::NewLine)
+    Write-FixtureText "$dir\data\settings.json" '{"language":"en","locked":true,"compact":true,"opacity":0.92,"alwaysOnTop":true,"exitRead":false,"raidViewV":2,"autoShot":false,"indoorZoom":false}'
+    Write-FixtureText "$dir\screens\2026-12-30[10-15]_180, 4, -40_0, 0.258819, 0, 0.965926_0.png" ''
+}
+function Invoke-MapTrial([string]$variant,[int]$n) {
+    $id="$Batch-$n-$variant"
+    $dir=Join-Path $results $id
+    if(Test-Path -LiteralPath $dir){throw "Already exists: $id"}
+    New-MapFixture $dir
+    $options=@("--bench-dir=$dir","--bench-mode=$Mode","--user-data=$dir\data",
+        "--logs-dir=$dir\logs","--screens-dir=$dir\screens",'--test-size=340x372','--no-refresh')
+    if($variant -eq 'rust'){
+        $exe="$root\tarkov-minimap.exe"
+    }else{
+        Write-FixtureText "$dir\hold.js" 'await new Promise(resolve=>{window.__releaseBenchmark=resolve;});return true;'
+        $exe="$runtime\Tarkov Minimap.exe"
+        $options+=@("--user-data-dir=$dir\data","--test-shot=$dir\finish.png","--test-script=$dir\hold.js",
+          '--test-wait=100','--disable-background-networking','--force-device-scale-factor=1')
+    }
+    $program=Start-Process -FilePath $exe -WorkingDirectory $root -ArgumentList $options -PassThru -RedirectStandardOutput "$dir\stdout.txt" -RedirectStandardError "$dir\stderr.txt"
+    [void]$program.Handle
+    $meter=Start-Process -FilePath "$root\sampler.exe" -WorkingDirectory $root -ArgumentList $program.Id,$dir -WindowStyle Hidden -PassThru
+    [void]$meter.Handle
+    Write-Output "start $id pid=$($program.Id) sampler=$($meter.Id)"
+    if(-not $program.WaitForExit(165000)){
+        if ($program.Path -eq $exe) {$program.Kill()}
+        throw "Timed out: $id"
+    }
+    if(-not $meter.WaitForExit(12000)){throw "sampler still active: $id"}
+    $program.WaitForExit()
+    $meter.WaitForExit()
+    $code=$program.ExitCode
+    $logged=Get-Content -LiteralPath "$dir\sampler-log.txt" -Tail 1 -ErrorAction SilentlyContinue
+    $cleanExit=($logged -eq "root=$($program.Id) exit=0")
+    if ($null -eq $code -and $cleanExit) { $code=0 }
+    $meterCode=$meter.ExitCode
+    Write-Output "end $id app=$code sampler=$meterCode"
+    if(-not $cleanExit -or $code -ne 0 -or $meterCode -ne 0){
+        Get-ChildItem -LiteralPath $dir -File -Filter '*error.txt' | ForEach-Object{Get-Content -LiteralPath $_.FullName -Tail 6}
+        Get-Content -LiteralPath "$dir\stderr.txt" -Tail 6
+        throw "Trial failed: $id ($logged)"
+    }
+    $events=Get-Content -LiteralPath "$dir\events.tsv"
+    if($events[-1] -notmatch '\sdone\sok'){throw "Unfinished run: $id"}
+    $trial=[ordered]@{
+        name=$id; mode=$Mode; appExit=$code; samplerExit=$meterCode
+        kit=(Get-FileHash -LiteralPath "$root\fingerprints.txt").Hash
+    }
+    Write-FixtureText "$dir\trial.json" ($trial | ConvertTo-Json)
+    $events | Where-Object {$_ -match 'adapter|pan-end|move-end|tray-end'}
+    Start-Sleep -Seconds 2
+}
+New-TestFolder $results
+if($Order -ne 'rust'){Prepare-Electron}
+$variants=switch($Order){'both'{'rust';'electron'} 'reverse'{'electron';'rust'} default{$Order}}
+for($n=1;$n -le $Rounds;$n++){
+  foreach($v in $variants){Invoke-MapTrial $v $n}
+}
