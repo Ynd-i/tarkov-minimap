@@ -1,0 +1,254 @@
+//! Timing and opt-in policy for the game's own screenshot binding.
+//! All foreground, cursor and button checks happen again at the OS boundary.
+use super::{num, stamp};
+use crate::tracking::{sync_binding, Binding, Controls, Estimate, SHOT_LAG_MS};
+use serde_json::{json, Value};
+
+#[derive(Debug)]
+pub struct Shots {
+    pub info: Value,
+    key: Option<Binding>,
+    pressed: Option<i64>,
+    last: i64,
+    unsure: i64,
+    lags: Vec<i64>,
+    pub panel_time: Option<i64>,
+    panel_request: Option<(i64, bool)>,
+}
+
+impl Default for Shots {
+    fn default() -> Self {
+        Self {
+            info: json!({"state":"off","taken":0}),
+            key: None,
+            pressed: None,
+            last: 0,
+            unsure: 0,
+            lags: vec![],
+            panel_time: None,
+            panel_request: None,
+        }
+    }
+}
+
+impl Shots {
+    pub fn bind(&mut self, controls: Result<&Controls, &'static str>, enabled: bool) -> bool {
+        if enabled {
+            sync_binding(&mut self.info, &mut self.key, controls, true)
+        } else {
+            let changed = self.info["state"] != "off";
+            self.key = None;
+            self.pressed = None;
+            self.info = json!({"state":"off","taken":0});
+            self.panel_request = None;
+            changed
+        }
+    }
+
+    pub fn begin(&mut self) {
+        self.last = 0;
+        self.unsure = 0;
+        self.pressed = None;
+        if self.info["state"] == "unconfirmed" {
+            self.info["state"] = "waiting".into();
+        }
+    }
+
+    pub fn uncertain(&mut self, t: i64) {
+        if self.unsure <= self.last {
+            self.unsure = t + 1500;
+        }
+    }
+
+    pub fn pending(&self, t: i64) -> bool {
+        self.pressed.is_some_and(|p| t >= p)
+    }
+
+    pub fn lag(&mut self, t: i64) -> (i64, bool) {
+        if let Some(p) = self.pressed.filter(|p| t - *p > -100 && t - *p < 5000) {
+            self.pressed = None;
+            let ms = (t - p - 10).max(0);
+            self.lags.push(ms);
+            if self.lags.len() > 15 {
+                self.lags.remove(0);
+            }
+            self.info["taken"] = (stamp(&self.info["taken"]) + 1).into();
+            self.info["lag"] = ms.into();
+            self.info["state"] = "confirmed".into();
+            return (ms, true);
+        }
+        if self.info["state"] == "unconfirmed" {
+            self.info["state"] = "confirmed".into();
+        }
+        self.last = self.last.max(t);
+        if self.lags.len() < 3 {
+            return (SHOT_LAG_MS, false);
+        }
+        let mut sorted = self.lags.clone();
+        sorted.sort_unstable();
+        (sorted[sorted.len() / 2], false)
+    }
+
+    pub fn panel(&mut self, t: i64) {
+        self.panel_time = Some(t);
+        if self.key.is_some() {
+            self.panel_request = Some((t + 700, false));
+        }
+    }
+
+    pub fn clear_panel(&mut self) {
+        self.panel_time = None;
+        self.panel_request = None;
+    }
+
+    pub fn wants_panel(&self, t: i64, own: bool, watched: bool, listed: bool) -> bool {
+        self.panel_time
+            .is_some_and(|at| t - at > -300 && t - at < 9000)
+            || (!own && !watched && !listed)
+    }
+
+    fn due(
+        &mut self,
+        settings: &Value,
+        now: i64,
+        est: Option<Estimate>,
+        doubt: f64,
+        near_peer: bool,
+    ) -> bool {
+        let since = now - self.last;
+        let interval = stamp(&settings["autoShotSeconds"]).clamp(5, 120) * 1000;
+        if since < interval {
+            return false;
+        }
+        if settings["autoShotSmart"] == false || (self.unsure > self.last && now >= self.unsure) {
+            return true;
+        }
+        let Some(est) = est else {
+            return true;
+        };
+        self.info["ring"] = ((est.r * 10.).round() / 10.).into();
+        self.info["doubt"] = doubt.round().into();
+        est.r >= 8.
+            || doubt >= 12.
+            || near_peer && (est.r >= 4. || est.moved >= 5. || doubt >= 8.)
+            || since >= (2 * interval).max(60_000) && (est.moved > 0.5 || doubt > 4.2)
+    }
+
+    pub fn next_panel(&self) -> Option<i64> {
+        self.panel_request.map(|p| p.0)
+    }
+
+    /// At most one outstanding press. A missing file disables further
+    /// attempts until a manual screenshot, corrected binding or new raid.
+    pub fn request(
+        &mut self,
+        settings: &Value,
+        start: Option<i64>,
+        now: i64,
+        est: Option<Estimate>,
+        doubt: f64,
+        near_peer: bool,
+    ) -> Option<u16> {
+        if settings["autoShot"] != true {
+            return None;
+        }
+        if self.pressed.is_some_and(|p| now - p >= 5000) {
+            self.pressed = None;
+            if self.key.is_some() {
+                self.info["state"] = "unconfirmed".into();
+            }
+        }
+        let vk = self.key.as_ref()?.vk;
+        if self.info["state"] == "unconfirmed" || self.pressed.is_some() {
+            return None;
+        }
+        if !start.is_some_and(|t| (0..=75 * 60_000).contains(&(now - t))) {
+            self.info["state"] = "waiting".into();
+            self.panel_request = None;
+            return None;
+        }
+        let panel = self.panel_request.is_some_and(|(due, _)| now >= due);
+        if panel || self.due(settings, now, est, doubt, near_peer) {
+            Some(vk)
+        } else {
+            None
+        }
+    }
+
+    pub fn result(&mut self, now: i64, response: Result<i64, &str>) {
+        if let Some((due, retried)) = self.panel_request {
+            if now >= due {
+                self.panel_request = (response.is_err() && !retried).then_some((now + 500, true));
+            }
+        }
+        match response {
+            Ok(t) => {
+                self.last = now;
+                self.pressed = Some(t);
+                self.info["state"] = "pressing".into();
+            }
+            Err(state) => self.info["state"] = state.into(),
+        }
+    }
+
+    pub fn status(&self, settings: &Value) -> Value {
+        let mut info = self.info.clone();
+        info["on"] = (settings["autoShot"] == true).into();
+        info["seconds"] = num(&settings["autoShotSeconds"]).into();
+        info["smart"] = (settings["autoShotSmart"] != false).into();
+        info
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn bound() -> Shots {
+        let mut a = Shots::default();
+        let mut c = Controls::default();
+        c.shot = Some(Binding {
+            vk: 44,
+            name: "PrintScreen".into(),
+            double: false,
+            timeout: 0.,
+        });
+        a.bind(Ok(&c), true);
+        a
+    }
+
+    #[test]
+    fn disabled_no_raid_and_unconfirmed_never_press() {
+        let mut a = bound();
+        let enabled = json!({"autoShot":true,"autoShotSeconds":10});
+        let start = Some(9000);
+        assert_eq!(a.request(&json!({}), start, 20000, None, 0., false), None);
+        assert_eq!(a.request(&enabled, None, 20000, None, 0., false), None);
+        assert_eq!(a.request(&enabled, start, 20000, None, 0., false), Some(44));
+        a.result(20000, Ok(20000));
+        assert_eq!(a.request(&enabled, start, 35000, None, 0., false), None);
+        assert_eq!(a.info["state"], "unconfirmed");
+        assert_eq!(a.lag(40000), (SHOT_LAG_MS, false));
+        assert_eq!(a.request(&enabled, start, 51000, None, 0., false), Some(44));
+        a.bind(Err("missing"), true);
+        assert_eq!(a.request(&enabled, start, 55000, None, 0., false), None);
+    }
+
+    #[test]
+    fn calibrated_latency_and_panel_window() {
+        let mut a = bound();
+        for (i, ms) in [300, 410, 80].into_iter().enumerate() {
+            let at = 100000 + i as i64 * 10000;
+            a.result(at, Ok(at));
+            assert_eq!(a.lag(at + ms + 10), (ms, true));
+        }
+        assert_eq!(a.lag(145000), (300, false));
+        a.panel(146000);
+        assert!(a.wants_panel(146750, true, true, false));
+        assert!(!a.wants_panel(155000, true, true, false));
+        assert_eq!(a.next_panel(), Some(146700));
+        a.result(146700, Err("pointer"));
+        assert_eq!(a.next_panel(), Some(147200));
+        a.result(147200, Err("pointer"));
+        assert!(a.next_panel().is_none());
+    }
+}

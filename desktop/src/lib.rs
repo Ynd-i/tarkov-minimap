@@ -8,4 +8,5 @@ pub mod layout;
 pub mod platform;
 pub mod profile;
 pub mod raid;
+pub mod session;
 pub mod tracking;
