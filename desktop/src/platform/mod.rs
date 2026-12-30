@@ -56,7 +56,7 @@ struct App<'a> {
     screens: Option<Watcher>,
     party: Party,
     recycle: Vec<background::Recycle>,
-    groups: [Vec<u16>; 12],
+    input: Option<input::Listener>,
     input_mask: u32,
     pressed: Option<std::thread::JoinHandle<()>>,
     notice: Option<(String, i64)>,
@@ -73,14 +73,12 @@ struct App<'a> {
     refreshing: bool,
     pending_refresh: bool,
     report_refresh: bool,
-    raw_input: bool,
     hover_shown: bool,
     frames: u64,
     zooms: u64,
 }
 
 struct Timers {
-    input: i64,
     movement: i64,
     party: i64,
     indoor: i64,
@@ -97,7 +95,6 @@ struct Timers {
 impl Timers {
     fn new(t: i64) -> Self {
         Self {
-            input: t,
             movement: t,
             party: t,
             indoor: t + 500,
@@ -170,7 +167,7 @@ impl<'a> App<'a> {
             screens: None,
             party,
             recycle: vec![],
-            groups: Default::default(),
+            input: None,
             input_mask: 0,
             pressed: None,
             notice: None,
@@ -187,7 +184,6 @@ impl<'a> App<'a> {
             refreshing: false,
             pending_refresh: false,
             report_refresh: false,
-            raw_input: false,
             hover_shown: false,
             frames: 0,
             zooms: 0,
@@ -353,9 +349,7 @@ impl<'a> App<'a> {
         }
         let pending = self.panels.close();
         self.actions(pending);
-        if self.raw_input {
-            input::Motion::register(self.window.hwnd, false);
-        }
+        self.input = None;
         self.party.leave();
         if !self.options.isolated {
             if self.timers.placement != i64::MAX {
@@ -375,6 +369,14 @@ fn launch(options: &Options) -> AppResult<()> {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
     let result = (|| {
+        if options.has("probe") {
+            let seconds = options
+                .get("probe")
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|s| (1..=3600).contains(s))
+                .ok_or("Use --probe=SECONDS (1 to 3600)")?;
+            return Ok(input::probe(seconds)?);
+        }
         let _instance = if options.isolated {
             None
         } else {

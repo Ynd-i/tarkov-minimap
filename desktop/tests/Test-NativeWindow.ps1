@@ -87,6 +87,15 @@ if ((Find-Minimap) -ne [IntPtr]::Zero) {throw 'An existing native minimap is run
 $utf8=New-Object Text.UTF8Encoding($false)
 $logdir=Join-Path $root 'logs\log_2026.12.30_10-15-00'
 foreach ($dir in $logdir,"$root\screens","$root\data","$root\controls") {[void][IO.Directory]::CreateDirectory($dir)}
+$probe=Start-Process -FilePath $exe -ArgumentList '--probe=1' -RedirectStandardOutput "$root\probe.txt" -PassThru
+[void]$probe.Handle
+if (!$probe.WaitForExit(6000)) {throw 'Input diagnostic timed out'}
+$probe.WaitForExit()
+$lines=@(Get-Content -LiteralPath "$root\probe.txt")
+if ($probe.ExitCode -ne 0 -or $lines.Count -lt 4 -or $lines[0] -ne 'ready' -or
+    $lines[1] -notmatch '^game-in-front=[01] pointer-visible=') {throw 'Missing listener diagnostic'}
+if ((Find-Minimap) -ne [IntPtr]::Zero) {throw 'Input diagnostic opened the overlay'}
+Write-Output 'Timed input diagnostic completed without a minimap window'
 Copy-Item -Recurse -LiteralPath $maps -Destination "$root\data\mapdata"
 $when=[DateTime]::Now.AddSeconds(-215).ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)
 $lines=@("$when|1|Info|application|Session mode: Regular",

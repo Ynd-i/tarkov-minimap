@@ -1,10 +1,6 @@
 //! OS messages are queued for the owner. Never keep a mutable reference to
 //! application state across Win32 calls that can dispatch nested messages.
-use super::{
-    input::{Motion, Sample},
-    keys,
-    system::wide,
-};
+use super::{keys, system::wide};
 use crate::layout::{Point, Rect};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -52,7 +48,6 @@ pub(super) enum Event {
 #[derive(Default)]
 struct Messages {
     events: VecDeque<Event>,
-    motion: Motion,
     locked: bool,
     grip: Rect,
     footer: Option<(Rect, Option<Rect>)>,
@@ -178,10 +173,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 SetCursor(cursor);
                 return LRESULT(1);
             }
-        }
-        WM_INPUT => {
-            MESSAGES.with_borrow_mut(|m| m.motion.input(lp));
-            return DefWindowProcW(hwnd, msg, wp, lp);
         }
         WM_LBUTTONDOWN => {
             SetCapture(hwnd);
@@ -664,10 +655,6 @@ impl Window {
     pub fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
-    pub fn sample(&self, groups: &[Vec<u16>; 12]) -> Sample {
-        MESSAGES.with_borrow_mut(|m| m.motion.sample(groups))
-    }
-
     pub fn wake(&self) -> crate::imagery::scene::Wake {
         let h = self.hwnd.0 as usize;
         std::sync::Arc::new(move || unsafe {

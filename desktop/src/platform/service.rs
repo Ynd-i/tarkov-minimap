@@ -331,7 +331,8 @@ impl App<'_> {
                 {"keyName":"Walk","pressType":"Press"},{"keyName":"Aim","pressType":"Press","variants":[{"keyCode":["Mouse1"]}]}]}),
             );
         }
-        self.groups = self.session.bind_controls(controls, now());
+        self.input = None;
+        let groups = self.session.bind_controls(controls, now());
         self.input_mask = 0;
         self.session.foreground(&mut self.view, false, now());
         let s = &self.session.profile.settings;
@@ -339,24 +340,20 @@ impl App<'_> {
             .iter()
             .any(|&k| s[k] == true);
         let enabled = want && !self.options.isolated;
-        if self.raw_input && !enabled {
-            input::Motion::register(self.window.hwnd, false);
+        if enabled {
+            self.input = input::Listener::start(groups, self.window.wake());
         }
-        self.raw_input = enabled && input::Motion::register(self.window.hwnd, true);
         let fake = self.options.isolated && self.options.has("test-mouse");
-        self.session.set_listening(if self.raw_input || fake {
+        self.session.set_listening(if self.input.is_some() || fake {
             "listening"
         } else if enabled {
             "failed"
         } else {
             "off"
         });
-        self.timers.input = now();
     }
 
-    fn poll_input(&mut self, t: i64) {
-        let sample = self.window.sample(&self.groups);
-        self.timers.input = t + if sample.game { 25 } else { 150 };
+    fn apply_input(&mut self, t: i64, sample: input::Sample) {
         if sample.active != (self.session.ui["look"] == true) {
             self.session.foreground(&mut self.view, sample.active, t);
             self.redraw |= self.panels.open().is_some();
@@ -423,10 +420,10 @@ impl App<'_> {
                 let _ = task.join();
             }
         }
-        self.results(t);
-        if self.raw_input && t >= self.timers.input {
-            self.poll_input(t);
+        while let Some((at, sample)) = self.input.as_ref().and_then(input::Listener::next) {
+            self.apply_input(at, sample);
         }
+        self.results(t);
         let moving = self.session.tracker.moving();
         if (moving || self.was_moving) && t >= self.timers.movement {
             self.redraw |= self.session.tick(&mut self.view, t);
@@ -531,9 +528,6 @@ impl App<'_> {
             .min(a.animate)
             .min(a.flush)
             .min(a.placement);
-        if self.raw_input {
-            at = at.min(a.input);
-        }
         if self.was_moving || self.session.tracker.moving() {
             at = at.min(a.movement);
         }

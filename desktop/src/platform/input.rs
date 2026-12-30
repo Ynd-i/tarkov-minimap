@@ -9,6 +9,8 @@ use windows::Win32::{
         WindowsAndMessaging::*,
     },
 };
+mod listener;
+pub(super) use listener::{probe, Listener};
 
 fn game_window() -> Option<HWND> {
     unsafe {
@@ -29,7 +31,7 @@ fn game_window() -> Option<HWND> {
     }
 }
 
-fn hidden_cursor() -> Option<POINT> {
+fn cursor() -> Option<CURSORINFO> {
     let mut info = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
@@ -37,33 +39,48 @@ fn hidden_cursor() -> Option<POINT> {
     unsafe {
         GetCursorInfo(&mut info).ok()?;
     }
-    (info.flags.0 & CURSOR_SHOWING.0 == 0).then_some(info.ptScreenPos)
+    Some(info)
 }
 
-fn turning(hwnd: HWND) -> bool {
-    let Some(p) = hidden_cursor() else {
-        return false;
-    };
+#[derive(Debug)]
+struct Pointer {
+    visible: bool,
+    dx: i32,
+    dy: i32,
+    tolerance: i32,
+}
+
+impl Pointer {
+    fn turning(&self) -> bool {
+        !self.visible && self.dx.abs() <= self.tolerance && self.dy.abs() <= self.tolerance
+    }
+}
+
+fn pointer(hwnd: HWND) -> Option<Pointer> {
+    let info = cursor()?;
     let mut rc = RECT::default();
     unsafe {
-        if GetClientRect(hwnd, &mut rc).is_err() {
-            return false;
-        }
+        GetClientRect(hwnd, &mut rc).ok()?;
         let mut center = POINT {
             x: rc.right / 2,
             y: rc.bottom / 2,
         };
         if !ClientToScreen(hwnd, &mut center).as_bool() {
-            return false;
+            return None;
         }
-        let tolerance = (rc.right.min(rc.bottom) / 30).max(16);
-        (p.x - center.x).abs() <= tolerance && (p.y - center.y).abs() <= tolerance
+        Some(Pointer {
+            visible: info.flags.0 & CURSOR_SHOWING.0 != 0,
+            dx: info.ptScreenPos.x - center.x,
+            dy: info.ptScreenPos.y - center.y,
+            tolerance: (rc.right.min(rc.bottom) / 30).max(16),
+        })
     }
 }
 
 #[derive(Default)]
-pub(super) struct Motion {
+struct Motion {
     counts: i64,
+    raw: i64,
     middle: bool,
 }
 
@@ -97,24 +114,36 @@ impl Motion {
             return;
         }
         let mouse = data.data.mouse;
-        let flags = mouse.Anonymous.Anonymous.usButtonFlags as u32;
+        self.add(
+            mouse.lLastX,
+            mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 != 0,
+            mouse.Anonymous.Anonymous.usButtonFlags as u32,
+        );
+    }
+
+    fn add(&mut self, dx: i32, absolute: bool, flags: u32) {
         if flags & RI_MOUSE_MIDDLE_BUTTON_DOWN != 0 {
             self.middle = true;
         }
         if flags & RI_MOUSE_MIDDLE_BUTTON_UP != 0 {
             self.middle = false;
         }
-        if !self.middle && mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0 {
-            self.counts += mouse.lLastX as i64;
+        if !absolute {
+            self.raw += dx as i64;
+            if !self.middle {
+                self.counts += dx as i64;
+            }
         }
     }
 
     pub fn sample(&mut self, groups: &[Vec<u16>; 12]) -> Sample {
         let dx = std::mem::take(&mut self.counts);
+        let raw = std::mem::take(&mut self.raw);
         let Some(hwnd) = game_window() else {
             return Sample::default();
         };
-        let active = turning(hwnd);
+        let pointer = pointer(hwnd);
+        let active = pointer.as_ref().is_some_and(Pointer::turning);
         let mut mask = 0;
         for (i, group) in groups.iter().enumerate() {
             if group.iter().any(|&vk| {
@@ -126,6 +155,9 @@ impl Motion {
         }
         Sample {
             game: true,
+            pointer,
+            raw,
+            free_look: self.middle,
             active,
             dx: if active { dx } else { 0 },
             mask: if active { mask } else { 0 },
@@ -135,7 +167,10 @@ impl Motion {
 
 #[derive(Default, Debug)]
 pub(super) struct Sample {
-    pub game: bool,
+    game: bool,
+    pointer: Option<Pointer>,
+    raw: i64,
+    free_look: bool,
     pub active: bool,
     pub dx: i64,
     pub mask: u32,
@@ -174,7 +209,9 @@ impl ScreenshotPress {
             return Err("key");
         }
         let front = game_window().ok_or("front")?;
-        hidden_cursor().ok_or("pointer")?;
+        cursor()
+            .filter(|info| info.flags.0 & CURSOR_SHOWING.0 == 0)
+            .ok_or("pointer")?;
         if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0 {
             return Err("firing");
         }
@@ -208,6 +245,32 @@ pub(super) fn release_after_frame<T: Send + 'static>(
             );
             drop(key);
         })
+}
+
+#[test]
+fn free_look_and_absolute_input_do_not_turn_the_marker() {
+    let mut motion = Motion::default();
+    motion.add(-40, false, 0);
+    motion.add(140, false, RI_MOUSE_MIDDLE_BUTTON_DOWN);
+    motion.add(50, false, 0);
+    motion.add(10, false, RI_MOUSE_MIDDLE_BUTTON_UP);
+    motion.add(800, true, 0);
+    assert_eq!(
+        (motion.counts, motion.raw, motion.middle),
+        (-30, 160, false)
+    );
+    let mut p = Pointer {
+        visible: false,
+        dx: 20,
+        dy: -20,
+        tolerance: 20,
+    };
+    assert!(p.turning());
+    p.visible = true;
+    assert!(!p.turning());
+    p.visible = false;
+    p.dx = 21;
+    assert!(!p.turning());
 }
 
 #[test]
