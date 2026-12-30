@@ -75,7 +75,7 @@ impl Session {
         let data = DataStore::load(profile.root.join("mapdata"), &lang);
         let tracker = Tracker::new(&profile.settings, &profile.root, exe);
         let ui = json!({
-            "maps":data.map_list(),"look":false,"friends":[],"ready":false,
+            "maps":data.map_list(),"look":false,"friends":[],"ready":false,"errors":[],
             "player":null,"wallLayer":null,"bundle":null,"settings":profile.settings,
             "status":{"gameLang":game_lang,"paths":{},"logFolders":0,"hotkeys":{},
                 "data":{"loading":false,"error":data.meta["error"]},
@@ -282,9 +282,22 @@ impl Session {
         self.ui["trail"] = json!(self.trail);
         self.ui["pack"] = self.raid.pack.clone();
         self.ui["raid"] = self.raid.info(&self.detected["key"], &self.profile.quests);
+        // A newer game event or a profile wipe can prune old manual marks
+        // during payload construction. Persist those removals across restarts.
+        let marks = |user: &Value| {
+            ["manual", "done", "auto", "checked"].map(|name| {
+                user[name][&mode]
+                    .as_object()
+                    .map_or(0, serde_json::Map::len)
+            })
+        };
+        let before = marks(&self.profile.quests);
         self.ui["quests"] = self
             .quests
             .payload(&self.data, &mut self.profile.quests, &mode, &id);
+        if marks(&self.profile.quests) != before {
+            self.save_quests();
+        }
         let exits = content::route_exits(
             &self.raid.rules["extracts"],
             &self.ui["raid"],
@@ -311,8 +324,27 @@ impl Session {
             self.ui["index"] = Value::Null;
         }
         self.ui["route"] = route;
+        self.ui["planRoute"] = Value::Null;
         self.refresh_status();
         reload
+    }
+
+    pub fn preview_route(&mut self, map: &str) {
+        let mode = self.mode().to_owned();
+        let exits = content::route_exits(
+            &self.raid.rules["extracts"],
+            &self.ui["raid"],
+            &self.profile.settings["show"],
+        );
+        let mut ctx = RouteContext {
+            raid: &mut self.raid.data,
+            info: &self.ui["raid"],
+            player: &self.ui["player"],
+            exits: &exits,
+        };
+        self.ui["planRoute"] =
+            self.quests
+                .route(&self.data, &mut self.profile.quests, &mode, map, &mut ctx);
     }
 
     pub fn edit(&mut self, action: &str, id: &str, value: &Value, now: i64) -> Value {
