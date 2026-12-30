@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Client,
     [Parameter(Mandatory=$true)][string]$MapData,
-    [ValidateRange(0.25,1.0)][double]$Opacity=0.92
+    [ValidateRange(0.25,1.0)][double]$Opacity=0.92,
+    [switch]$Walkthrough
 )
 $ErrorActionPreference='Stop'
 $exe=(Resolve-Path -LiteralPath $Client).Path
@@ -215,3 +216,7 @@ try {
 }
 if ($program.ExitCode -ne 0) {throw "Unexpected exit $($program.ExitCode)"}
 Write-Output "Window test passed. Synthetic profile $root"
+
+if ($Walkthrough) {
+    & "$PSScriptRoot\Test-NativeUi.ps1" -Client $exe -Fixture $root
+}

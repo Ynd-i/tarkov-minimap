@@ -1,0 +1,87 @@
+# Invoked with -Walkthrough by Test-NativeWindow.ps1. Use the same synthetic
+# log and public map cache, with fresh settings and no live input or network.
+param(
+    [Parameter(Mandatory=$true)][string]$Client,
+    [Parameter(Mandatory=$true)][string]$Fixture
+)
+$ErrorActionPreference='Stop'
+$root=(Resolve-Path -LiteralPath $Fixture).Path
+if ((Split-Path -Parent $root) -ne $env:TEMP.TrimEnd('\') -or
+    (Split-Path -Leaf $root) -notmatch '^mm-window-[a-f0-9]{32}$') {throw 'Expected synthetic window fixture'}
+$dir=Join-Path $root 'ui'
+New-Item -ItemType Directory -Path "$dir\data" | Out-Null
+Copy-Item -Recurse -LiteralPath "$root\data\mapdata" -Destination "$dir\data"
+[IO.File]::WriteAllText("$dir\data\settings.json",'{"language":"en","exitRead":false}')
+$steps=@'
+[
+  {"type":"capture","name":"opening"},
+  {"type":"click","x":31,"y":15},
+  {"type":"capture","name":"menu"},
+  {"type":"key","vk":27},
+  {"type":"click","x":272,"y":15},
+  {"type":"capture","name":"settings"},
+  {"type":"wheel","x":200,"y":158,"delta":1800},
+  {"type":"capture","name":"facing"},
+  {"type":"key","vk":27},
+  {"type":"command","name":"questActive","args":["5b4795fb86f7745876267770",true]},
+  {"type":"capture","name":"active"},
+  {"type":"click","x":172,"y":15},
+  {"type":"capture","name":"quests"},
+  {"type":"click","x":31,"y":15},
+  {"type":"capture","name":"chooser"},
+  {"type":"click","x":72,"y":151},
+  {"type":"capture","name":"another"},
+  {"type":"command","name":"selectMap","args":[null]},
+  {"type":"click","x":109,"y":44},
+  {"type":"capture","name":"all"},
+  {"type":"key","vk":70,"ctrl":true},
+  {"type":"text","value":"Chumming"},
+  {"type":"capture","name":"search"},
+  {"type":"key","vk":27},
+  {"type":"click","x":176,"y":44},
+  {"type":"capture","name":"route"},
+  {"type":"click","x":226,"y":44},
+  {"type":"capture","name":"exits"},
+  {"type":"key","vk":27},
+  {"type":"command","name":"setFloor","args":[0,false]},
+  {"type":"capture","name":"floor"},
+  {"type":"command","name":"setFloor","args":[-1,true]},
+  {"type":"click","x":222,"y":15},
+  {"type":"capture","name":"rotated"},
+  {"type":"friends","value":[
+    {"id":"A","name":"Anna","x":198,"y":4,"z":-35,"r":3,"map":"customs","yaw":140,"inRaid":true},
+    {"id":"G","name":"Gregory","x":168,"y":4,"z":-39,"r":7,"map":"customs","yaw":175,"inRaid":true}]},
+  {"type":"capture","name":"squad"},
+  {"type":"set","name":"locked","value":true},
+  {"type":"capture","name":"locked"},
+  {"type":"set","name":"locked","value":false}
+]
+'@
+[IO.File]::WriteAllText("$dir\steps.json",$steps)
+$options=@('--offline','--test-mouse','--test-size=340x372',"--test-shot=$dir\final.png","--test-steps=$dir\steps.json",
+    "--user-data=$dir\data","--controls-dir=$root\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")
+$process=Start-Process -FilePath $Client -ArgumentList $options -PassThru
+[void]$process.Handle
+if (!$process.WaitForExit(90000)) {throw 'Native walkthrough timeout'}
+if ($process.ExitCode -ne 0) {
+    if (Test-Path -LiteralPath "$dir\final.error.txt") {Get-Content -LiteralPath "$dir\final.error.txt"}
+    throw "Walkthrough failed with exit $($process.ExitCode)"
+}
+$states=@{}
+foreach ($name in @(($steps|ConvertFrom-Json)|Where-Object type -EQ 'capture'|ForEach-Object name) + 'final') {
+    $s=[IO.File]::ReadAllText("$dir\$name.json")|ConvertFrom-Json
+    if (!$s.ready -or $s.errors.Count -or !$s.bundle.svg -or (Get-Item "$dir\$name.png").Length -lt 1000) {throw "Invalid capture $name"}
+    $states[$name]=$s
+}
+if ($states.opening.items -ne 56 -or $states.opening.exits.Count -ne 13 -or $states.opening.map.detectedKey -ne 'customs') {throw 'Unexpected Customs scene'}
+if ($states.menu.panel -ne 'Map' -or $states.menu.panelHits.title -notcontains 'Factory') {throw 'Missing map menu'}
+if ($states.settings.panelHits.title -notcontains 'Opacity' -or $states.facing.panelHits.title -notcontains 'Move my marker with the movement keys between screenshots') {throw 'Settings did not scroll'}
+if ($states.active.items -le $states.opening.items -or $states.quests.panelHits.title -notcontains 'Stop showing this quest') {throw 'Activation did not display quest marker'}
+if ($states.chooser.panelHits.title -notcontains 'Factory' -or $states.another.panel -ne 'Quests' -or $states.another.map.key -ne 'factory') {throw 'Map change closed Quests'}
+if ($states.all.panelHits.title -notcontains 'Search quests or traders' -or $states.search.panelHits.title -notcontains 'Chumming' -or
+    $states.search.panelHits.Count -ge $states.all.panelHits.Count) {throw 'Quest search failed'}
+if ($states.route.panelHits.title -notcontains 'Recorrido' -or $states.exits.panelHits.title -notcontains 'Character this raid') {throw 'Quest tabs failed'}
+if ($states.floor.floor -ne 0 -or [Math]::Abs($states.rotated.camera.theta) -lt 0.1) {throw 'Floor or rotation failed'}
+if (@($states.squad.markers|Where-Object kind -EQ 'friend').Count -ne 2) {throw 'Squad markers missing'}
+if (!$states.locked.compact -or $states.final.compact -or $states.final.map.key -ne 'customs') {throw 'Lock or return to raid failed'}
+Write-Output "Passed $($states.Count) native UI captures. Images and metadata in $dir"
