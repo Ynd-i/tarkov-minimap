@@ -42,7 +42,7 @@ Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole fol
 
 ## Changes in v0.1.5
 
-- **Settings > Facing > Use local walls to guide my marker** uses an indexed
+- **Settings > Advanced > Local walls > Use local walls to guide my marker** uses an indexed
   export from your PC. It lets the marker slide along obstacles and limits
   changes to 1.5 m. Turn on **Draw wall outlines** to see a 16 m area around
   the last fix. Both features require movement tracking and a matching floor.
@@ -66,7 +66,7 @@ Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole fol
   is saved per mode. A published time takes precedence. Without a time, standing
   still for 30 seconds only flags a possible placement. Unmapped objectives need a
   manual tick.
-- **Settings > Data** shows the app version and last refresh. The app checks for
+- **Settings > Advanced > Data** shows the app version and last refresh. The app checks for
   data older than six hours on startup and every ten minutes between raids. Use
   **Update now** for a manual refresh. If a season is unavailable, the minimap
   keeps cached seasonal data or uses regular PvP and shows a notice in Settings.
@@ -74,7 +74,7 @@ Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole fol
 ## Tracking and calibration
 
 For a quick check, stand still, take a screenshot, turn about 90 degrees without aiming,
-pause briefly and take another. Settings shows the heading error at the last screenshot.
+pause briefly and take another. **Settings > Advanced > Facing & movement** shows the last heading error.
 Three closely matching ordinary turns can refine a saved calibration. Use **Measure again**
 after a large sensitivity change. Sprinting and aiming need movement tracking enabled.
 
@@ -363,7 +363,7 @@ Older exports still work. Only the terrain retry needs those ranges.
    `index/*.tidx` beside `maps/*.bin`. For another folder, pass it before
    `--jobs`. Rebuild after replacing, re-extracting or touching the binaries.
 2. Restart the minimap or choose the folder containing `manifest.json`,
-   `maps` and `index` under **Settings > Facing**. **Auto** looks in
+   `maps` and `index` under **Settings > Advanced > Local walls**. **Auto** looks in
    `%APPDATA%\Tarkov Minimap\geometry`, then `dist/lab/import` when running
    from source. A portable copy also looks for `geometry` beside its EXE
    and `lab/import` in the parent of the EXE's folder.
@@ -620,7 +620,7 @@ changed the view. A fresh screenshot anchors both position and heading.
   in-game screenshot key (PrtScn by default) whenever you want the true position. Now and then the
   game also writes your position into its own log (when the server corrects your movement); those
   lines are picked up too. Optionally the minimap presses the screenshot key for you while a raid
-  runs (see "Automatic screenshots" below; off unless you switch it on).
+  runs. This is off unless you switch it on. See [Automatic screenshots](#automatic-screenshots) for the risks.
 - **Your facing between screenshots**: a small helper (`bin\mousewatch.exe`, source in
   `native\mousewatch.cs`) reports how far the mouse moves sideways while you look around in raid,
   and the arrow turns by that much. How far one mouse step turns you is measured, not configured:
@@ -641,8 +641,9 @@ changed the view. A fresh screenshot anchors both position and heading.
 - **When and why it was wrong**: whenever a screenshot shows the arrow was far off (facing by more
   than 25 degrees, or the position outside the ring), the minimap works out which other reading of
   the same mouse and key activity would have been right (not sprinting after all, turning at half
-  speed, aiming, turning fast while the picture was taken, a long gap) and notes it. Settings >
-  Facing shows the last one and how many there were; all of them are in `accuracy.jsonl`.
+  speed, aiming, turning fast while the picture was taken, a long gap) and notes it.
+  **Settings > Advanced > Facing & movement** shows the latest correction and the total.
+  All of them are in `accuracy.jsonl`.
 - **Current map, PvP / PvE / season, PMC or Scav raid, raid start and end, your quests**: read from the
   game's own text logs (`<game folder>\Logs`). Quests you accept or finish in game appear and
   disappear by themselves; no account or tracker website is needed.
@@ -671,7 +672,7 @@ changed the view. A fresh screenshot anchors both position and heading.
   for the same map and spawn side when the side is known. Ground Zero includes a default order
   (`data\exit-order.json`). You can also set PMC numbers by hand under Quests > Exits.
   By default, only numbered exits appear once a list is available. You can include unlisted
-  exits such as co-op and secret exits or turn off reading the list in Settings > Map.
+  exits such as co-op and secret exits or turn off reading the list in **Settings > Map > Exits**.
 - **Quest requirements done during the raid**: the game logs when a whole quest is finished, not
   when one requirement is. The minimap ticks a requirement itself when a screenshot shows you
   inside a "go there" zone, when the corrected path between two screenshots clearly crossed it, or
@@ -708,12 +709,17 @@ can be switched off under Settings.
 
 ### Automatic screenshots
 
-Settings > Facing > "Take the screenshots for me while in a raid" makes the minimap press the
+**Settings > Advanced > Automatic screenshots** lets the minimap press the
 game's screenshot key, at most every 5 seconds to 2 minutes (your choice, a minute by default).
-Under Facing, hover over Control.ini to check its path. Choose the folder containing the game's
-Control.ini if it differs. The detected key appears when automatic screenshots are enabled. The app checks Control.ini every five seconds and before
-each press. If no position arrives within five seconds, check the Screenshots folder and take a
-manual screenshot during the raid to resume. Pictures stay local. Friends receive coordinates.
+This is off unless you switch it on. Pictures stay local. Friends receive coordinates.
+
+**Settings > Advanced > Screenshots** shows your **Screenshot key** even with automatic screenshots
+off. If two single keys are bound, the first is used by default. Select the other one here to
+use it instead. This leaves Tarkov's controls unchanged. The app checks Control.ini every five
+seconds and before each press, and only uses keys currently bound to Screenshot in Tarkov. Under
+**Advanced > Facing & movement**, hover over Control.ini to check its path or choose the folder
+containing it. If no position arrives within five seconds, check the Screenshots folder and take
+a manual screenshot during the raid to resume.
 For closer tracking with friends, try a 10-second interval. With a friend active on this map,
 smart capture also triggers after 5 m of travel, 4 m of uncertainty or 8 degrees of facing doubt,
 always respecting the selected interval for periodic shots.
@@ -747,8 +753,8 @@ The game must run in **Borderless** mode for a window to sit on top of it.
    two, then about 60 MB of map pictures load in the background. After that it works offline.
    Everything is kept in `%APPDATA%\Tarkov Minimap`.
 2. The game folder is found by itself (from the game's own Unity log and from Windows' list of
-   installed programs). If it is not, the window says "Game folder not found": open Settings (the
-   sliders icon) > Game logs > Change folder and pick `<game folder>\Logs` (Steam:
+   installed programs). If the window says "Game folder not found", open
+   **Settings > Advanced > Game logs > Change folder** and pick `<game folder>\Logs` (Steam:
    `...\Escape from Tarkov\build\Logs`).
 3. The game creates its Screenshots folder with the first screenshot. Until then the window says
    so; take one screenshot in the game and the minimap picks the folder up within a few seconds.
@@ -760,7 +766,15 @@ The game must run in **Borderless** mode for a window to sit on top of it.
 
 ### Friends
 
-Settings > Friends: one person presses "Create invitation" and gives the 12-character code to the
+**If a friend is missing**, open **Settings > Preferences > Friends** on both PCs. If a friend is
+online and waiting for a position, have them check their key under **Settings > Advanced >
+Screenshots**. For example, if it shows F12, they press F12 once in Tarkov after spawning. The game
+must save a PNG with coordinates in its filename in the folder shown there. A screenshot saved by
+another app won't work. If the minimap shows no raid during play, check **Settings > Advanced >
+Game logs**. If both players see their own markers, check the invitation code, connection and
+displayed map on both PCs.
+
+Under **Settings > Preferences > Friends**, one person presses "Create invitation" and gives the 12-character code to the
 others, who enter it under "Join". From then on every minimap in the group sends its own position
 (as it works it out from its own screenshots and keys), map, facing, speed and direction of movement and
 how uncertain it is, only while in a raid, plus the name you typed. A stop, a turn, a change of pace or a
@@ -768,7 +782,7 @@ corrected position goes out within a tenth of a second (ten messages a second at
 walking straight on), and between messages the marker goes on moving at the speed last sent. In a
 replay of two recorded raids the marker was typically 0.1 m from where the friend's own minimap had
 them; measured from one PC the relays took about 30 ms, between two homes that will be more
-(Settings > Friends shows it). That is about how live it is, not how exact:
+(**Settings > Preferences > Friends** shows it). That is about how live it is, not how exact:
 it follows the friend's own estimate, errors included.
 
 Each friend has a local tag such as **M1** beside their name. When the map follows you,
@@ -797,34 +811,53 @@ positions. Nothing is sent before you create or join an invitation; "Leave" stop
 | Update my position | take a screenshot in raid |
 | Correct the character | Quests > Exits > Character this raid (Auto, PMC or Scav) |
 | Correct your PMC exits | Right-click an exit to hide it. Before the list is read, click the spawn side in the bottom line or press `Ctrl+Alt+E` to change it. |
-| See where other PMCs can have started | the red diamonds, for the first minutes of a raid; Settings > Shown on the map |
+| See where other PMCs can have started | Adjust how long the red diamonds appear under Settings > Map > Markers. |
 | See where bosses can be | the light-violet markers with the boss's name; the tooltip says in about how many raids of 100 |
 | Find my backpack again | double-press the drop key as usual; the orange mark and an edge arrow lead back; right-click it to remove |
 | Decide which map to play | Quests > Ruta: maps ranked S to C by the trader standing (then experience) your open quests on them pay, each with what to bring |
 | Prepare for a raid | Quests > Ruta > a map > Qué llevar. Tick off the items and keys you have packed and check the required gear. |
 | Follow a quest route | Quests > Ruta > a map. Choose quests under Misiones and review the stops under Recorrido. The in-raid map shows a route line and numbered stops. |
-| Be told when a quest is near | the window's border blinks; distance and on/off under Settings > Ruta de misiones |
+| Be told when a quest is near | Set the flashing border and alert distance under Settings > Map > Quests & route. |
 | Show only one trader's quests, or only those that pay standing | Quests > This map: the trader list and "Pays loyalty" |
-| See my friends | Settings > Friends: create an invitation or join one |
-| Have it there when a raid starts | Settings > "Show and lock when a raid starts, unlock when it is over" (on); "Start with Windows, hidden in the tray" (off until you tick it: it adds a Windows sign-in entry) |
+| See my friends | Create or join an invitation under Settings > Preferences > Friends. |
+| Have it there when a raid starts | Settings > Preferences > Startup controls automatic locking and the optional Windows sign-in entry. |
 | Make the arrow follow the mouse | once: two screenshots a few seconds apart with a quarter turn in between |
 | Make the arrow move with me | a screenshot before and after a straight run of 3 seconds or more (once sprinting, once running) |
-| Have the screenshots taken for me | Settings > Facing > "Take the screenshots for me while in a raid" (read the warning there) |
+| Have the screenshots taken for me | Read the warning under Settings > Advanced > Automatic screenshots. |
 | Show / hide the minimap | `Ctrl+Alt+M` or the tray icon (`Ctrl+Alt+H` if another program already owns `Ctrl+Alt+M`) |
 | Lock (clicks pass through to the game) / unlock | `Ctrl+Alt+L` or the tray icon |
 | Zoom | mouse wheel, or `Ctrl+Alt+Up` / `Ctrl+Alt+Down` |
+| Fit the whole map to the window | Turn off Auto zoom under Settings > Preferences > Raid zoom. |
 | Next quest place as destination | `Ctrl+Alt+N`, or click a yellow marker |
 | Mark a quest place as done | right-click its marker, or tick it under Quests |
 | Move / resize | drag the top bar or the bottom line / drag the window edges |
 
-You are the cyan dot with the view cone (an arrow can be chosen instead). Every raid starts
-centred on you and zoomed in: by default between 80 m across the window's shorter side on the
-smallest maps (95 m Factory, 145 m Ground Zero) and 295 m on Woods; a fixed width can be chosen
-under Settings > Map. Dragging the map in a raid only looks away for 8 seconds, then it is centred
-on you again. Inside a building (standing on a shape the map draws as a building, or on an upper
-floor or in a basement) the view moves closer: 60 % of the outdoor width, at most 110 m; maps that
-are one building anyway keep their view. It changes after a second and a half, so a doorway does
-not pump the zoom, and can be switched off under Settings > Map.
+### Raid zoom
+
+Open **Settings > Preferences > Raid zoom**. Turn **Auto zoom** off to fit the whole map
+to the window, including when you resize or lock it. Your marker still moves and turns.
+The map pauses centring and rotation so its corners stay visible. You can still pan or zoom
+by hand, then choose **Fit map now** to restore the overview.
+
+With **Auto zoom** on, choose when the view changes. Each switch works independently.
+
+- **Raid start** zooms to your first position by default. Turn it off to start with the whole map.
+- **Entering a building** zooms in after about 1.5 seconds inside. For views wider than
+  120 m, the indoor view shows 60% of the usual width, up to 110 m. Shorter views
+  keep their width and can serve as the indoor view if you start with the whole map.
+- **Leaving a building** zooms back out. If you started fitted, this restores the whole map.
+  Turn this off to keep the closer view outside.
+- **Fit the whole map at raid end** returns to the overview after the raid. This is off by default.
+
+**Raid view** sets how many metres fit across the window's shorter side. **Auto by map**
+ranges from 80 m on small maps to 295 m on Woods. You can also pick a fixed width or
+**Saved zoom** to reuse your last manual zoom for each map without building adjustments.
+While following your marker, dragging the map lets you look away
+for 8 seconds before it centres on you again.
+
+### Map and controls
+
+You are the cyan dot with the view cone. Choose an arrow under **Settings > UI > Appearance**.
 While locked in a raid the window shows only the map. For exits near the edge or out of view,
 green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
 window, "EX2" appears beside the dot. A hollow arrow means you need something, such as money
@@ -841,16 +874,25 @@ to update your position. The reminder works even if you hide the raid clock.
 
 The mouse wheel zooms only when the pointer was really moved over the window, never while the game
 has the mouse (otherwise wheel turns meant for the game zoom the map out).
+In a small window, markers and edge arrows shrink automatically so you can see more of the map.
+Zooming in restores their usual size. Names and route numbers shrink less to stay readable.
 Yellow diamonds are quest places, green dots your exits as a PMC, orange Scav exits, blue co-op
 exits, violet squares transits; a hollow dot is an exit that needs something. Arrows on the window edge point to quest places outside the view, with the
 distance in metres. A small triangle next to a marker means it is on a floor above or below you.
 The bottom line shows your character and spawn side, "Scav · Possible exits" for an unconfirmed
 Scav list, or "Exits read from game" once the list has been read this raid.
 
-If a default hotkey is taken by another program, the next free alternative is picked and shown in
-Settings. Hotkeys, opacity, what is drawn, live facing, the exit filter, folders and the screenshot
-clean-up option are under Settings (the sliders icon). Quests can also be ticked by hand under
-Quests > All quests.
+Open **Settings** with the sliders icon. Expand a heading to change its options.
+
+| Tab | Options |
+| --- | --- |
+| Preferences | Raid zoom, map controls, startup, character, language and friends |
+| Map | Markers, exit filters, quests, routes and alerts |
+| UI | Opacity, locking, map style, player marker, clock, labels and hotkeys |
+| Advanced | Game logs, screenshot folders and cleanup, tracking, local walls, automatic screenshots and data updates |
+
+If another program uses a default hotkey, **UI > Hotkeys** shows the next available
+combination. You can also tick off quests by hand under **Quests > All quests**.
 
 ## Limits worth knowing
 
