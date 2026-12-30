@@ -428,14 +428,18 @@
     }
   }
 
+  const MAP_PANELS = ['hint', 'exit-list', 'btn-floor', 'lock-badge'];
   function reserveMapSpace() {
     const map = $('map').getBoundingClientRect();
-    const panel = $('hint').hidden ? $('exit-list') : $('hint');
-    const b = panel.hidden ? null : panel.getBoundingClientRect();
+    const panels = [];
+    for (const id of MAP_PANELS) {
+      const b = $(id).getBoundingClientRect();
+      if (!b.width || !b.height) continue;
+      panels.push({ x0: b.left - map.left, y0: b.top - map.top, x1: b.right - map.left, y1: b.bottom - map.top });
+    }
     const strip = $('exit-strip');
     const bottom = strip.hidden ? 0 : Math.ceil(map.bottom - strip.getBoundingClientRect().top);
-    view.setOverlays($('raid-info').getBoundingClientRect(), bottom,
-      b && { x0: b.left - map.left, y0: b.top - map.top, x1: b.right - map.left, y1: b.bottom - map.top });
+    view.setOverlays($('raid-info').getBoundingClientRect(), bottom, ...panels);
   }
 
   function updateTarget() {
@@ -1229,7 +1233,7 @@
       else if (e.key === '-') view.zoomBy(1 / 1.3);
     });
     const overlays = new ResizeObserver(reserveMapSpace);
-    for (const id of ['map', 'raid-info', 'hint', 'exit-list', 'exit-strip']) overlays.observe($(id));
+    for (const id of ['map', 'raid-info', 'exit-strip', ...MAP_PANELS]) overlays.observe($(id));
   }
 
   async function onEvent(msg) {

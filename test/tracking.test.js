@@ -313,11 +313,11 @@ test('map labels avoid the clock, the exit strip and clipped names beyond the vi
     items: [exit(173, 16, 104), gate, outside, low], proj: {}, edgesEl: {}, toScreen: (x, y) => ({ x, y }) });
   view.placeLabels();
   assert.equal(gate.lbl['mm-up'], true);
-  view.setOverlays({ width: 40, height: 16 }, 0, null);
+  view.setOverlays({ width: 40, height: 16 }, 0);
   assert.equal(gate.lbl['mm-hide'], false);
   assert.equal(gate.lbl['mm-up'], false);
   assert.equal(outside.lbl['mm-hide'], true);
-  view.setOverlays({ width: 40, height: 16 }, 16, null);
+  view.setOverlays({ width: 40, height: 16 }, 16);
   assert.equal(low.lbl['mm-up'], true);
   view.setOverlays({ width: 0, height: 0 }, 0, { x0: 50, x1: 140, y0: 211, y1: 238 });
   assert.equal(low.lbl['mm-up'], true);
@@ -410,6 +410,30 @@ test('squad tags and numbered exits switch to arrows outside the inset frame', (
     assert.equal(view.edgesEl.textContent, '', kind);
     assert.equal(lbl['mm-hide'], false, kind);
   }
+});
+
+test('floor and lock controls move covered tags to clear arrows until the controls disappear', () => {
+  const { view, check } = edgeView();
+  view.insetBottom = 0;
+  check(40, 220, 200, 220, false);
+  const floor = { x0: 6, x1: 95, y0: 212, y1: 234 };
+  const lock = { x0: 130, x1: 235, y0: 212, y1: 235 };
+  view.setOverlays({}, 0, floor, lock);
+  assert.equal(view.edgesEl.textContent, 'K4 56s agoEX2 128');
+  for (const arrow of view.edgesEl.children) {
+    assert.ok(parseFloat(arrow.style.top) + 9 <= floor.y0 - 4, arrow.textContent);
+  }
+  view.setOverlays({}, 0);
+  check(40, 220, 200, 220, false);
+});
+
+test('a numbered exit fits a narrow gap beside the floor control on a full map', () => {
+  const { view, gate } = edgeView();
+  view.friends = [];
+  Object.assign(gate, { x: 120, u: 120, z: 420, v: 420 });
+  view.setOverlays({}, 0, { x0: 6, x1: 87, y0: 212, y1: 234 });
+  view.placeLabels([{ x0: 0, x1: 240, y0: 0, y1: 200 }, { x0: 145, x1: 240, y0: 200, y1: 240 }]);
+  assert.equal(view.edgesEl.textContent, 'EX2 300');
 });
 
 test('four squad dots at the edges of a short map leave all eight exit arrows readable', () => {
@@ -533,7 +557,7 @@ test('panned arrows point from the player to an offscreen friend and an exit und
   assert.equal(friend.style.left, '15px');
   assert.ok(parseFloat(friend.style.top) > 32, 'the arrow clears the corner where the player would be clamped');
 
-  view.avoid = { x0: 5, x1: 142, y0: 103, y1: 210 };
+  view.setOverlays({ width: 195, height: 16 }, 16, { x0: 5, x1: 142, y0: 103, y1: 210 });
   view.player = { x: -34, z: 120.5 };
   check(120, 120.5, 90, 10, true); // the exit panel covers a friend at the centre of the frame
   assert.equal(view.edgesEl.children[0].children[0].style.transform, 'rotate(0deg)');
@@ -552,7 +576,7 @@ test('a solo pan reveals an exit and moves an obscured number to the edge only o
   view.centerOnGame(200, 0);
   assert.equal(lbl['mm-hide'], false);
 
-  view.setOverlays({ width: 180, height: 16 }, 0, null);
+  view.setOverlays({ width: 180, height: 16 }, 0);
   view.player = { x: 200, z: 0 };
   gate.u = gate.x = 310; gate.v = -115; gate.z = 115;
   assert.equal(view.markerInView({ x: 230, y: 5 }, 240, 240), false);

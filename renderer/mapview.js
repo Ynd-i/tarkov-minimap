@@ -463,8 +463,7 @@
       if (!this.player || this.opts.show?.edges === false) return true;
       if (edgeTag && this.opts.follow && this.frameClearance(p, w, bottom) < 0) return false;
       if (p.y < this.infoHeight && p.x > w - this.infoWidth) return false;
-      const b = this.avoid;
-      return !b || p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
+      return !this.panels?.some(b => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1);
     }
 
     placeFriendNames(placed, w, h) {
@@ -794,11 +793,11 @@
       return this.toScreen(p[0], p[1]);
     }
 
-    setOverlays({ width, height }, bottom, panel) {
+    setOverlays({ width, height }, bottom, ...panels) {
       this.infoWidth = width ? Math.ceil(width) + 4 : 0;
       this.infoHeight = height ? Math.ceil(height) + 1 : 0;
       this.insetBottom = bottom;
-      this.avoid = panel;
+      this.panels = panels;
       if (this.proj) this.placeLabels();
     }
 
@@ -889,7 +888,7 @@
     placeLabels(placed = []) {
       const from = this.player && this.screenOf(this.player.x, this.player.z);
       if (from) placed.push({ x0: from.x - 9, x1: from.x + 9, y0: from.y - 9, y1: from.y + 9 });
-      if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
+      for (const b of this.panels || []) placed.push({ x0: b.x0 - 4, x1: b.x1 + 4, y0: b.y0 - 4, y1: b.y1 + 4 });
 
       // Squad and numbered exit dots stay on the map even when their tags move to the frame.
       const W = this.w, H = this.h, otherDots = [];
@@ -1063,8 +1062,9 @@
         const q0 = Math.abs(y - fy0) < 0.5 ? x - fx0 : Math.abs(x - fx1) < 0.5 ? fw + (y - fy0) : Math.abs(y - fy1) < 0.5 ? fw + fh + (fx1 - x) : 2 * fw + fh + (fy1 - y);
         // the nearest free place: what must be shown may go anywhere on the frame, the rest stays near its bearing or is left out
         const reach = must(c) ? per / 2 : 90;
+        const step = isExit && this.panels?.length ? 2 : 6;
         let spot = null;
-        for (let off = 0; off <= reach && !spot; off += 6) {
+        for (let off = 0; off <= reach && !spot; off += step) {
           for (const sign of off ? [1, -1] : [1]) {
             const p = at(q0 + sign * off), b = boxAt(p, lw);
             if (free(b)) { spot = { p, b }; break; }
