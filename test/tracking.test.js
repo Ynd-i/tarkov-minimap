@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const geo = require('../renderer/geo');
 const window = { MMGeo: geo };
-vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/mapview'), 'utf8'), { window });
+vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/mapview'), 'utf8'), { window, MMFriends: require('../renderer/friends') });
 
 function near(a, b) { assert.ok(Math.abs(a - b) < 1e-7, a + ' expected ' + b); }
 function setup(k = 0.1, toggle = false) {
@@ -271,6 +271,86 @@ test('a live trail projects each saved point once and resets on the next fix', (
   view.liveCount = null;
   view.updateLiveLine([100, 0], [201, -2]);
   assert.deepEqual(list, [{ x: 200, y: -0 }, { x: 201, y: -2 }]);
+});
+
+test('compact raids show the age of an old fix or a wide ring until a fresh fix arrives', () => {
+  const source = fs.readFileSync(require.resolve('../renderer/app'), 'utf8');
+  const now = 1000000, fix = { hidden: true };
+  const S = { player: { t: now - 44999, r: 9.9 }, settings: { locked: true, compact: true, show: { clock: false } },
+    map: { key: 'factory', detectedKey: 'factory' }, raid: { key: 'factory', startT: now - 300000 } };
+  const ctx = { S, Date: { now: () => now }, $: id => id === 'raid-fix' ? fix : {} };
+  vm.runInNewContext(source.slice(source.indexOf('function raidHere('), source.indexOf('function fmtDist(')) +
+    source.slice(source.indexOf('function updateAge('), source.indexOf('function updateHint(')), ctx);
+  const read = () => { ctx.updateAge(); return fix.hidden ? '' : fix.textContent; };
+  assert.equal(read(), '');
+  S.player = { t: now - 45000 };
+  assert.equal(read(), 'Fix 45s ago');
+  S.player = { t: now - 5000, r: 10 };
+  assert.equal(read(), 'Fix 5s ago · ring 10 m');
+  S.player = { t: now };
+  assert.equal(read(), '');
+  S.player = { t: now - 77000, r: 13.6 };
+  assert.equal(read(), 'Fix 1m 17s ago · ring 14 m');
+  for (const [obj, key, value] of [[S.settings, 'locked', false], [S.settings, 'compact', false],
+    [S.map, 'key', 'customs'], [S.raid, 'endT', now], [S.raid, 'startT', null],
+    [S, 'player', null], [S, 'player', { t: NaN, r: 20 }], [S, 'player', { t: now + 1000, r: 20 }]]) {
+    const saved = obj[key];
+    obj[key] = value;
+    assert.equal(read(), '', key);
+    obj[key] = saved;
+  }
+});
+
+test('map labels avoid the clock, the exit strip and clipped names beyond the view', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const exit = (u, v, lblW) => {
+    const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
+    return { kind: 'extract', u, v, lbl, lblW, prio: 1 };
+  };
+  const gate = exit(234, 24, 40), outside = exit(254, 156, 80), low = exit(95, 207, 48);
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, def: {}, friends: [],
+    items: [exit(173, 16, 104), gate, outside, low], proj: {}, edgesEl: {}, toScreen: (x, y) => ({ x, y }) });
+  view.declutter();
+  assert.equal(gate.lbl['mm-up'], true);
+  view.setOverlays({ width: 40, height: 16 }, 0, null);
+  assert.equal(gate.lbl['mm-hide'], false);
+  assert.equal(gate.lbl['mm-up'], false);
+  assert.equal(outside.lbl['mm-hide'], true);
+  view.setOverlays({ width: 40, height: 16 }, 16, null);
+  assert.equal(low.lbl['mm-up'], true);
+  view.setOverlays({ width: 0, height: 0 }, 0, { x0: 50, x1: 140, y0: 211, y1: 238 });
+  assert.equal(low.lbl['mm-up'], true);
+  assert.equal(gate.lbl['mm-up'], true);
+  const ex = exit(90, 14, 28);
+  ex.ex = 2;
+  view.items = [ex];
+  view.setOverlays({ width: 40, height: 16 }, 0, { x0: 104, x1: 183, y0: 9, y1: 21 });
+  assert.equal(ex.lbl['mm-hide'], false);
+  assert.match(ex.lbl.style.transform, /\+ -\d+px/, 'move left when the right side is occupied');
+});
+
+test('a solo pan reveals an exit and moves an obscured number to the edge only once', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
+  const gate = { kind: 'extract', u: 200, v: 0, lbl, lblW: 26, ex: 2 };
+  const tiles = { update() {} };
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: { show: {} }, def: {}, friends: [],
+    items: [gate], proj: geo.createProjection({}), edgesEl: {}, world: { style: { setProperty() {} } },
+    baseTiles: tiles, floorTiles: tiles, theta: 0, s: 1, cu: 0, cv: 0 });
+  view.declutter();
+  assert.equal(lbl['mm-hide'], true);
+  view.centerOnGame(200, 0);
+  assert.equal(lbl['mm-hide'], false);
+
+  view.setOverlays({ width: 180, height: 16 }, 0, null);
+  view.player = { x: 200, z: 0 };
+  gate.u = 310; gate.v = -115;
+  assert.equal(view.markerInView({ x: 230, y: 5 }, 240, 240), false);
+  view.declutter();
+  assert.equal(lbl['mm-hide'], true, 'the edge arrow already carries this exit number');
+  view.opts.show.edges = false;
+  view.declutter();
+  assert.equal(lbl['mm-hide'], false);
 });
 
 test('local walls use the map projection once and disappear across floors or outside the last fix', () => {
