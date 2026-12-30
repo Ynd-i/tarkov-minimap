@@ -36,6 +36,14 @@ for (const a of process.argv.slice(1)) {
   if (m) args[m[1]] = m[2] === undefined ? true : m[2];
 }
 const TEST = !!args['test-shot'];
+if (TEST) {
+  // The runner may close its pipes before capture finishes. Write errors arrive asynchronously.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on('error', err => {
+      if (err.code !== 'EPIPE') throw err;
+    });
+  }
+}
 if (args['user-data']) app.setPath('userData', path.resolve(String(args['user-data'])));
 
 const LOG_CACHE_VERSION = 5;

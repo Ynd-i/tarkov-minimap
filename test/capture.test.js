@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -27,8 +28,28 @@ try {
   binding.pressType = 'DoubleClick';
   assert.equal(shotKeyOf({ keyBindings: [binding] }), null);
 
-  // Exercise the actual main-process scheduler without Electron, a game or keyboard input.
   const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  // A test runner can disconnect while Electron is still rendering the screenshot.
+  const startup = source.slice(source.indexOf('const args = {};'), source.indexOf('const LOG_CACHE_VERSION'));
+  for (const testShot of [false, true]) {
+    const argv = testShot ? ['electron', '--test-shot=out.png'] : ['electron'];
+    const stdout = new EventEmitter(), stderr = new EventEmitter();
+    vm.runInNewContext(startup, { process: { argv, stdout, stderr } });
+    for (const stream of [stdout, stderr]) {
+      if (!testShot) {
+        assert.equal(stream.listenerCount('error'), 0);
+        continue;
+      }
+      const brokenPipe = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
+      stream.emit('error', brokenPipe);
+      stream.emit('error', brokenPipe);
+      const other = Object.assign(new Error('write failed'), { code: 'EIO' });
+      assert.throws(() => stream.emit('error', other), err => err === other);
+    }
+  }
+  console.log('ok  only --test-shot tolerates broken output pipes');
+
+  // Exercise the actual main-process scheduler without Electron, a game or keyboard input.
   const section = source.slice(source.indexOf('const auto = { timer:'), source.indexOf('function setupFacing()'));
   let now = 100000, tick, friends = [], calls = [];
   const state = { raid: { startT: 90000 }, detected: { key: 'woods' }, player: {} };
