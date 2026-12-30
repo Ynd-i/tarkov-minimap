@@ -1,8 +1,8 @@
 # Windows desktop comparison
 
-This offline test compares the release Rust client with the packaged Electron 45.8.2 client from `b1d1b54`. Both run as x64 applications on the same Windows 11 ARM desktop. Use the original Parallels configuration with six virtual processors, 6,144 MiB RAM, 100% display scaling, Direct3D 11 hardware support and the Windows Process V2 and GPU Engine counters. Keep the desktop signed in and the top-right corner unobscured. The test needs neither Tarkov nor a personal profile.
+This offline test compares the 0.1.8 Rust client with the packaged Electron 45.8.2 client from `b11eb99`. Both run as x64 applications on the same Windows 11 ARM desktop. Use the original Parallels configuration with six virtual processors, 6,144 MiB RAM, 100% display scaling, Direct3D 11 hardware support and the Windows Process V2 and GPU Engine counters. Keep the desktop signed in and the top-right corner unobscured. The test needs neither Tarkov nor a personal profile.
 
-## Results from December 30, 2026
+## Version 0.1.7 results from December 30, 2026
 
 The native executable from `2ec2ee3` ran against the packaged Electron build
 from `b1d1b54`. Each client ran 12 times. One set of six pairs started with
@@ -108,14 +108,21 @@ The kit contains the client, the independent sampler, the harness, public map da
 
 ## Run on Windows
 
-Copy `desktop-kit.zip` and `Tarkov-Minimap-0.1.7-win-x64-b1d1b54.zip` into a transfer folder. Run PowerShell there. Verify the kit hash against the host output. The launcher requires a space-free path directly under `TEMP`. It refuses to overwrite an existing trial. Only the disposable Electron copy has its package entry changed. The driver loads the original main process after the launcher checks the main, renderer and map-view hashes.
+Copy `desktop-kit.zip` and `Tarkov-Minimap-0.1.8-win-x64-b11eb99.zip` into a transfer folder. Run PowerShell there. Verify the kit hash against the host output. The launcher requires a space-free path directly under `TEMP`. It refuses to overwrite an existing trial. Only the disposable Electron copy has its package entry changed. The driver loads the original main process after the launcher checks the package version and the hashes of the main process, renderer, map view and four geometry sources.
+
+The reference was built with `scripts/package.js` on Windows from the shipping
+files at `b11eb99`. Electron 45.8.2 x64 from the 0.1.7 comparison ran the
+script in Node mode and supplied the runtime. The script compiled the three
+C# helpers from source. For a fresh reproduction, keep a separate copy of
+the ZIP, record its SHA-256 and use that value in the check below. Rebuilding
+can change ZIP timestamps.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $kit = (Resolve-Path '.\desktop-kit.zip').Path
-$release = (Resolve-Path '.\Tarkov-Minimap-0.1.7-win-x64-b1d1b54.zip').Path
+$release = (Resolve-Path '.\Tarkov-Minimap-0.1.8-win-x64-b11eb99.zip').Path
 (Get-FileHash -LiteralPath $kit).Hash
-if ((Get-FileHash -LiteralPath $release).Hash -ne '48cc5cc4039710907b9a368db16ee850aacf7ae4d17fe19caf5ec94251f52acd') {
+if ((Get-FileHash -LiteralPath $release).Hash -ne '43449e58b679f0129832e0043bb5627f926bde78aaddeff7de50afa3bb6d5041') {
     throw 'Unexpected Electron ZIP'
 }
 $dir = Join-Path $env:TEMP ('MM-Rust-D2D-' + [Guid]::NewGuid().ToString('N'))
@@ -198,6 +205,9 @@ runs the portable tests plus platform tests on Windows. The separate
 `cargo test --locked --manifest-path desktop/Cargo.toml --test compatibility -- --ignored`
 uses Node.js to replay the same session through the original Electron handlers.
 Set `TARKOV_TEST_MAPDATA` to the clean public map cache to include map variants.
+Run `cargo test --locked --manifest-path desktop/Cargo.toml --lib compare_overhead_with_javascript -- --ignored`
+to check 864 combinations of camera height, ledge shape, edge continuity and
+orientation against the 0.1.8 JavaScript tracking functions.
 
 ## Regression checks
 

@@ -29,7 +29,7 @@ if ($mapFiles.Count -ne 13) { throw 'Incomplete map cache' }
 foreach ($name in 'tarkov-minimap.exe','sampler.exe','poses.tsv','bench-entry.cjs','run.ps1','collect.ps1') {
     if (-not $inputs.ContainsKey($name)) { throw "Missing fingerprint for $name" }
 }
-$runtime=Join-Path $root 'runtime\Tarkov Minimap 0.1.7'
+$runtime=Join-Path $root 'runtime\Tarkov Minimap 0.1.8'
 $app=Join-Path $runtime 'resources\app'
 $results=Join-Path $root 'runs'
 $utf8=New-Object System.Text.UTF8Encoding($false)
@@ -44,8 +44,20 @@ function Prepare-Electron {
     if((Get-FileHash -LiteralPath "$app\main.js").Hash -ne 'D03339FE670A4AD9D85D3A68232397B0D4AEB27F9A2590C89C8EDB0457CD3316'){throw 'unexpected Electron source'}
     if((Get-FileHash -LiteralPath "$app\renderer\mapview.js").Hash -ne '5F3CB013EA727622336078461B33DF166B20772E22A8990EF02E10FB5EEF50FD'){throw 'unexpected renderer'}
     if((Get-FileHash -LiteralPath "$app\renderer\app.js").Hash -ne '469300722E5DFF858461C276BE36E472BFE3C9544D8D5C309FC70235DB96665E'){throw 'unexpected window logic'}
-    Copy-Item -LiteralPath "$root\bench-entry.cjs" -Destination "$app\bench-entry.cjs"
+    $geometry=@{
+        'src\low-prop.js'='1eda0c8216807225e08c6b3298108acb7567be21fa0c96f63ba02b7fee4a08e4'
+        'src\map-geometry.js'='404d2b8a3f301d4404087864eb7061f153eabbcaedd1db95790dc49396a86352'
+        'src\overhead.js'='7aea863ed7f19f83740cb955a987399208bbf5e2c89960a473b8f146a52c13d1'
+        'src\wall-assist.js'='487b9f4155b2b0d01737344e4887a63b597614f4cdf46bd822e643b72899f6bc'
+    }
+    foreach ($source in $geometry.Keys) {
+        if((Get-FileHash -LiteralPath (Join-Path $app $source)).Hash -ne $geometry[$source]) {
+            throw "Unexpected 0.1.8 geometry source $source"
+        }
+    }
     $pkg=Get-Content -LiteralPath "$app\package.json" -Raw | ConvertFrom-Json
+    if ($pkg.version -ne '0.1.8') {throw 'Expected the 0.1.8 Electron client'}
+    Copy-Item -LiteralPath "$root\bench-entry.cjs" -Destination "$app\bench-entry.cjs"
     $pkg.main='bench-entry.cjs'
     Write-FixtureText "$app\package.json" ($pkg | ConvertTo-Json -Depth 16)
 }
@@ -111,7 +123,7 @@ function Invoke-MapTrial([string]$variant,[int]$n) {
     $events=Get-Content -LiteralPath "$dir\events.tsv"
     if($events[-1] -notmatch '\sdone\sok'){throw "Unfinished run: $id"}
     $trial=[ordered]@{
-        name=$id; mode=$Mode; appExit=$code; samplerExit=$meterCode
+        name=$id; mode=$Mode; appExit=$code; samplerExit=$meterCode; reference='b11eb99'
         kit=(Get-FileHash -LiteralPath "$root\fingerprints.txt").Hash
     }
     Write-FixtureText "$dir\trial.json" ($trial | ConvertTo-Json)

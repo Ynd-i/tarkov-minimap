@@ -46,6 +46,7 @@ function loadRuns(dir, batches) {
   assert.deepEqual(rows.map(r => r.name), expected, 'Missing, duplicate or out-of-order trial');
   for (const [i, row] of rows.entries()) {
     assert.equal(row.kit, rows[0].kit, 'The batches used different kits');
+    assert.equal(row.reference, rows[0].reference, 'The batches used different Electron versions');
     if (i) assert(row.start > rows[i - 1].finish, 'Overlapping trials');
     row.pair = Math.floor(i / 2) + 1;
   }
@@ -171,7 +172,7 @@ function markdown(rows, report, simple) {
   const lifecycle = v => [...new Set(byApp(v).map(r => r.rendererOnHide || 'unreported'))].join(', ');
   text.push('', 'Moving values refer to indoor zoom. Per-process medians were calculated separately. On hide, Rust reported its renderer as ' + lifecycle('rust') + ' and Electron reported its renderer as ' + lifecycle('electron') + '.',
     '', '## Protocol and checks', '',
-    '- Both x64 clients reported a Parallels display adapter and GPU compositing. The comparison used the Rust desktop release and Electron 45.8.2 from b1d1b54. The first three pairs started with Rust and the next three with Electron. Every trial started a new process and used a fresh synthetic profile.',
+    '- Both x64 clients reported a Parallels display adapter and GPU compositing. The comparison used the Rust desktop release and Electron 45.8.2 from ' + rows[0].reference + '. The first three pairs started with Rust and the next three with Electron. Every trial started a new process and used a fresh synthetic profile.',
     '- Both clients received the same cached public Customs SVG and data, log format, screenshot filename and position sequence. Each computed indoor zoom while running. The test excluded the game, live input, networking, friends, OCR and local wall geometry.',
     '- Each visible 340 × 372 window used the same opacity setting. The sampler confirmed the player pixel on the Windows desktop. Both clients reported 56 markers and 13 exits and reached the route endpoint. Captures were taken outside measured phases.',
     '- After warm-up, the client stayed stationary for 14 s. Two 20 s routes followed, one with fixed zoom and one with indoor zoom. Each delivered 400 position and heading pairs at 20 Hz. After six seconds to settle, the hidden phase lasted 16 s.',

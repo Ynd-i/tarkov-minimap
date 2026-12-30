@@ -241,11 +241,14 @@ function inspect(dir, measured = false) {
   assert.equal(trial.mode, measured ? 'measured' : 'pilot');
   assert.equal(trial.appExit, 0);
   assert.equal(trial.samplerExit, 0);
+  // The original 0.1.7 kit predates recording the reference revision.
+  const reference = trial.reference ?? 'b1d1b54';
+  assert(['b1d1b54', 'b11eb99'].includes(reference), 'Unexpected reference revision');
   const timeline = readEvents(dir);
   checkSchedule(timeline, measured);
   const engine = checkApplication(dir, platform, timeline);
   return {
-    name, platform, kit: trial.kit.toLowerCase(), start: timeline.start.time, finish: timeline.done.time,
+    name, platform, reference, kit: trial.kit.toLowerCase(), start: timeline.start.time, finish: timeline.done.time,
     adapter: timeline.adapter.details, features: engine.features, rendererOnHide: timeline['tray-begin'].attrs.renderer,
     hashes: checkScreenshots(dir), ...readCounters(dir, timeline, engine.processes),
   };
