@@ -10,7 +10,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const geo = require('../renderer/geo');
 const window = { MMGeo: geo };
-vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/mapview'), 'utf8'), { window, MMFriends: require('../renderer/friends') });
+const document = { createElement: edgeElement, createElementNS: edgeElement };
+vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/mapview'), 'utf8'), { window, document, MMFriends: require('../renderer/friends') });
 
 function near(a, b) { assert.ok(Math.abs(a - b) < 1e-7, a + ' expected ' + b); }
 function setup(k = 0.1, toggle = false) {
@@ -355,6 +356,52 @@ test('a numbered exit clears a crowded edge instead of covering an arrow', () =>
   assert.equal(lbl['mm-hide'], false);
   assert.equal(lbl.style.transform, 'translateX(calc(-50% + -66px))');
   assert.equal(lbl.style.top, '-6px');
+});
+
+function edgeElement() {
+  return {
+    textContent: '', style: { setProperty() {} }, classList: { add() {}, toggle() {} }, setAttribute() {},
+    appendChild(child) { this.append(child); },
+    append(...parts) { for (const part of parts) this.textContent += part.textContent ?? part; },
+  };
+}
+
+test('squad tags and numbered exits switch to arrows outside the inset frame', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
+  const gate = { kind: 'extract', ex: 2, lbl, lblW: 28 };
+  const friend = { name: { style: {} }, label: 'K4 Kai 56s ago', labelWidth: 75, edge: 'K4 56s ago', shortWidth: 45 };
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: { show: {} }, def: {},
+    player: { x: 120, z: 120 }, friends: [friend], items: [gate], proj: { project: (x, z) => [x, z] },
+    toScreen: (x, y) => ({ x, y }), edgesEl: edgeElement(), edgeCtx: { measureText: () => ({ width: 45 }) } });
+  view.infoHeight = 17; view.infoWidth = 199; view.insetBottom = 16;
+  function check(x, y, gx, gy, arrows) {
+    friend.u = friend.x = x; friend.v = friend.z = y;
+    gate.u = gate.x = gx; gate.v = gate.z = gy;
+    view.placeLabels();
+    assert.deepEqual([friend.name.hidden, lbl['mm-hide']], [arrows, arrows]);
+    if (arrows) assert.match(view.edgesEl.textContent, /^K4 56s agoEX2 \d+$/);
+    else assert.equal(view.edgesEl.textContent, '');
+  }
+  check(4.9, 3.3, 235, 24, true);
+  check(15, 32, 225, 209, false);
+  check(14, 120, 226, 120, true);
+  check(120, 31, 120, 210, true);
+  view.opts.show.edges = false;
+  check(4.9, 3.3, 235, 24, false);
+  view.opts.show.edges = true;
+  view.player = null;
+  check(4.9, 3.3, 235, 24, false);
+
+  view.player = { x: 120, z: 120 };
+  view.friends = [];
+  gate.ex = 0;
+  for (const kind of ['extract', 'quest', 'pack']) {
+    gate.kind = kind;
+    view.placeLabels();
+    assert.equal(view.edgesEl.textContent, '', kind);
+    assert.equal(lbl['mm-hide'], false, kind);
+  }
 });
 
 test('a solo pan reveals an exit and moves an obscured number to the edge only once', () => {
