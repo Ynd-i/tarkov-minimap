@@ -284,6 +284,29 @@ fn movement_steady_walk_urgent_changes_and_idle_heartbeat() {
 }
 
 #[test]
+fn a_raid_without_a_fix_reports_the_map_without_a_phantom_dot() {
+    let mut ann = group("Ann");
+    let mut bob = group("Bob");
+    ann.update(Position::clean(&json!({"map":"woods", "inRaid":true})));
+    assert_eq!(
+        bob.receive(&mut send(&mut ann, T, false), T),
+        Change::Visible
+    );
+    let waiting = &bob.snapshot()[0];
+    assert_eq!(waiting["map"], "woods");
+    assert_eq!(waiting["inRaid"], true);
+    assert!(waiting["x"].is_null() && waiting["z"].is_null());
+
+    ann.update(Position::clean(&here()));
+    assert_eq!(
+        bob.receive(&mut send(&mut ann, T + 100, false), T + 100),
+        Change::Visible
+    );
+    assert_eq!(bob.snapshot()[0]["x"], 10.);
+    assert_eq!(bob.snapshot().len(), 1);
+}
+
+#[test]
 fn a_session_has_a_fresh_identity_and_relay_echoes_never_draw_self() {
     let mut ann = group("Ann");
     let mut bob = group("Bob");

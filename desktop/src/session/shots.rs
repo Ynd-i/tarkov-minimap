@@ -1,16 +1,16 @@
 //! Timing and opt-in policy for the game's own screenshot binding.
 //! All foreground, cursor and button checks happen again at the OS boundary.
-use super::{num, stamp};
-use crate::tracking::{sync_binding, Binding, Controls, Estimate, SHOT_LAG_MS};
+use super::{num, stamp, text};
+use crate::tracking::{sync_binding, Controls, Estimate, SHOT_LAG_MS};
 use serde_json::{json, Value};
 
 #[derive(Debug)]
 pub struct Shots {
     pub info: Value,
-    key: Option<Binding>,
-    // UTC for matching a file. All interval and timeout checks use last,
-    // the corresponding monotonic press time (or a manual observation).
-    pressed: Option<i64>,
+    key: Option<u16>,
+    // UTC for matching a file and the binding that requested it. Intervals
+    // and timeouts use last, the corresponding monotonic press time.
+    pressed: Option<(i64, u16)>,
     last: i64,
     unsure: i64,
     lags: Vec<i64>,
@@ -34,20 +34,22 @@ impl Default for Shots {
 }
 
 impl Shots {
-    pub fn bind(&mut self, controls: Result<&Controls, &'static str>, enabled: bool) -> bool {
-        if enabled {
-            let changed = sync_binding(&mut self.info, &mut self.key, controls, true);
-            if changed {
-                self.panel_request = None;
-            }
-            changed
-        } else {
-            let changed = self.info["state"] != "off";
-            self.key = None;
+    pub fn bind(&mut self, controls: Result<&Controls, &'static str>, settings: &Value) {
+        let enabled = settings["autoShot"] == true;
+        if !enabled && self.info["state"] != "off" {
             self.pressed = None;
             self.info = json!({"state":"off","taken":0});
+        }
+        let previous = self.key;
+        sync_binding(
+            &mut self.info,
+            &mut self.key,
+            controls,
+            text(&settings["autoShotKey"]),
+            enabled,
+        );
+        if previous != self.key {
             self.panel_request = None;
-            changed
         }
     }
 
@@ -68,11 +70,11 @@ impl Shots {
     }
 
     pub fn pending(&self, t: i64) -> bool {
-        self.pressed.is_some_and(|p| t >= p)
+        self.pressed.is_some_and(|(p, _)| t >= p)
     }
 
     pub fn lag(&mut self, t: i64, observed: i64) -> (i64, bool) {
-        if let Some(p) = self.pressed.filter(|p| t - *p > -100 && t - *p < 5000) {
+        if let Some((p, vk)) = self.pressed.filter(|(p, _)| t - *p > -100 && t - *p < 5000) {
             self.pressed = None;
             let ms = (t - p - 10).max(0);
             self.lags.push(ms);
@@ -81,7 +83,9 @@ impl Shots {
             }
             self.info["taken"] = (stamp(&self.info["taken"]) + 1).into();
             self.info["lag"] = ms.into();
-            self.info["state"] = "confirmed".into();
+            if self.key == Some(vk) {
+                self.info["state"] = "confirmed".into();
+            }
             return (ms, true);
         }
         if self.info["state"] == "unconfirmed" {
@@ -161,9 +165,9 @@ impl Shots {
         if settings["autoShot"] != true {
             return None;
         }
-        if self.pressed.is_some() && now - self.last >= 5000 {
+        if let Some((_, vk)) = self.pressed.filter(|_| now - self.last >= 5000) {
             self.pressed = None;
-            if self.key.is_some() {
+            if self.key == Some(vk) {
                 self.info["state"] = "unconfirmed".into();
             }
         }
@@ -174,7 +178,7 @@ impl Shots {
             self.panel_attempt(now, false);
             return None;
         }
-        let vk = self.key.as_ref()?.vk;
+        let vk = self.key?;
         if !raid_age.is_some_and(|age| (0..=75 * 60_000).contains(&age)) {
             self.info["state"] = "waiting".into();
             self.panel_request = None;
@@ -198,11 +202,12 @@ impl Shots {
     }
 
     pub fn result(&mut self, now: i64, response: Result<i64, &str>) {
+        let Some(vk) = self.key else { return };
         self.panel_attempt(now, response.is_ok());
         match response {
             Ok(t) => {
                 self.last = now;
-                self.pressed = Some(t);
+                self.pressed = Some((t, vk));
                 self.info["state"] = "pressing".into();
             }
             Err(state) => self.info["state"] = state.into(),
@@ -223,14 +228,11 @@ mod tests {
     use super::*;
     fn bound() -> Shots {
         let mut a = Shots::default();
-        let mut c = Controls::default();
-        c.shot = Some(Binding {
-            vk: 44,
-            name: "PrintScreen".into(),
-            double: false,
-            timeout: 0.,
-        });
-        a.bind(Ok(&c), true);
+        let c = Controls::from_json(&json!({"keyBindings":[
+            {"keyName":"Screenshot","variants":[{"keyCode":"PrintScreen"}]}
+        ]}))
+        .unwrap();
+        a.bind(Ok(&c), &json!({"autoShot":true}));
         a
     }
 
@@ -247,8 +249,49 @@ mod tests {
         assert_eq!(a.info["state"], "unconfirmed");
         assert_eq!(a.lag(40000, 40000), (SHOT_LAG_MS, false));
         assert_eq!(a.request(&enabled, start, 51000, None, 0., false), Some(44));
-        a.bind(Err("missing"), true);
+        a.bind(Err("missing"), &enabled);
         assert_eq!(a.request(&enabled, start, 55000, None, 0., false), None);
+    }
+
+    #[test]
+    fn changing_binding_during_a_press_cannot_pause_the_new_key() {
+        let mut a = bound();
+        let settings = json!({"autoShot":true,"autoShotSeconds":10,"autoShotKey":"F12"});
+        let c = Controls::from_json(&json!({"keyBindings":[
+            {"keyName":"MakeScreenshot","variants":[{"keyCode":"PrintScreen"},{"keyCode":"F12"}]}
+        ]}))
+        .unwrap();
+        let raid = Some(9000);
+        a.result(20000, Ok(20000));
+        a.bind(Ok(&c), &settings);
+        assert_eq!(a.request(&settings, raid, 25000, None, 0., false), None);
+        assert_eq!(a.info["state"], "waiting");
+        assert_eq!(
+            a.request(&settings, raid, 30000, None, 0., false),
+            Some(123)
+        );
+        a.result(30000, Ok(30000));
+        assert_eq!(a.lag(30000, 30000), (0, true));
+        assert_eq!(a.request(&settings, raid, 35000, None, 0., false), None);
+        assert_eq!(a.info["state"], "confirmed");
+        assert_eq!(a.info["taken"], 1);
+        a.bind(Ok(&c), &json!({"autoShot":false,"autoShotKey":"F12"}));
+        assert_eq!(a.info["key"], "F12");
+        assert_eq!(a.info["state"], "off");
+        assert_eq!(a.info["taken"], 0);
+        a.panel(40000);
+        assert_eq!(a.next_panel(), None);
+        assert_eq!(a.request(&settings, raid, 50000, None, 0., false), None);
+    }
+
+    #[test]
+    fn a_delayed_file_does_not_hide_a_new_binding_error() {
+        let mut a = bound();
+        a.result(20000, Ok(20000));
+        a.bind(Err("invalid"), &json!({"autoShot":true}));
+        assert_eq!(a.lag(20200, 20200), (190, true));
+        assert_eq!(a.info["state"], "invalid");
+        assert!(a.key.is_none());
     }
 
     #[test]

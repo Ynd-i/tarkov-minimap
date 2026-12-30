@@ -51,6 +51,33 @@ fn measure_facing(s: &mut Session) {
 }
 
 #[test]
+fn manual_capture_shows_live_options_and_rejects_an_unbound_preference() {
+    exercise("screenshot-keys", |s| {
+        s.isolated = false;
+        let controls = Controls::from_json(&json!({"keyBindings":[
+            {"keyName":"MakeScreenshot","variants":[{"keyCode":"PrintScreen"},{"keyCode":"F12"}]},
+            {"keyName":"Console","variants":[{"keyCode":["F12"]}]}
+        ]}))
+        .unwrap();
+        s.bind_controls(Ok(controls.clone()), 1000);
+        assert_eq!(s.profile.settings["autoShot"], false);
+        assert!(!s.set("autoShotKey", "F11".into()));
+        assert!(s.set("autoShotKey", "F12".into()));
+        s.bind_controls(Ok(controls), 1500);
+        s.replay(history());
+        s.sync(false);
+        let status = &s.ui["status"]["autoShot"];
+        assert_eq!(status["state"], "off");
+        assert_eq!(status["key"], "F12");
+        assert_eq!(status["consoleConflict"], true);
+        assert_eq!(s.shot_request(45000, 45000), None);
+        s.bind_controls(Err("missing"), 50000);
+        assert!(!s.set("autoShotKey", "PrintScreen".into()));
+        assert_eq!(s.shots.info["bindingError"], "missing");
+    });
+}
+
+#[test]
 fn failed_profile_writes_retry_independently_until_success() {
     exercise("retry", |s| {
         let settings = s.profile.root.join("settings.json");
@@ -292,7 +319,7 @@ fn startup_and_live_events_rebuild_the_same_raid() {
         );
         s.event(json!({"kind":"end","t":16000}), 16000);
         assert!(!s.in_raid());
-        assert_eq!(s.self_position(16001)["inRaid"], false);
+        assert_eq!(s.self_position(16001), json!({"inRaid":false}));
         for ev in history() {
             s.event(ev, 20000);
         }
@@ -300,6 +327,10 @@ fn startup_and_live_events_rebuild_the_same_raid() {
         assert_eq!(s.ui["raid"]["side"], "pmc");
         assert!(s.ui["player"].is_null());
         assert!(s.in_raid());
+        assert_eq!(
+            s.self_position(20000),
+            json!({"inRaid":true,"map":"customs"})
+        );
     });
 }
 

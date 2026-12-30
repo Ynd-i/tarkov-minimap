@@ -10,10 +10,9 @@ impl Session {
     ) -> [Vec<u16>; 12] {
         let s = &self.profile.settings;
         self.shots.clear_panel();
-        self.shots.bind(
-            controls.as_ref().map_err(|e| *e),
-            !self.isolated && s["autoShot"] == true,
-        );
+        if !self.isolated {
+            self.shots.bind(controls.as_ref().map_err(|e| *e), s);
+        }
         self.controls = controls.unwrap_or_default();
         self.tracker.keys(0, now, true);
         self.tracker.set_controls(&self.controls);
@@ -155,8 +154,11 @@ impl Session {
 
     pub fn self_position(&mut self, now: i64) -> Value {
         let p = &self.ui["player"];
-        if !self.in_raid() || p.is_null() {
-            return json!({"map":null,"x":null,"y":null,"z":null,"yaw":null,"r":null,"inRaid":false});
+        if !self.in_raid() {
+            return json!({"inRaid":false});
+        }
+        if p.is_null() {
+            return json!({"inRaid":true,"map":self.detected["key"]});
         }
         let watched = self.watched();
         let r = p["r"]

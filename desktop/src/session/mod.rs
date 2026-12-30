@@ -166,6 +166,13 @@ impl Session {
     }
 
     pub fn set(&mut self, path: &str, value: Value) -> bool {
+        if path == "autoShotKey"
+            && !self.shots.info["keys"]
+                .as_array()
+                .is_some_and(|keys| keys.contains(&value))
+        {
+            return false;
+        }
         if !self.profile.set(path, value) {
             return false;
         }

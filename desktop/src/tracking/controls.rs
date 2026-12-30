@@ -57,11 +57,18 @@ pub(super) struct Behavior {
 pub struct Controls {
     pub sensitivity: Option<f64>,
     pub aiming_sensitivity: Option<f64>,
-    pub shot: Option<Binding>,
+    shots: Vec<ShotKey>,
     pub pack: Option<Binding>,
     pub exits: Option<Binding>,
     pub(super) behavior: Behavior,
     groups: [Vec<u16>; 12],
+}
+
+#[derive(Clone, Debug)]
+struct ShotKey {
+    name: String,
+    vk: u16,
+    console_conflict: bool,
 }
 
 // Control.ini has shipped with both camel-case and Pascal-case fields.
@@ -92,13 +99,17 @@ fn number(object: &Value, name: &str) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-fn key_code(variant: &Value) -> Option<(&str, u16)> {
+fn single_code(variant: &Value) -> Option<&str> {
     let code = field(variant, "keyCode");
-    let name = match code.as_array().map(Vec::as_slice) {
-        Some([v]) => v.as_str()?,
-        Some(_) => return None,
-        None => code.as_str()?,
-    };
+    match code.as_array().map(Vec::as_slice) {
+        Some([v]) => v.as_str(),
+        Some(_) => None,
+        None => code.as_str(),
+    }
+}
+
+fn key_code(variant: &Value) -> Option<(&str, u16)> {
+    let name = single_code(variant)?;
     Some((name, virtual_key(name)?))
 }
 
@@ -198,6 +209,60 @@ fn push_key(group: &mut Vec<u16>, value: &Value) {
     }
 }
 
+// Console bindings only supply a warning, never an additional choice.
+fn console_uses(keys: &[Value], name: &str) -> bool {
+    keys.iter()
+        .filter(|key| {
+            field(key, "keyName")
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Console"))
+        })
+        .flat_map(|key| list(key, "variants"))
+        .filter(|variant| !is_axis(variant))
+        .any(|variant| single_code(variant).is_some_and(|s| name.eq_ignore_ascii_case(s)))
+}
+
+// Keep slot order, even when the game writes separate screenshot entries.
+fn shot_keys(keys: &[Value]) -> Vec<ShotKey> {
+    let mut shots: Vec<ShotKey> = Vec::new();
+    for key in keys {
+        let action = field(key, "keyName").as_str().unwrap_or_default();
+        if !["Screenshot", "MakeScreenshot", "TakeScreenshot"]
+            .iter()
+            .any(|n| action.eq_ignore_ascii_case(n))
+            || field(key, "pressType")
+                .as_str()
+                .is_some_and(|s| s.to_ascii_lowercase().contains("double"))
+        {
+            continue;
+        }
+        for variant in list(key, "variants") {
+            let Some(code) = single_code(variant) else {
+                continue;
+            };
+            if is_axis(variant) || code.starts_with("Mouse") {
+                continue;
+            }
+            let mut name = code.to_owned();
+            if matches!(name.as_bytes(), [b'f', b'0'..=b'9', ..]) {
+                name.make_ascii_uppercase();
+            }
+            let Some(vk) = virtual_key(&name) else {
+                continue;
+            };
+            if shots.iter().any(|k| k.vk == vk) {
+                continue;
+            }
+            shots.push(ShotKey {
+                console_conflict: console_uses(keys, &name),
+                name,
+                vk,
+            });
+        }
+    }
+    shots
+}
+
 impl Controls {
     pub fn from_json(data: &Value) -> Result<Self, &'static str> {
         let keys = field(data, "keyBindings").as_array().ok_or("invalid")?;
@@ -205,25 +270,10 @@ impl Controls {
             .filter(|v| *v > 0.0)
             .unwrap_or(0.3);
         let find = |name: &str| keys.iter().find(|k| field(k, "keyName") == name);
-        let shot = keys
-            .iter()
-            .find(|key| {
-                let name = field(key, "keyName").as_str().unwrap_or_default();
-                ["Screenshot", "MakeScreenshot", "TakeScreenshot"]
-                    .iter()
-                    .any(|n| name.eq_ignore_ascii_case(n))
-            })
-            .filter(|key| {
-                !field(key, "pressType")
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .contains("double")
-            });
         let mut controls = Self {
             sensitivity: number(data, "MouseSensitivity"),
             aiming_sensitivity: number(data, "MouseAimingSensitivity"),
-            shot: shot.and_then(|key| binding(key, timeout)),
+            shots: shot_keys(keys),
             pack: find("DropBackpack").and_then(|key| binding(key, timeout)),
             exits: find("WatchTimerAndExits").and_then(|key| binding(key, timeout)),
             ..Self::default()
@@ -329,23 +379,45 @@ pub fn read_controls(file: &Path) -> Result<Controls, &'static str> {
     Controls::from_json(&data)
 }
 
-/// Always clear the old screenshot key on a read failure or unsupported binding.
+/// A saved preference can choose a current binding only. Manual mode
+/// displays that same selection but never arms a key.
 pub fn sync_binding(
     info: &mut Value,
-    key: &mut Option<Binding>,
+    key: &mut Option<u16>,
     result: Result<&Controls, &'static str>,
-    available: bool,
+    preferred: &str,
+    enabled: bool,
 ) -> bool {
-    *key = result.ok().and_then(|ctl| ctl.shot.clone());
-    let name = key.as_ref().map(|b| b.name.as_str());
+    let shots = result.map_or(&[][..], |c| c.shots.as_slice());
+    let selected = shots
+        .iter()
+        .find(|s| s.name == preferred)
+        .or_else(|| shots.first());
+    *key = selected.filter(|_| enabled).map(|s| s.vk);
+    let name = selected.map(|s| s.name.as_str());
     let error = result.err().or_else(|| name.is_none().then_some("no key"));
-    let changed = info["key"].as_str() != name || info["bindingError"].as_str() != error;
+    let was_enabled = info["state"] != "off";
+    let changed = was_enabled != enabled
+        || info["key"].as_str() != name
+        || info["bindingError"].as_str() != error;
+    let names = Value::Array(shots.iter().map(|s| json!(s.name)).collect());
+    let conflict = selected.is_some_and(|s| s.console_conflict);
+    let options_changed = info["keys"] != names || info["consoleConflict"] != conflict;
+    if options_changed {
+        info["keys"] = names;
+        info["consoleConflict"] = conflict.into();
+    }
     if changed {
         info["key"] = json!(name);
         info["bindingError"] = json!(error);
-        info["state"] = json!(error.unwrap_or(if available { "waiting" } else { "failed" }));
+        info["state"] = if enabled {
+            error.unwrap_or("waiting")
+        } else {
+            "off"
+        }
+        .into();
     }
-    changed
+    changed || options_changed
 }
 
 #[derive(Debug, Clone)]
@@ -401,7 +473,7 @@ mod tests {
         );
         assert!(c.behavior.sprint_toggle);
         assert_eq!(c.behavior.aim, Action::Hold);
-        assert_eq!(c.shot.as_ref().unwrap().vk, 123);
+        assert_eq!(c.shots[0].vk, 123);
         assert_eq!(
             c.groups(true, true, true),
             [
@@ -445,10 +517,10 @@ mod tests {
         ] {
             std::fs::write(&file, bytes).unwrap();
             let c = read_controls(&file).unwrap();
-            sync_binding(&mut info, &mut key, Ok(&c), true);
-            assert_eq!(key.as_ref().unwrap().vk, 44);
+            sync_binding(&mut info, &mut key, Ok(&c), "", true);
+            assert_eq!(key, Some(44));
             assert_eq!(info["state"], "waiting");
-            assert!(!sync_binding(&mut info, &mut key, Ok(&c), true));
+            assert!(!sync_binding(&mut info, &mut key, Ok(&c), "", true));
         }
         std::fs::write(&file, "{}").unwrap();
         assert_eq!(read_controls(&file).unwrap_err(), "invalid");
@@ -457,15 +529,89 @@ mod tests {
             &mut info,
             &mut key,
             read_controls(&file).as_ref().map_err(|e| *e),
+            "",
             true
         ));
         assert!(key.is_none());
         assert_eq!(info["state"], "missing");
         let bad = Controls::from_json(&json!({"keyBindings":[{"keyName":"Screenshot","pressType":"DoubleClick","variants":[{"keyCode":"P"}]}]})).unwrap();
-        sync_binding(&mut info, &mut key, Ok(&bad), true);
+        assert_eq!(info["keys"], json!([]));
+        sync_binding(&mut info, &mut key, Ok(&bad), "", true);
         assert_eq!(info["state"], "no key");
         assert_eq!(virtual_key("F25"), None);
         assert_eq!(virtual_key("Alpha2"), Some(50));
         assert_eq!(virtual_key("Keypad3"), Some(99));
+    }
+
+    #[test]
+    fn screenshot_slots_keep_order_and_select_only_current_plain_keys() {
+        let c = Controls::from_json(&json!({"keyBindings":[
+            {"keyName":"Console","variants":[{"keyCode":["F12"]},{"keyCode":["LeftAlt","Print"]}]},
+            {"keyName":"screenshot","pressType":"DoubleClick","variants":[{"keyCode":"P"}]},
+            {"keyName":"MakeScreenshot","variants":[{"keyCode":"Print"},{"keyCode":["f12"]}]},
+            {"keyName":"TakeScreenshot","variants":[{"keyCode":["SysReq"]},{"keyCode":"F12"},
+                {"keyCode":["LeftControl","P"]},{"keyCode":["Mouse1"]},{"keyCode":["F11"],"isAxis":true}]}
+        ]})).unwrap();
+        let mut info = json!({"state":"off"});
+        let mut key = None;
+        assert!(sync_binding(&mut info, &mut key, Ok(&c), "F12", false));
+        assert_eq!(key, None);
+        assert_eq!(info["key"], "F12");
+        assert_eq!(info["keys"], json!(["Print", "F12"]));
+        assert_eq!(info["consoleConflict"], true);
+        assert_eq!(info["state"], "off");
+        assert!(sync_binding(&mut info, &mut key, Ok(&c), "F12", true));
+        assert_eq!(key, Some(123));
+        assert_eq!(info["state"], "waiting");
+        assert!(sync_binding(&mut info, &mut key, Ok(&c), "F11", true));
+        assert_eq!(key, Some(44));
+        assert_eq!(info["key"], "Print");
+        assert_eq!(info["consoleConflict"], false);
+    }
+
+    #[test]
+    fn changing_only_the_alternate_or_console_key_does_not_resume_a_paused_binding() {
+        let controls = |alternate: &str, console: &str| {
+            Controls::from_json(&json!({"keyBindings":[
+                {"keyName":"console","variants":[{"keyCode":console}]},
+                {"keyName":"Screenshot","variants":[{"keyCode":"Pause"},{"keyCode":[alternate]}]}
+            ]}))
+            .unwrap()
+        };
+        let mut info = json!({"state":"off"});
+        let mut key = None;
+        sync_binding(
+            &mut info,
+            &mut key,
+            Ok(&controls("F10", "F12")),
+            "F12",
+            true,
+        );
+        assert_eq!(key, Some(19));
+        assert_eq!(info["consoleConflict"], false);
+        info["state"] = "unconfirmed".into();
+        assert!(sync_binding(
+            &mut info,
+            &mut key,
+            Ok(&controls("F9", "F12")),
+            "",
+            true
+        ));
+        assert_eq!(info["keys"], json!(["Pause", "F9"]));
+        assert!(sync_binding(
+            &mut info,
+            &mut key,
+            Ok(&controls("F9", "pause")),
+            "",
+            true
+        ));
+        assert_eq!(info["consoleConflict"], true);
+        assert_eq!(info["state"], "unconfirmed");
+        assert!(sync_binding(&mut info, &mut key, Err("invalid"), "", false));
+        assert_eq!(key, None);
+        assert_eq!(info["consoleConflict"], false);
+        assert!(info["key"].is_null());
+        assert_eq!(info["state"], "off");
+        assert_eq!(info["bindingError"], "invalid");
     }
 }

@@ -20,10 +20,11 @@ pub fn defaults() -> Value {
         },
         "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot",
         "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,
-        "compact":true,"exitBox":false,"exitRead":true,"indoorZoom":true,"raidView":"auto","renderOnCpu":false,
+        "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto","renderOnCpu":false,
+        "autoZoom":true,"zoomOnStart":true,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
         "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,
-        "liveGeometry":true,"geometryDir":null,"autoShot":false,"autoShotSeconds":60,
+        "liveGeometry":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,
         "autoShotSmart":true,"autoShotTrash":true,
         "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
         "hotkeys":{"toggle":"Ctrl+Alt+M","lock":"Ctrl+Alt+L","zoomIn":"Ctrl+Alt+Up",
@@ -128,7 +129,13 @@ pub struct Profile {
 impl Profile {
     pub fn load(root: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&root)?;
-        let mut settings = read_or(&root.join("settings.json"), defaults())?;
+        let mut settings = read_or(&root.join("settings.json"), json!({}))?;
+        // The original building switch controlled both directions. Preserve
+        // an explicit exit preference when reading a newer profile.
+        if settings.get("outdoorZoom").is_none() {
+            settings["outdoorZoom"] = (settings["indoorZoom"] != false).into();
+        }
+        merge_missing(&mut settings, &defaults());
         if settings["raidViewV"] != 2 {
             if settings["raidView"] == 160 {
                 settings["raidView"] = json!("auto");
@@ -178,6 +185,7 @@ impl Profile {
             } else {
                 numeric().clamp(0.25, 1.)
             }),
+            "autoShotKey" if value.is_string() => value,
             "autoShotSeconds" => json!(if seconds() == 0 {
                 10
             } else {
@@ -220,7 +228,7 @@ mod tests {
         let settings = dir.join("settings.json");
         write_json(
             &settings,
-            &json!({"raidView":160,"show":{"labels":false,"future":1},"zoom":{"woods":4.3}}),
+            &json!({"raidView":160,"indoorZoom":false,"show":{"labels":false,"future":1},"zoom":{"woods":4.3}}),
         )
         .unwrap();
         write_json(
@@ -230,6 +238,11 @@ mod tests {
         .unwrap();
         let mut profile = Profile::load(dir.clone()).unwrap();
         assert_eq!(profile.settings["raidView"], "auto");
+        assert_eq!(profile.settings["autoZoom"], true);
+        assert_eq!(profile.settings["outdoorZoom"], false);
+        assert!(!profile.set("zoomOnEnd", json!(1)));
+        assert!(profile.set("outdoorZoom", true.into()));
+        assert!(profile.set("autoZoom", false.into()));
         assert_eq!(profile.settings["show"]["clock"], true);
         assert_eq!(profile.settings["show"]["labels"], false);
         assert_eq!(profile.settings["renderOnCpu"], false);
@@ -245,6 +258,9 @@ mod tests {
         assert_eq!(reloaded.settings["show"]["future"], 1);
         assert_eq!(reloaded.settings["renderOnCpu"], true);
         assert_eq!(reloaded.settings["raidView"], 160);
+        assert_eq!(reloaded.settings["indoorZoom"], false);
+        assert_eq!(reloaded.settings["outdoorZoom"], true);
+        assert_eq!(reloaded.settings["autoZoom"], false);
         assert_eq!(reloaded.quests["auto"]["Regular"]["test"], 1);
         assert_eq!(reloaded.settings["zoom"]["woods"], 4.3);
         fs::write(&settings, b"{broken").unwrap();

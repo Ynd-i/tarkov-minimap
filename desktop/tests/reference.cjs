@@ -6,13 +6,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { compileFunction } = require('node:vm');
 const { createRequire } = require('node:module');
-const { visible } = require('../../renderer/exits.js');
+const { EventEmitter } = require('node:events');
 
 const root = process.argv[2];
 assert.match(path.basename(path.dirname(root)), /^mm-compat-(node|maps)-\d+$/);
 assert.equal(path.basename(root), 'reference');
-const main = path.resolve(__dirname, '../../main.js');
+const main = path.resolve(process.env.TARKOV_TEST_ELECTRON_ROOT || path.join(__dirname, '../..'), 'main.js');
 const load = createRequire(main);
+const { visible } = load('./renderer/exits.js');
 const handlers = new Map();
 const electron = {
   app: { getPath: () => root, getVersion: () => 'test', on() {}, whenReady: () => new Promise(() => {}) },
@@ -49,7 +50,8 @@ function modules(name) {
 }
 
 async function start() {
-  const app = create(modules, path.dirname(main), { argv: ['node', '--test-shot', '--no-refresh'] }, Clock, () => {});
+  const proc = { argv: ['node', '--test-shot', '--no-refresh'], stdout: new EventEmitter(), stderr: new EventEmitter() };
+  const app = create(modules, path.dirname(main), proc, Clock, () => {});
   await app.start();
   return app;
 }
