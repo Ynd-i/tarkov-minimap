@@ -240,6 +240,18 @@ impl Device {
         }
     }
 
+    pub fn image(&self, image: &ID2D1Bitmap, bounds: Rect) {
+        unsafe {
+            self.rt.DrawBitmap(
+                image,
+                Some(&rect(bounds)),
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    }
+
     pub fn push_clip(&self, area: Rect) {
         unsafe {
             self.rt
@@ -258,6 +270,9 @@ impl Device {
             .to_screen(Point::default())
             .offset(origin.x, origin.y);
         unsafe {
+            // Adjacent image quads must share a hard edge. Filtering each
+            // tile's coverage separately leaves a translucent grid during pan.
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             self.rt
                 .SetTransform(&transform(at, camera.theta, camera.scale));
             for (image, bounds, opacity) in scene.images() {
@@ -270,6 +285,7 @@ impl Device {
                 );
             }
             self.rt.SetTransform(&transform(Point::default(), 0., 1.));
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
     }
 

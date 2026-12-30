@@ -4,6 +4,10 @@ pub mod tiles;
 pub mod vector;
 
 use std::io::Read;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use url::Url;
 
@@ -15,17 +19,20 @@ pub struct Pixels {
 }
 
 #[derive(Clone, Default)]
-pub struct Downloads(Option<ureq::Agent>);
+pub struct Downloads(Option<ureq::Agent>, Arc<AtomicUsize>);
 
 impl Downloads {
     pub fn online() -> Self {
-        Self(Some(
-            ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(8))
-                .timeout(Duration::from_secs(30))
-                .redirects(0)
-                .build(),
-        ))
+        Self(
+            Some(
+                ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(8))
+                    .timeout(Duration::from_secs(30))
+                    .redirects(0)
+                    .build(),
+            ),
+            Arc::default(),
+        )
     }
 
     pub fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -33,8 +40,15 @@ impl Downloads {
             .ok_or_else(|| format!("No map data at {url}"))
     }
 
+    pub fn blocked(&self) -> usize {
+        self.1.load(Ordering::Relaxed)
+    }
+
     fn get(&self, location: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
-        let agent = self.0.as_ref().ok_or("Offline")?;
+        let Some(agent) = self.0.as_ref() else {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            return Err("Offline".into());
+        };
         let mut url = Url::parse(location).map_err(|e| e.to_string())?;
         for _ in 0..4 {
             if !allowed(&url) {

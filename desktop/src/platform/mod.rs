@@ -1,1 +1,374 @@
-pub mod graphics;
+//! Windows desktop shell. One UI thread owns mutable state, Direct2D, input
+//! dispatch and all window changes. Workers wake it only when results arrive.
+mod background;
+mod chrome;
+mod commands;
+mod display;
+mod driver;
+mod graphics;
+mod input;
+mod keys;
+mod options;
+mod service;
+mod system;
+mod window;
+
+use crate::{
+    imagery::{tiles::Cache, Downloads},
+    layout::{MapView, Point, Rect},
+    panels::{Panel, Panels},
+    party::Party,
+    profile,
+    session::{Effect, Session},
+};
+use background::{Background, Mail, Watcher};
+use display::{Display, Pointer};
+use options::Options;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use window::{Event, Window};
+use windows::Win32::{
+    System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+    UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+};
+
+type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+struct App<'a> {
+    options: &'a Options,
+    display: Option<Display>,
+    window: Window,
+    session: Session,
+    view: MapView,
+    panels: Panels,
+    pointer: Pointer,
+    cache: Cache,
+    jobs: Mail<Background>,
+    logs: Watcher,
+    screens: Option<Watcher>,
+    party: Party,
+    recycle: Vec<background::Recycle>,
+    groups: [Vec<u16>; 12],
+    input_mask: u32,
+    pressed: Option<(i64, input::ScreenshotPress)>,
+    notice: Option<(String, i64)>,
+    caret_high: Option<u16>,
+    timers: Timers,
+    redraw: bool,
+    quit: bool,
+    failures: usize,
+    raid_shown: bool,
+    raid_locked: bool,
+    was_moving: bool,
+    rescan: bool,
+    refreshing: bool,
+    pending_refresh: bool,
+    raw_input: bool,
+    hover_shown: bool,
+    frames: u64,
+    zooms: u64,
+}
+
+struct Timers {
+    input: i64,
+    movement: i64,
+    party: i64,
+    indoor: i64,
+    clock: i64,
+    shot: i64,
+    bind: i64,
+    refresh: i64,
+    flush: i64,
+    animate: i64,
+    placement: i64,
+    zoom: Option<(i64, f64)>,
+}
+
+impl Timers {
+    fn new(t: i64) -> Self {
+        Self {
+            input: t,
+            movement: t,
+            party: t,
+            indoor: t + 500,
+            clock: t + 1000,
+            shot: t + 1000,
+            bind: t + 5000,
+            refresh: t + 600_000,
+            flush: t + 2000,
+            animate: i64::MAX,
+            placement: i64::MAX,
+            zoom: None,
+        }
+    }
+}
+
+impl<'a> App<'a> {
+    fn open(options: &'a Options) -> AppResult<Self> {
+        let mut profile = options.profile()?;
+        let exe = std::env::current_exe()?;
+        let game = if options.isolated {
+            "en".to_owned()
+        } else {
+            system::language()
+        };
+        let window = Window::new(&profile.settings["window"], options.size())?;
+        let subscribed = !options.isolated && profile.settings["startWithWindows"] == true;
+        if subscribed {
+            let _ = system::login_item(&exe, true);
+        }
+        let mut party = Party::default();
+        if !options.offline && !party.start(&mut profile.settings["party"]) {
+            profile.save_settings()?;
+        }
+        let mut session = Session::new(profile, &game, &exe, options.isolated);
+        session.ui["status"]["party"] = party.status();
+        let wake = window.wake();
+        let jobs = Mail::new(wake.clone());
+        let cache = Cache {
+            dir: session.data.cache_dir.clone(),
+            downloads: if options.offline {
+                Downloads::default()
+            } else {
+                Downloads::online()
+            },
+        };
+        let path = session.profile.settings["logsDir"]
+            .as_str()
+            .map(PathBuf::from);
+        let logs = Watcher::logs(
+            wake,
+            path,
+            session.profile.root.clone(),
+            false,
+            options.isolated,
+        );
+        let mut app = Self {
+            options,
+            display: None,
+            window,
+            session,
+            view: MapView::default(),
+            panels: Panels::default(),
+            pointer: Pointer::new(),
+            cache,
+            jobs,
+            logs,
+            screens: None,
+            party,
+            recycle: vec![],
+            groups: Default::default(),
+            input_mask: 0,
+            pressed: None,
+            notice: None,
+            caret_high: None,
+            timers: Timers::new(now()),
+            redraw: true,
+            quit: false,
+            failures: 0,
+            raid_shown: false,
+            raid_locked: false,
+            was_moving: false,
+            rescan: false,
+            refreshing: false,
+            pending_refresh: false,
+            raw_input: false,
+            hover_shown: false,
+            frames: 0,
+            zooms: 0,
+        };
+        app.window.style(&app.session.profile.settings);
+        if !options.isolated {
+            let tray = app.window.add_tray();
+            app.hotkeys();
+            if !options.has("hidden") || !tray {
+                app.show(!options.has("no-focus"));
+            }
+        } else if options.bench.is_some() {
+            app.window.show(false);
+        }
+        app.controls();
+        app.sync();
+        if !options.offline {
+            let update = !app.session.data.has_data()
+                || (!options.has("no-refresh") && app.session.data.is_stale(now()));
+            app.refresh(update);
+        }
+        Ok(app)
+    }
+
+    fn stage(&self) -> Rect {
+        chrome::stage(self.window.dimensions(), &self.session.profile.settings)
+    }
+
+    fn sync(&mut self) {
+        let size = self.stage();
+        self.view.resize(size.width(), size.height());
+        let reload = self.session.sync(self.panels.open() == Some(Panel::Quests));
+        self.view.sync(&self.session.ui, now());
+        if reload {
+            if let Some(renderer) = self.display.as_mut() {
+                renderer.reset_map(&self.window, &self.session.ui);
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn notify(&mut self, s: impl Into<String>, ms: u32) {
+        self.notice = Some((s.into(), now() + ms as i64));
+        self.redraw = true;
+    }
+
+    fn show(&mut self, focus: bool) {
+        self.window.style(&self.session.profile.settings);
+        self.window
+            .show(focus && self.session.profile.settings["locked"] != true);
+        self.redraw = true;
+    }
+    fn hide(&mut self) {
+        self.window.hide();
+        self.display = None;
+        self.timers.animate = i64::MAX;
+        self.pointer = Pointer::new();
+    }
+
+    fn draw(&mut self, snapshot: Option<&Path>) -> AppResult<()> {
+        self.redraw = false;
+        if !self.window.visible() && self.options.capture.is_none() && snapshot.is_none() {
+            return Ok(());
+        }
+        if let Some(k) = self.panels.route_key().filter(|k| {
+            *k != self.session.map_key() && text(&self.session.ui["planRoute"]["key"]) != *k
+        }) {
+            self.session.preview_route(k);
+        }
+        if self.display.is_none() {
+            self.display = Some(Display::new(
+                &self.window,
+                self.cache.clone(),
+                self.jobs.post.clone(),
+                &self.session.ui,
+            )?);
+        }
+        let display = self.display.as_mut().unwrap();
+        let t = now();
+        let presented = display.draw(
+            &self.window,
+            &self.session,
+            &mut self.view,
+            &mut self.panels,
+            display::Presentation {
+                pointer: &self.pointer,
+                notice: self.notice.as_ref().map(|n| n.0.as_str()),
+                time: t,
+                snapshot,
+            },
+        )?;
+        self.timers.animate = if display.frame.animating {
+            t + 16
+        } else {
+            i64::MAX
+        };
+        self.frames += u64::from(presented);
+        Ok(())
+    }
+
+    fn run(&mut self) -> AppResult<()> {
+        let mut driver = driver::Driver::new(self.options)?;
+        let clock = Instant::now();
+        let epoch = now();
+        let mut wait = 0;
+        while !self.quit {
+            let events = window::messages(wait);
+            let mono = clock.elapsed().as_millis() as i64;
+            let tick = epoch + mono;
+            for event in events {
+                self.event(event, tick);
+            }
+            self.service(tick);
+            self.effects();
+            driver.tick(self, mono)?;
+            if self.redraw && !self.quit {
+                if let Err(e) = self.draw(None) {
+                    // Direct2D invalidates all target resources after device loss.
+                    self.display = None;
+                    self.session.ui["errors"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(e.to_string().into());
+                    self.failures += 1;
+                    if self.options.isolated || self.failures > 2 {
+                        return Err(e);
+                    }
+                    self.timers.animate = tick + 250;
+                } else {
+                    self.failures = 0;
+                }
+            }
+            let elapsed = clock.elapsed().as_millis() as i64;
+            wait =
+                (self.next_wake(epoch + elapsed).min(driver.due - elapsed)).clamp(0, 1000) as u32;
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        self.pressed = None;
+        if self.raw_input {
+            input::Motion::register(self.window.hwnd, false);
+        }
+        self.party.leave();
+        if !self.options.isolated {
+            if self.timers.placement != i64::MAX {
+                self.save_placement();
+            }
+            if let Some((_, ppm)) = self.timers.zoom {
+                self.session.set_zoom(ppm);
+            }
+            self.session.flush();
+        }
+    }
+}
+
+fn launch(options: &Options) -> AppResult<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    }
+    let result = (|| {
+        let _instance = if options.isolated {
+            None
+        } else {
+            let Some(instance) = window::Instance::first()? else {
+                return Ok(());
+            };
+            Some(instance)
+        };
+        let mut app = App::open(options)?;
+        let result = app.run();
+        app.shutdown();
+        result
+    })();
+    unsafe {
+        CoUninitialize();
+    }
+    result
+}
+
+pub fn run() -> i32 {
+    let opts = Options::parse();
+    match launch(&opts) {
+        Ok(()) => 0,
+        Err(e) => {
+            opts.failure(&e.to_string());
+            1
+        }
+    }
+}

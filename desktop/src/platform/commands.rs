@@ -1,0 +1,469 @@
+use super::chrome::Button;
+use super::*;
+use crate::{layout::Action as MapAction, panels::Action, tracking};
+
+impl App<'_> {
+    pub(super) fn hotkeys(&mut self) {
+        if self.options.isolated {
+            return;
+        }
+        let (status, changed) =
+            keys::register(self.window.hwnd, &mut self.session.profile.settings);
+        self.session.ui["status"]["hotkeys"] = status;
+        if changed {
+            self.session.save_settings();
+        }
+    }
+
+    pub(super) fn set(&mut self, name: &str, value: Value) {
+        if name == "locked" && value == true && self.panels.open().is_some() {
+            let actions = self.panels.close();
+            self.actions(actions);
+        }
+        if !self.session.set(name, value) {
+            return;
+        }
+        match name {
+            "locked" | "alwaysOnTop" | "opacity" => {
+                self.window.style(&self.session.profile.settings)
+            }
+            "startWithWindows" if !self.options.isolated => {
+                let on = self.session.profile.settings["startWithWindows"] == true;
+                if std::env::current_exe()
+                    .ok()
+                    .is_none_or(|exe| system::login_item(&exe, on).is_err())
+                {
+                    self.session.set(name, (!on).into());
+                    self.notify("Windows could not change the startup setting.", 5000);
+                }
+            }
+            "language" => self.refresh(true),
+            "liveFacing" | "liveMove" | "packMark" | "exitRead" | "autoShot" => self.controls(),
+            k if k.starts_with("hotkeys.") => self.hotkeys(),
+            _ => {}
+        }
+        self.sync();
+    }
+
+    fn toggle(&mut self, name: &str) {
+        self.set(name, (self.session.profile.settings[name] != true).into());
+    }
+    fn visibility(&mut self) {
+        if self.window.visible() {
+            self.hide();
+        } else {
+            self.show(false);
+        }
+    }
+
+    pub(super) fn raid_window(&mut self, start: bool) {
+        if self.options.isolated || self.session.profile.settings["raidShow"] == false {
+            return;
+        }
+        let locked = self.session.profile.settings["locked"] == true;
+        if start {
+            if !self.window.visible() {
+                self.raid_shown = true;
+                self.show(false);
+            }
+            if !locked {
+                self.raid_locked = true;
+                self.set("locked", true.into());
+            }
+        } else {
+            if self.raid_locked && locked {
+                self.set("locked", false.into());
+            }
+            if self.raid_shown && self.window.visible() {
+                self.hide();
+            }
+            self.raid_locked = false;
+            self.raid_shown = false;
+        }
+    }
+
+    fn choose(&mut self, kind: &str) {
+        if self.options.isolated {
+            return;
+        }
+        let s = &self.session.ui["status"];
+        let (field, title, base) = match kind.trim_end_matches("-default") {
+            "geometry" => (
+                "geometryDir",
+                "Choose the indexed geometry folder",
+                s["geometry"]["root"].as_str().map(PathBuf::from),
+            ),
+            "controls" => (
+                "controlsDir",
+                "Choose the Tarkov Settings folder containing Control.ini",
+                Path::new(text(&s["controlsPath"]))
+                    .parent()
+                    .map(PathBuf::from),
+            ),
+            "screens" => (
+                "screenshotsDir",
+                "Choose the Tarkov Screenshots folder",
+                s["paths"]["screens"].as_str().map(PathBuf::from),
+            ),
+            "logs" => (
+                "logsDir",
+                "Choose the Tarkov Logs folder",
+                s["paths"]["logs"].as_str().map(PathBuf::from),
+            ),
+            _ => return,
+        };
+        let next = if kind.ends_with("-default") {
+            Value::Null
+        } else {
+            let Ok(dir) = system::choose(self.window.hwnd, title, base.as_deref()) else {
+                return;
+            };
+            if kind == "controls" && tracking::read_controls(&dir.join("Control.ini")).is_err() {
+                self.notify(
+                    "Choose a folder containing a readable Tarkov Control.ini.",
+                    6000,
+                );
+                return;
+            }
+            if kind == "geometry" && tracking::catalog(&dir).is_none() {
+                self.notify(
+                    "Choose the indexed geometry folder with manifest.json, maps and index.",
+                    6000,
+                );
+                return;
+            }
+            json!(dir)
+        };
+        self.session.profile.settings[field] = next;
+        self.session.save_settings();
+        match field {
+            "geometryDir" => self
+                .session
+                .tracker
+                .configure(&self.session.profile.settings),
+            "controlsDir" => self.controls(),
+            "screenshotsDir" => self.start_screens(),
+            "logsDir" => self.rescan_logs(),
+            _ => {}
+        }
+        self.sync();
+    }
+
+    fn panel(&mut self, panel: Panel) {
+        let actions = self.panels.toggle(panel);
+        self.actions(actions);
+        self.sync();
+    }
+
+    fn actions(&mut self, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::Set(name, v) => self.set(&name, v),
+                Action::Command(name, args) => self.command(name, &args),
+                Action::Copy(value) if !self.options.isolated => {
+                    if system::copy(self.window.hwnd, &value).is_ok() {
+                        self.notify("Copied", 1800);
+                    } else {
+                        self.notify("Could not copy to the clipboard.", 3000);
+                    }
+                }
+                Action::Paste if !self.options.isolated => {
+                    if let Ok(value) = system::paste(self.window.hwnd) {
+                        self.panels.input(&value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.redraw = true;
+    }
+
+    pub(super) fn command(&mut self, name: &str, args: &Value) {
+        let id = text(&args[0]);
+        match name {
+            "selectMap" => {
+                self.session.select(args[0].as_str());
+            }
+            "setFloor" => {
+                self.view
+                    .set_floor(args[0].as_i64().unwrap_or(-1) as i32, args[1] == true);
+            }
+            "windowAction" => match id {
+                "lock" => self.set("locked", true.into()),
+                "unlock" => self.set("locked", false.into()),
+                "quit" => self.quit = true,
+                "hide" => self.hide(),
+                _ => {}
+            },
+            "navigate" => self.view.navigate(id),
+            "open" if !self.options.isolated => system::open_link(self.window.hwnd, id),
+            "chooseDir" => self.choose(id),
+            "refreshData" => self.refresh(true),
+            "rescanLogs" => self.rescan_logs(),
+            "party" => {
+                if self.options.offline {
+                    self.notify("Sharing is disabled in offline mode.", 3000);
+                    return;
+                }
+                let response = self.party.action(
+                    &mut self.session.profile.settings["party"],
+                    id,
+                    text(&args[1]),
+                );
+                if response["ok"] == true {
+                    self.session.save_settings();
+                    if id == "new" {
+                        self.notify(
+                            format!(
+                                "Invitation {} · Give this code to your friends",
+                                text(&response["code"])
+                            ),
+                            6000,
+                        );
+                    }
+                } else {
+                    self.notify("Enter an invitation code with 12 letters and digits.", 4000);
+                }
+                self.session.ui["status"]["party"] = self.party.status();
+                self.session.ui["friends"] = self.party.peers(now());
+            }
+            _ => {
+                let action = match name {
+                    "questActive" => "quest-active",
+                    "objectiveDone" => "objective-done",
+                    "plantTime" => "plant-time",
+                    "exitCharacter" => "exit-character",
+                    "exitNumber" => "exit-number",
+                    "packed" => "packed",
+                    "routeHere" => "route-here",
+                    "routePick" => "route-pick",
+                    "facingReset" => "facing-reset",
+                    "packClear" => "pack-clear",
+                    "exitNotMine" => "exit-not-mine",
+                    "exitSide" => "exit-side",
+                    _ => return,
+                };
+                let result = self.session.edit(action, id, &args[1], now());
+                if result["ok"] == true {
+                    match name {
+                        "exitSide" => self.notify(
+                            result["zone"].as_str().map_or_else(
+                                || "Showing all spawn sides".to_owned(),
+                                |v| format!("Exits for the {v} spawn side"),
+                            ),
+                            2500,
+                        ),
+                        "exitNotMine" => self.notify(
+                            result["zone"].as_str().map_or_else(
+                                || "Hidden for this raid.".to_owned(),
+                                |v| format!("Exits switched to the {v} side."),
+                            ),
+                            4000,
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.sync();
+    }
+
+    fn button(&mut self, button: Button) {
+        match button {
+            Button::Map => self.panel(Panel::Map),
+            Button::Quests => self.panel(Panel::Quests),
+            Button::Settings => self.panel(Panel::Settings),
+            Button::Follow => self.toggle("follow"),
+            Button::Rotate => self.toggle("rotate"),
+            Button::Lock => {
+                if self.session.ui["status"]["hotkeys"]["lock"] != "ok" {
+                    self.notify("Locked. Unlock from the tray icon.", 4000);
+                }
+                self.set("locked", true.into());
+            }
+            Button::Hide => self.hide(),
+            Button::Close => self.quit = true,
+            Button::Side => self.command("exitSide", &json!([])),
+        }
+    }
+
+    fn zoom(&mut self, by: f64, t: i64) {
+        let ppm = self.view.zoom_by(by, None);
+        self.timers.zoom = Some((t + 400, ppm));
+        self.redraw = true;
+    }
+
+    fn hotkey(&mut self, name: &str, t: i64) {
+        match name {
+            "toggle" => self.visibility(),
+            "lock" => self.toggle("locked"),
+            "zoomIn" => self.zoom(1.35, t),
+            "zoomOut" => self.zoom(1. / 1.35, t),
+            "nextTarget" => {
+                self.view.cycle_target();
+                self.redraw = true;
+            }
+            "side" => self.command("exitSide", &json!([])),
+            _ => {}
+        }
+    }
+
+    fn tray(&mut self, menu: bool) {
+        if !menu {
+            self.visibility();
+            return;
+        }
+        match self
+            .window
+            .tray_menu(&self.session.profile.settings)
+            .unwrap_or_default()
+        {
+            1 => self.visibility(),
+            2 => self.toggle("locked"),
+            3 => self.toggle("alwaysOnTop"),
+            4 => {
+                self.window.reset();
+                self.show(true);
+            }
+            5 => self.quit = true,
+            _ => {}
+        }
+    }
+
+    fn map_click(&mut self, p: Point, right: bool) {
+        let action = self
+            .display
+            .as_ref()
+            .and_then(|d| d.frame.hit(p))
+            .map(|h| h.action.clone());
+        match (action, right) {
+            (Some(MapAction::Pin(id)), true) => {
+                self.command("objectiveDone", &json!([id, true]));
+                self.notify(
+                    "Marked done. Untick it under Quests to bring it back.",
+                    3500,
+                );
+            }
+            (Some(MapAction::Pin(id)), false) => self.view.toggle_pin(&id),
+            (Some(MapAction::Exit(id)), true) => self.command("exitNotMine", &json!([id])),
+            (Some(MapAction::Pack), true) => self.command("packClear", &json!([])),
+            (Some(MapAction::Floor), false) => self.panel(Panel::Floor),
+            _ => {}
+        }
+        self.redraw = true;
+    }
+
+    pub(super) fn event(&mut self, event: Event, t: i64) {
+        let stage = self.stage();
+        let local = |p: Point| p.offset(-stage.x0, -stage.y0);
+        let locked = self.session.profile.settings["locked"] == true;
+        match event {
+            Event::Quit => self.quit = true,
+            Event::Show => self.show(true),
+            Event::Paint => self.redraw = true,
+            Event::Move => self.timers.placement = t + 400,
+            Event::Resize => {
+                if self.window.resize() {
+                    self.display = None;
+                    self.redraw = true;
+                }
+                self.timers.placement = t + 400;
+            }
+            Event::Tray(menu) => self.tray(menu),
+            Event::AddTray if !self.options.isolated => {
+                self.window.add_tray();
+            }
+            Event::Hotkey(id) => {
+                if let Some(action) = keys::action(id) {
+                    self.hotkey(action, t);
+                }
+            }
+            _ if locked => {}
+            Event::Down(p) | Event::Double(p) => {
+                if let Some(b) = self.display.as_ref().and_then(|d| d.chrome.hit(p)) {
+                    self.button(b);
+                } else if self.panels.open().is_some() {
+                    self.pointer.panel_down = true;
+                    let actions = self.panels.click(local(p));
+                    self.actions(actions);
+                } else if stage.contains(p) {
+                    self.pointer.map_down = true;
+                    self.view.pan_start(local(p));
+                }
+            }
+            Event::Up(p) => {
+                if self.pointer.panel_down {
+                    self.pointer.panel_down = false;
+                    self.panels.release();
+                }
+                if self.pointer.map_down {
+                    self.pointer.map_down = false;
+                    if !self.view.pan_end() && stage.contains(p) {
+                        self.map_click(local(p), false);
+                    }
+                }
+                self.redraw = true;
+            }
+            Event::Right(p) if self.panels.open().is_none() && stage.contains(p) => {
+                self.map_click(local(p), true)
+            }
+            Event::Hover(p) => {
+                if self.pointer.at == p {
+                    return;
+                }
+                self.pointer.at = p;
+                self.pointer.since = t;
+                self.hover_shown = false;
+                if let Some(p) = p.map(local) {
+                    self.view.pointer_moved(p, t);
+                    if self.pointer.map_down && self.view.pan_to(p, t) {
+                        if let Some(follow) = self.view.take_follow_change() {
+                            self.set("follow", follow.into());
+                        }
+                    }
+                    if self.pointer.panel_down {
+                        let actions = self.panels.drag(p);
+                        self.actions(actions);
+                    }
+                }
+                self.redraw = true;
+            }
+            Event::Wheel(p, delta) => {
+                if self.panels.open().is_some() {
+                    self.panels.wheel(delta / 3.);
+                } else if stage.contains(p) {
+                    if let Some(ppm) = self.view.wheel(delta, local(p), t) {
+                        self.timers.zoom = Some((t + 400, ppm));
+                    }
+                }
+                self.redraw = true;
+            }
+            Event::Key(vk, ctrl, alt, shift) => {
+                if self.panels.open().is_some() {
+                    let actions = self.panels.key(&keys::code(vk), ctrl, alt, shift);
+                    self.actions(actions);
+                } else {
+                    match vk {
+                        187 | 107 => self.zoom(1.3, t),
+                        189 | 109 => self.zoom(1. / 1.3, t),
+                        _ => {}
+                    }
+                }
+            }
+            Event::Char(unit) if self.panels.editing() && unit >= 32 => {
+                if (0xd800..=0xdbff).contains(&unit) {
+                    self.caret_high = Some(unit);
+                    return;
+                }
+                let value = if let Some(high) = self.caret_high.take() {
+                    String::from_utf16_lossy(&[high, unit])
+                } else {
+                    String::from_utf16_lossy(&[unit])
+                };
+                self.panels.input(&value);
+                self.redraw = true;
+            }
+            _ => {}
+        }
+    }
+}

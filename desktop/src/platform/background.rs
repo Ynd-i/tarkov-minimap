@@ -1,0 +1,341 @@
+//! Blocking file scans, image recognition, and reference downloads stay off
+//! the window thread. Each watcher owns its own receiver, so changing a folder
+//! also retires any old results still in transit.
+use super::{now, system};
+use crate::{
+    content::DataStore,
+    imagery::{
+        scene::{offline_jobs, Wake},
+        tiles::Cache,
+        Pixels,
+    },
+    ingest::{LogWatcher, Photo, Photos},
+    ocr,
+};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::{Duration, Instant, SystemTime};
+
+pub(super) struct Mail<T> {
+    pub read: Receiver<T>,
+    pub post: Post<T>,
+}
+pub(super) struct Post<T> {
+    sender: SyncSender<T>,
+    wake: Wake,
+}
+
+impl<T> Clone for Post<T> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            wake: self.wake.clone(),
+        }
+    }
+}
+impl<T> Post<T> {
+    pub fn send(&self, t: T) -> bool {
+        if self.sender.send(t).is_err() {
+            return false;
+        }
+        (self.wake)();
+        true
+    }
+}
+impl<T> Mail<T> {
+    pub fn new(wake: Wake) -> Self {
+        let (sender, read) = mpsc::sync_channel(16);
+        Self {
+            read,
+            post: Post { sender, wake },
+        }
+    }
+}
+
+pub(super) enum Files {
+    Replay {
+        dir: Option<PathBuf>,
+        count: usize,
+        events: Vec<Value>,
+    },
+    Logs {
+        events: Vec<Value>,
+        count: usize,
+    },
+    Screens {
+        valid: bool,
+        first: Option<Photo>,
+        latest: Option<Photo>,
+    },
+    Photo(Photo),
+}
+
+pub(super) struct Watcher {
+    pub read: Receiver<Files>,
+    stop: mpsc::Sender<()>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+    }
+}
+
+impl Watcher {
+    fn start(wake: Wake, run: impl FnOnce(Post<Files>, Receiver<()>) + Send + 'static) -> Self {
+        let Mail { read, post } = Mail::new(wake);
+        let (stop, rx) = mpsc::channel();
+        std::thread::spawn(move || run(post, rx));
+        Self { read, stop }
+    }
+
+    pub fn logs(
+        wake: Wake,
+        dir: Option<PathBuf>,
+        root: PathBuf,
+        force: bool,
+        isolated: bool,
+    ) -> Self {
+        Self::start(wake, move |post, quit| {
+            let mut reader: Option<LogWatcher> = None;
+            let mut path = dir.clone();
+            let mut count = 0;
+            let mut announced = false;
+            loop {
+                if reader.is_none() {
+                    if dir.is_none() && !isolated {
+                        path = system::logs();
+                    }
+                    let mut events = vec![];
+                    if let Some(logs) = path.as_ref().filter(|d| d.is_dir()) {
+                        let (watch, history) = LogWatcher::replay(logs, &root, force);
+                        count = watch.count;
+                        reader = Some(watch);
+                        events = history;
+                    }
+                    if !announced || reader.is_some() {
+                        if !post.send(Files::Replay {
+                            dir: path.clone(),
+                            count,
+                            events,
+                        }) {
+                            break;
+                        }
+                        announced = true;
+                    }
+                }
+                let timeout = Duration::from_secs(if reader.is_some() { 1 } else { 5 });
+                if quit.recv_timeout(timeout) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    break;
+                }
+                if let Some(reader) = reader.as_mut() {
+                    let events = reader.poll();
+                    if !events.is_empty() || count != reader.count {
+                        count = reader.count;
+                        if !post.send(Files::Logs { events, count }) {
+                            break;
+                        }
+                    }
+                } else if isolated && dir.is_none() {
+                    break;
+                }
+            }
+        })
+    }
+
+    pub fn screens(wake: Wake, dir: PathBuf, start: Option<i64>) -> Self {
+        Self::start(wake, move |post, quit| {
+            let valid = dir.is_dir();
+            if !valid
+                && !post.send(Files::Screens {
+                    valid: false,
+                    first: None,
+                    latest: None,
+                })
+            {
+                return;
+            }
+            while !dir.is_dir() {
+                if quit.recv_timeout(Duration::from_secs(1)) != Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    return;
+                }
+            }
+            let mut modified = dir.metadata().and_then(|m| m.modified()).ok();
+            let (mut photos, first, latest) = Photos::start(&dir, start, now());
+            if !post.send(Files::Screens {
+                valid: true,
+                first,
+                latest,
+            }) {
+                return;
+            }
+            let mut check = Instant::now();
+            while quit.recv_timeout(Duration::from_millis(200))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                let current = dir.metadata().and_then(|m| m.modified()).ok();
+                if current.is_some()
+                    && current == modified
+                    && check.elapsed() < Duration::from_secs(5)
+                {
+                    continue;
+                }
+                check = Instant::now();
+                modified = current;
+                for photo in photos.poll(now()) {
+                    if !post.send(Files::Photo(photo)) {
+                        return;
+                    }
+                }
+            }
+        })
+    }
+}
+
+pub(super) enum Background {
+    Data { store: DataStore, complete: bool },
+    Offline { tiles: usize, done: bool },
+    Panel(Inspection),
+    Icon(String, Option<Pixels>),
+}
+
+pub(super) fn refresh(
+    mut store: DataStore,
+    cache: Cache,
+    map: String,
+    update: bool,
+    post: Post<Background>,
+) {
+    std::thread::spawn(move || {
+        let fetch = |url: &str| cache.downloads.fetch(url);
+        if update {
+            let _ = store.refresh(now(), &fetch);
+        }
+        if !map.is_empty() {
+            let _ = store.get_svg(&map, &fetch);
+        }
+        if !post.send(Background::Data {
+            store: store.clone(),
+            complete: false,
+        }) {
+            return;
+        }
+        let defs = store.map_defs.clone();
+        let tile_post = post.clone();
+        let tiles = cache.clone();
+        std::thread::spawn(move || {
+            let mut saved = 0;
+            let done = tiles.prefetch(&offline_jobs(&defs), |n| saved = n);
+            tile_post.send(Background::Offline { tiles: saved, done });
+        });
+        store.prefetch_svgs(&fetch);
+        let _ = store.refresh_items(now(), &fetch);
+        post.send(Background::Data {
+            store,
+            complete: true,
+        });
+    });
+}
+
+pub(super) struct Icons {
+    request: SyncSender<String>,
+}
+impl Icons {
+    pub fn start(cache: Cache, post: Post<Background>) -> Self {
+        let (request, rx) = mpsc::sync_channel::<String>(32);
+        std::thread::spawn(move || {
+            while let Ok(id) = rx.recv() {
+                let url = format!("https://assets.tarkov.dev/{id}-icon.webp");
+                let pixels = cache.load(&url).ok().flatten();
+                if !post.send(Background::Icon(id, pixels)) {
+                    break;
+                }
+            }
+        });
+        Self { request }
+    }
+    pub fn request(&self, id: &str) -> bool {
+        id.len() == 24
+            && id.bytes().all(|c| c.is_ascii_hexdigit())
+            && self.request.try_send(id.into()).is_ok()
+    }
+}
+
+pub(super) struct Inspection {
+    pub identity: Value,
+    pub asked: bool,
+    pub result: Option<Result<Value, String>>,
+    pub recycle: Option<Recycle>,
+}
+
+pub(super) struct Recycle {
+    file: PathBuf,
+    created: SystemTime,
+    pub own: bool,
+    pub due: i64,
+    retries: u8,
+}
+
+impl Recycle {
+    fn new(path: &Path, own: bool) -> Option<Self> {
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        Some(Self {
+            file: path.into(),
+            created: meta.created().ok()?,
+            own,
+            due: now() + 6000,
+            retries: 4,
+        })
+    }
+    pub fn retry(&mut self, t: i64) -> bool {
+        if t < self.due {
+            return true;
+        }
+        if !self
+            .file
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file() && m.created().ok() == Some(self.created))
+        {
+            return false;
+        }
+        if system::recycle(&self.file).is_ok() || self.retries == 0 {
+            return false;
+        }
+        self.retries -= 1;
+        self.due = t + 6000;
+        true
+    }
+}
+
+pub(super) fn inspect(
+    file: PathBuf,
+    read: bool,
+    own: bool,
+    discard: bool,
+    asked: bool,
+    identity: Value,
+    post: Post<Background>,
+) {
+    std::thread::spawn(move || {
+        let mut recycle = if discard {
+            Recycle::new(&file, own)
+        } else {
+            None
+        };
+        let result = read.then(|| ocr::read_panel(&file));
+        if let Some(item) = &mut recycle {
+            item.due = now() + 6000;
+        }
+        post.send(Background::Panel(Inspection {
+            identity,
+            asked,
+            result,
+            recycle,
+        }));
+    });
+}
