@@ -2,6 +2,119 @@
 
 This offline test compares the 0.1.8 Rust client with the packaged Electron 45.8.2 client from `c93187d`. Both run as x64 applications on the same Windows 11 ARM desktop. Use the original Parallels configuration with six virtual processors, 6,144 MiB RAM, 100% display scaling, Direct3D 11 hardware support and the Windows Process V2 and GPU Engine counters. Keep the desktop signed in and the top-right corner unobscured. The test needs neither Tarkov nor a personal profile.
 
+[Reproduce the benchmark](#prepare-a-kit-on-the-host) · [Check the overlay](#check-the-windows-overlay) · [Run the regression tests](#regression-checks)
+
+## Version 0.1.8 with zoom controls and compact markers
+
+The native executable from `b797f10` ran against the matching Electron
+client from `c93187d`. Three pairs started with Rust, then three with
+Electron. All six used identical input hashes and timings. These are medians.
+RAM is the private working set of the entire application process tree.
+CPU is the percentage of all six processors. GPU is the busiest engine
+attributed to the application, averaged over time.
+
+| Phase | Rust MiB | Electron MiB | Rust CPU | Electron CPU | Rust GPU | Electron GPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Tray after movement | 19.2 | 179.2 | 0.10% | 0.66% | No context | 0.09% |
+| Visible, stationary | 26.6 | 152.8 | 0.09% | 0.33% | 0.00% | 0.00% |
+| Moving, fixed zoom | 27.2 | 173.3 | 0.94% | 6.81% | 2.03% | 0.79% |
+| Moving, indoor zoom | 29.6 | 211.5 | 0.93% | 7.12% | 1.79% | 2.48% |
+
+Rust used less RAM and CPU in all six pairs in every phase. With indoor
+zoom it saved 182.0 MiB (86%) and 6.19 CPU percentage points (87%). The
+native client had no GPU context during 90 of 90 hidden intervals.
+
+**GPU use depended on how the map moved.** At fixed zoom, Rust used more
+GPU in all six pairs. With indoor zoom it used less in four of six pairs.
+In those four, Electron had individual GPU samples between 14.1% and 17.8%.
+Its other two runs peaked below 2%. Both apps reported GPU compositing.
+Chromium reported GPU rasterization unavailable. Shared graphics memory
+with indoor zoom was 8.0 MiB for Rust and 5.1 MiB for Electron.
+
+The independent checker reproduced all 48 phase summaries from 784
+intervals. Each app received 4,800 position and heading updates. The Rust
+driver started 12 updates more than 50 ms late (worst 228 ms), including
+11 at fixed zoom. Electron started one late (54 ms). No trial was dropped.
+These are delivery times for synthetic inputs. They cannot establish game
+FPS, presentation latency or performance on a physical graphics card.
+
+The SHA-256 of the native executable was
+`b531f8c43b19c3463fa3bcd631c060dbbad711ab78dcfa997de4ce5863cbbce8`.
+The controlled input manifest was
+`764c0e88296adee169841028c3c3724ce0240e209cb0469a8b896844dbae86bd`.
+
+### Normal startup and file watching
+
+The unmodified ZIPs ran in a separate test. Rust ran as one process,
+Electron as six. Both used the same public data cache, empty profile
+folders, six registered shortcuts, movement and mouse listeners, log files
+and screenshot filenames. The clients showed and locked the overlay at
+the start of the simulated raid, returned to the tray at the end and
+restored the unlocked window when launched a second time.
+
+| Phase | Rust MiB | Electron MiB | Rust CPU | Electron CPU | Rust GPU | Electron GPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Tray at launch | 26.6 | 173.3 | 0.09% | 1.01% | 0.00% | 0.00% |
+| Visible in raid, stationary | 35.8 | 182.9 | 0.12% | 0.59% | 0.00% | 0.00% |
+| Moving at two fixes per second | 36.4 | 184.2 | 0.49% | 2.95% | 0.15% | 0.18% |
+| Tray after raid | 29.1 | 181.5 | 0.09% | 0.65% | 0.00% | 0.05% |
+| Visible after raid, unlocked | 37.8 | 178.4 | 0.17% | 0.72% | 0.10% | 0.07% |
+
+Each value is the median of four trials per client. The first two pairs
+started with Rust and the next two with Electron. Each measured phase
+lasted 20 seconds. GPU values are for the application on the display
+adapter, with 0.00% including absent contexts. All 320 corrections were
+observed, with 40 per trial. An independent check confirmed 40 phase
+summaries from 741 intervals.
+
+The first Electron launch used 355.7 MiB during movement. The next three
+used 182.2–185.1 MiB. Rust ranged from 36.1 to 41.3 MiB. Both Windows
+memory counters agreed, so these results include the first launch.
+The two-per-second route exercised the watchers. The 20 Hz route above
+used a controlled input driver. Neither test sends input to a game.
+
+### CPU rendering and desktop composition
+
+The optional **Settings > UI > Window > Render the map on the CPU** switch
+uses the Windows Advanced Rasterization Platform (WARP). The switch is off
+by default. The native benchmark flag `--bench-warp` selects the same
+software renderer. In a separate set of measurements, hardware Direct2D,
+WARP and Electron each ran six times, once in each possible order.
+
+GPU columns in this table include only the Parallels display adapter.
+Windows still uses the GPU to compose the desktop when the app renders on
+the CPU. The app plus compositor column adds the app and Desktop Window
+Manager (DWM) totals per engine before choosing the busiest one. Whole-VM
+readings include other apps and Windows. The sampler records the software adapter separately.
+
+| Motion | Renderer | App MiB | App CPU | App GPU | App + DWM GPU | Whole VM GPU |
+|---|---|---:|---:|---:|---:|---:|
+| Fixed zoom | Direct2D hardware | 27.2 | 0.94% | 2.20% | 3.46% | 3.67% |
+| Fixed zoom | Direct2D on the CPU | 29.9 | 2.04% | No hardware context | 1.43% | 2.41% |
+| Fixed zoom | Electron | 172.4 | 6.72% | 0.76% | 1.33% | 1.40% |
+| Indoor zoom | Direct2D hardware | 29.8 | 1.06% | 1.89% | 3.23% | 3.36% |
+| Indoor zoom | Direct2D on the CPU | 32.4 | 2.23% | No hardware context | 1.57% | 2.69% |
+| Indoor zoom | Electron | 209.9 | 7.77% | 0.96% | 1.68% | 1.75% |
+
+WARP reduced whole-VM GPU use relative to hardware Direct2D in all six
+sets at both zoom settings. The difference between the medians was 1.26
+percentage points at fixed zoom and 0.67 points with indoor zoom. During
+indoor zoom WARP used 2.6 MiB more RAM and 1.17 more CPU percentage points.
+Its separate software engine reading was 2.84%.
+
+Electron used less whole-VM GPU in every moving comparison in this set.
+The lower app GPU median for native indoor zoom in the first test did
+not repeat here. These results support a RAM and CPU saving. They do
+not establish an overall GPU saving against Electron.
+
+The independent checker reproduced 72 phase summaries from 1,181
+intervals. Windows reported a counter warning during two Electron
+startups, about five seconds before the first timed phase in each case.
+Both runs passed all interval checks. Neither was excluded.
+
+<details>
+<summary>Earlier test builds and the idle repaint comparison</summary>
+
 ## Version 0.1.8 before the additional zoom controls
 
 Rust `ba98a1b` and Electron `b11eb99` completed three Rust-first and three
@@ -89,6 +202,8 @@ activity on the software adapter. The table counts only the Parallels
 display adapter in its GPU columns. The combined column adds both processes'
 use of each engine before selecting the busiest one. Whole-VM readings
 include other applications and Windows.
+
+</details>
 
 ## Prepare a kit on the host
 
