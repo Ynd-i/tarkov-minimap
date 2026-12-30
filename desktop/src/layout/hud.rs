@@ -562,21 +562,13 @@ pub(super) fn controls(
         }
     }
     if hud.near {
-        let (width, color) = if hud.blink {
+        let color = if hud.blink && !view.reduced_motion {
             let t = now.saturating_sub(view.near.since).rem_euclid(900) as f64 / 450.;
-            (
-                6.,
-                fade(QUEST, 0.54 + 0.46 * (std::f64::consts::PI * t).cos()),
-            )
+            fade(QUEST, 0.54 + 0.46 * (std::f64::consts::PI * t).cos())
         } else {
-            (3., QUEST)
+            QUEST
         };
-        cmd.push(Paint::Rect {
-            rect: Rect::new(0., 0., w, view.size.y).expand(-width / 2.),
-            radius: 0.,
-            fill: None,
-            stroke: Some(Stroke::new(color, width)),
-        });
+        frame.alert = Some(Stroke::new(color, if hud.blink { 6. } else { 3. }));
     }
 }
 fn exit_panel(

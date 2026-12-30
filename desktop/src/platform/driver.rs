@@ -320,6 +320,10 @@ impl Driver {
             "set" => app.set(name, op["value"].clone()),
             "down" => app.event(Event::Down(p), t),
             "cancel" => app.event(Event::Cancel, t),
+            "reducedMotion" => {
+                app.view.set_reduced_motion(op["value"] == true);
+                app.redraw = true;
+            }
             "click" => {
                 app.event(Event::Down(p), t);
                 app.event(Event::Up(p), t);

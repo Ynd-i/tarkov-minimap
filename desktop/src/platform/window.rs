@@ -34,6 +34,7 @@ pub(super) enum Event {
     Up(Point),
     Right(Point),
     Cancel,
+    SettingsChanged,
     Hover(Option<Point>),
     Wheel(Point, f64),
     Key(u16, bool, bool, bool),
@@ -164,6 +165,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             set_bounds(hwnd, *(lp.0 as *const RECT));
             post(Event::Resize);
         }
+        WM_SETTINGCHANGE => {
+            post(Event::SettingsChanged);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         WM_DISPLAYCHANGE => {
             let mut r = RECT::default();
             if !IsIconic(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() {
@@ -258,6 +263,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)
+}
+
+pub(super) fn reduced_motion() -> bool {
+    let mut enabled = BOOL(1);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::addr_of_mut!(enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && !enabled.as_bool()
+    }
 }
 
 pub(super) fn messages(wait: u32) -> VecDeque<Event> {

@@ -195,6 +195,7 @@ pub struct MapView {
     pin: Option<String>,
     tracked: Option<usize>,
     near: Near,
+    reduced_motion: bool,
     squad: Squad,
 }
 
@@ -325,6 +326,10 @@ impl MapView {
         self.squad.update(peers, map, now);
     }
 
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+    }
+
     /// The caller can cache text widths for the lifetime of a DirectWrite
     /// font collection. Paint at 1 Hz when idle and faster while animating.
     pub fn frame(
@@ -351,7 +356,7 @@ impl MapView {
         hud.friends_tip = squad.tip;
         let mut frame = Frame {
             camera: self.camera(),
-            animating: zooming || squad.moving || hud.blink,
+            animating: zooming || squad.moving || (hud.blink && !self.reduced_motion),
             hud,
             ..Default::default()
         };

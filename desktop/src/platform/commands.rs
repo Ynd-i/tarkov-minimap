@@ -388,6 +388,10 @@ impl App<'_> {
             Event::Quit => self.quit = true,
             Event::Show => self.show(true),
             Event::Paint => self.redraw = true,
+            Event::SettingsChanged => {
+                self.view.set_reduced_motion(window::reduced_motion());
+                self.redraw = true;
+            }
             Event::Move => self.timers.placement = t + 400,
             Event::Resize => {
                 if self.window.resize() {

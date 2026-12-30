@@ -67,7 +67,18 @@ $steps=@'
   {"type":"hover","x":310,"y":200},
   {"type":"capture","name":"cancelled"},
   {"type":"photo","file":"2026-12-30[10-18]_180, 4, -40_0, 0, 0, 1_0.png","wait":550},
-  {"type":"samples","value":[{"ago":400},{"mask":1,"ago":300},{"mask":0}],"wait":150}
+  {"type":"samples","value":[{"ago":400},{"mask":1,"ago":300},{"mask":0}],"wait":150},
+  {"type":"capture","name":"tap"},
+  {"type":"reducedMotion","value":true},
+  {"type":"command","name":"routePick","args":["5b4795fb86f7745876267770","in"]},
+  {"type":"command","name":"routeHere","args":[]},
+  {"type":"photo","file":"2026-12-30[10-19]_170.8, 4, 172_0, 0, 0, 1_0.png"},
+  {"type":"capture","name":"near"},
+  {"type":"click","x":272,"y":15},
+  {"type":"capture","name":"nearSettings"},
+  {"type":"click","x":172,"y":15},
+  {"type":"capture","name":"nearQuests"},
+  {"type":"key","vk":27,"wait":12050}
 ]
 '@
 [IO.File]::WriteAllText("$dir\steps.json",$steps)
@@ -101,5 +112,16 @@ if ($states.floor.floor -ne 0 -or [Math]::Abs($states.rotated.camera.theta) -lt 
 if (@($states.squad.markers|Where-Object kind -EQ 'friend').Count -ne 2) {throw 'Squad markers missing'}
 if (!$states.locked.compact -or $states.final.compact -or $states.final.map.key -ne 'customs') {throw 'Lock or return to raid failed'}
 if (!$states.unlocked.following -or !$states.cancelled.following) {throw 'An interrupted drag panned the map'}
-if ([math]::Abs($states.final.player.z + 40) -lt 0.1) {throw 'The last movement tick was lost after a queued key release'}
+if ([math]::Abs($states.tap.player.z + 40) -lt 0.1) {throw 'The last movement tick was lost after a queued key release'}
+if ($states.nearSettings.panel -ne 'Settings' -or $states.nearQuests.panel -ne 'Quests') {throw 'Missing panel during alert'}
+foreach ($name in 'near','nearSettings','nearQuests','final') {
+    $initial=$name -ne 'final'
+    if (!$states[$name].hud.near -or $states[$name].hud.blink -ne $initial) {throw "Unexpected alert state in $name"}
+    $image=[Drawing.Bitmap]::new("$dir\$name.png")
+    try {
+        $gold=[Drawing.Color]::FromArgb(255,210,63).ToArgb()
+        if ($image.GetPixel(170,1).ToArgb() -ne $gold -or $image.GetPixel(170,370).ToArgb() -ne $gold -or
+            ($image.GetPixel(4,170).ToArgb() -eq $gold) -ne $initial) {throw "Wrong color, height or width for $name alert"}
+    } finally { $image.Dispose() }
+}
 Write-Output "Passed $($states.Count) native UI captures. Images and metadata in $dir"

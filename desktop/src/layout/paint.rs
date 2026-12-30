@@ -223,11 +223,23 @@ pub struct Frame {
     pub hits: Vec<Hit>,
     pub markers: Vec<Marker>,
     pub hud: Hud,
+    /// The objective alert surrounds the whole window, including open panels.
+    pub alert: Option<Stroke>,
     /// True if another animation frame is needed before the next timer tick.
     pub animating: bool,
 }
 
 impl Frame {
+    pub fn alert_border(&self, size: Point) -> Option<Paint> {
+        let stroke = self.alert?;
+        Some(Paint::Rect {
+            rect: Rect::new(0., 0., size.x, size.y).expand(-stroke.width / 2.),
+            radius: 0.,
+            fill: None,
+            stroke: Some(stroke),
+        })
+    }
+
     pub fn hit(&self, p: Point) -> Option<&Hit> {
         self.hits.iter().rev().find(|h| h.rect.contains(p))
     }

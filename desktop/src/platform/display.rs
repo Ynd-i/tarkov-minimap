@@ -7,7 +7,7 @@ use super::{
 use crate::{
     imagery::{tiles::Cache, Pixels},
     layout::{Frame, Kind, MapView, Point, Rect},
-    panels::{PanelFrame, Panels},
+    panels::{Panel, PanelFrame, Panels},
     session::Session,
 };
 use serde_json::{json, Value};
@@ -230,6 +230,7 @@ impl Display {
         let frame = view.frame(time, opened, hover, |s, f| self.device.measure(s, f));
         let same_map = self.scene.ready()
             && frame.camera == self.frame.camera
+            && frame.alert == self.frame.alert
             && frame.paint == self.frame.paint;
         self.frame = frame;
         if let Some(camera) = self.frame.camera {
@@ -291,10 +292,16 @@ impl Display {
 
         self.device.begin();
         self.device.push_clip(stage);
-        if let Some(camera) = self.frame.camera {
-            self.device.background(&self.scene, &camera, origin);
+        if matches!(panels.open(), Some(Panel::Quests | Panel::Settings)) {
+            // These panels fill the stage. Consume the map layer without
+            // drawing any of the tiles or markers underneath.
+            self.device.paint(&[], origin)?;
+        } else {
+            if let Some(camera) = self.frame.camera {
+                self.device.background(&self.scene, &camera, origin);
+            }
+            self.device.paint(&self.frame.paint, origin)?;
         }
-        self.device.paint(&self.frame.paint, origin)?;
         if opened {
             self.device.paint(&self.panels.paint, origin)?;
             for icon in &self.panels.icons {
@@ -319,6 +326,9 @@ impl Display {
         }
         self.device.pop_clip();
         self.device.paint(&self.chrome.paint, Point::default())?;
+        if let Some(border) = self.frame.alert_border(size) {
+            self.device.paint(&[border], Point::default())?;
+        }
         let tip = pointer
             .at
             .filter(|_| time - pointer.since >= 500)

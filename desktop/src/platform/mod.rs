@@ -197,6 +197,7 @@ impl<'a> App<'a> {
             frames: 0,
             zooms: 0,
         };
+        app.view.set_reduced_motion(window::reduced_motion());
         app.window.style(&app.session.profile.settings);
         if !options.isolated {
             let tray = app.window.add_tray();
