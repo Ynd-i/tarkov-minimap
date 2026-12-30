@@ -381,6 +381,38 @@ the top of the object. Later steps use the same height as the initial fix.
 Static surfaces can be incomplete or overlap, and a camera fix can select
 a different surface from a log correction at the same X/Z.
 
+### Test the wall guide without an export
+
+Run `npm run test:guidance` for all synthetic cases. Use
+`npm run test:guidance -- --case door-blocked` to walk through an open door
+that the map shows as closed. Compare it with `--case door-clear` on the same
+path. For the full results, run `npm run --silent test:guidance -- --json`.
+
+The [experiment](scripts/lab/guidance-check.js) drives two trackers with
+identical inputs. The [world](scripts/lab/world.js) moves the player against
+its own obstacles. Only the guided tracker gets the proposed wall triangles.
+It uses TGEO vertex precision, the camera height check and the same bounded
+correction as indexed replay.
+Each ten-second route starts with a known position. Later screenshots arrive
+300 ms after capture, at intervals of either one or ten seconds.
+
+- **Mean** compares horizontal error in metres with keys alone and with
+  guidance. Positive **saved** values mean the guide reduced the error.
+  Each frame represents 50 ms of the same walk. The counts measure time
+  spent better, within 1 cm of a tie, or worse.
+- **Worst** shows the largest guided error and its time. **Max shift** shows
+  how far the guide moved the marker relative to the ordinary estimate.
+  The 1.5 m limit applies only to that shift.
+- **Hit/map/fix** counts intervals with a predicted contact, intervals with
+  usable guidance, and all intervals between fixes. A clear floor counts
+  as usable even when the map omits a wall. The JSON reports errors just
+  before each correction as separate means.
+
+With ten seconds between fixes, the false door can shift the marker by
+1.5 m and release it before the next screenshot. A check at that screenshot
+alone misses the error. These trials test the guide on synthetic surfaces.
+Use independent raid recordings to assess a real map.
+
 ### Check player starts against the export
 
 With the indexes built, run the following in the source checkout.
