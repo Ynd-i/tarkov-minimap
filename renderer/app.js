@@ -138,7 +138,6 @@
     const left = r && r.clockEnd && inRaid() && S.settings.show.clock !== false ? r.clockEnd - Date.now() : NaN;
     if (!(left > -60000 && left < 3 * 3600000)) {
       box.hidden = true;
-      view.setClockSize(0, 0);
       return;
     }
     const s = Math.max(0, Math.floor(left / 1000));
@@ -147,7 +146,6 @@
     box.classList.toggle('soon', s < 600 && s >= 300);
     box.classList.toggle('late', s < 300);
     box.hidden = false;
-    view.setClockSize(box.offsetWidth + 4, box.offsetHeight + 1);
   }
   function raidHere() {
     return S.raid && S.map.key && S.raid.key === S.map.key && S.map.key === S.map.detectedKey ? S.raid : null;
@@ -223,6 +221,8 @@
   async function loadMap() {
     const seq = ++S.loadSeq;
     const key = S.map.key;
+    updateAge();
+    updateClock();
     $('map-name').textContent = key ? mapName(key) : 'No map';
     if (!key) { S.bundle = null; view.setMap(null); updateHint(); return; }
     const [bundle, quests] = await Promise.all([mm.getMap(key), mm.getQuests()]);
@@ -369,33 +369,22 @@
   function questItems() { return view.items.filter((it) => it.kind === 'quest' && !it.faded); }
 
   // The others in the group, on the map when they are in a raid on it.
-  const FRIEND_COLOURS = ['#7dff6a', '#ffd84a', '#c58bff', '#ff9b4a', '#6ad1ff'];
-  const CLOSE_M = 40;   // this near: the name is flagged, so nobody shoots at a friend
+  const squad = new window.MMFriends.Squad();
   function updateFriends() {
     const all = (S.friends || []).slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
-    const p = playerHere();
-    const now = Date.now();
-    const here = [];
-    all.forEach((f, i) => {
-      if (!f.inRaid || f.x == null || f.map !== S.map.key || !S.bundle) return;
-      const d = p ? Math.hypot(f.x - p.x, f.z - p.z) : null;
-      here.push({
-        id: f.id, x: f.x, y: f.y, z: f.z, yaw: f.yaw, vx: f.vx, vz: f.vz, at: f.at, r: f.r, colour: FRIEND_COLOURS[i % FRIEND_COLOURS.length],
-        stale: now - f.seen > 12000, close: d != null && d <= CLOSE_M,
-        label: f.name + (d != null ? ' ' + Math.round(d) + ' m' : ''),
-      });
-    });
+    const here = squad.markers(all, S.bundle && S.map.key, playerHere(), Date.now());
     view.setFriends(here);
     const party = (S.status || {}).party;
     const el2 = $('st-friends');
     el2.textContent = party && party.on ? (all.length ? all.length + (all.length === 1 ? ' friend' : ' friends') : 'no friend online') : '';
-    el2.title = all.map((f) => f.name + (f.inRaid ? (f.map === S.map.key ? ' \u2013 on this map' : ' \u2013 in another raid') : ' \u2013 not in a raid')).join('\n');
+    el2.title = all.map(f => here.find(m => m.id === f.id)?.label ||
+      f.name + (!f.inRaid ? ' · not in a raid' : f.map !== S.map.key ? ' · in another raid' : ' · waiting for position')).join('\n');
   }
 
   // This raid's exits, nearest first, in the corner of the map.
   function updateExitList() {
     const box = $('exit-list'), strip = $('exit-strip');
-    const none = () => { box.hidden = true; strip.hidden = true; view.setAvoid(null); view.setInsetBottom(0); };
+    const none = () => { box.hidden = true; strip.hidden = true; };
     const r = raidHere();
     // a hint says something is wrong: that comes first
     if (!inRaid() || S.settings.exitList === false || S.settings.myExits === false || !$('hint').hidden || !$('panel-quests').hidden || !$('panel-settings').hidden) return none();
@@ -420,14 +409,8 @@
     const cx = m.left + m.width / 2, cy = m.top + m.height / 2;
     const gap = Math.hypot(Math.max(b.left - cx, 0, cx - b.right), Math.max(b.top - cy, 0, cy - b.bottom));
     const share = (b.width * b.height) / Math.max(1, m.width * m.height);
-    if (S.settings.exitBox === true && share <= 0.12 && gap >= 90) { // the box of text only when asked for: the line at the bottom otherwise
-      // arrows on the window edge go around the list, not under it
-      view.setInsetBottom(0);
-      view.setAvoid({ x0: Math.round(b.left - m.left), y0: Math.round(b.top - m.top), x1: Math.round(b.right - m.left), y1: Math.round(b.bottom - m.top) });
-      return;
-    }
+    if (S.settings.exitBox === true && share <= 0.12 && gap >= 90) return;
     box.hidden = true;
-    view.setAvoid(null);
     strip.textContent = '';
     strip.hidden = false;
     const me = p ? view.screenOf(p.x, p.z) : null;
@@ -443,7 +426,16 @@
       strip.appendChild(cell);
       if (strip.scrollWidth > strip.clientWidth + 1) { strip.removeChild(cell); break; } // no room for more
     }
-    view.setInsetBottom(16);
+  }
+
+  function reserveMapSpace() {
+    const map = $('map').getBoundingClientRect();
+    const panel = $('hint').hidden ? $('exit-list') : $('hint');
+    const b = panel.hidden ? null : panel.getBoundingClientRect();
+    const strip = $('exit-strip');
+    const bottom = strip.hidden ? 0 : Math.ceil(map.bottom - strip.getBoundingClientRect().top);
+    view.setOverlays($('raid-info').getBoundingClientRect(), bottom,
+      b && { x0: b.left - map.left, y0: b.top - map.top, x1: b.right - map.left, y1: b.bottom - map.top });
   }
 
   function updateTarget() {
@@ -543,11 +535,19 @@
 
   function updateAge() {
     const p = playerHere();
-    const a = $('st-age');
-    if (!p) { a.textContent = ''; a.className = 'st-age'; return; }
-    const sec = Math.max(0, Math.round((Date.now() - p.t) / 1000));
+    const a = $('st-age'), fix = $('raid-fix');
+    const sec = Number.isFinite(p?.t) && p.t > 0 ? Math.floor((Date.now() - p.t) / 1000) : -1;
+    if (sec < 0) { a.textContent = ''; a.className = 'st-age'; fix.hidden = true; return; }
+    const fresh = sec < 45;
     a.textContent = sec < 60 ? sec + 's ago' : sec < 3600 ? Math.floor(sec / 60) + 'm ago' : Math.floor(sec / 3600) + 'h ago';
-    a.className = 'st-age ' + (sec < 45 ? 'fresh' : sec < 180 ? 'old' : 'stale');
+    a.className = 'st-age ' + (fresh ? 'fresh' : sec < 180 ? 'old' : 'stale');
+
+    const radius = Number.isFinite(p.r) ? p.r : 0;
+    fix.hidden = !inRaid() || !S.settings.locked || S.settings.compact === false || (fresh && radius < 10);
+    if (fix.hidden) return;
+    const age = sec < 60 ? sec + 's' : Math.floor(sec / 60) + 'm ' + sec % 60 + 's';
+    const text = 'Fix ' + age + ' ago' + (radius >= 0.5 ? ' · ring ' + Math.round(radius) + ' m' : '');
+    if (fix.textContent !== text) fix.textContent = text;
   }
 
   function updateHint() {
@@ -580,7 +580,7 @@
     } else if (S.bundle && st.facing && st.facing.on && st.facing.helper === 'listening' && !st.facing.calibrated) {
       text = 'Live facing: turn a quarter turn, then take a second screenshot';
     }
-    h.textContent = text;
+    if (h.textContent !== text) h.textContent = text;
     h.hidden = !text;
     h.classList.toggle('bad', bad);
   }
@@ -1228,7 +1228,8 @@
       else if (e.key === '+' || e.key === '=') view.zoomBy(1.3);
       else if (e.key === '-') view.zoomBy(1 / 1.3);
     });
-    setInterval(updateAge, 1000);
+    const overlays = new ResizeObserver(reserveMapSpace);
+    for (const id of ['map', 'raid-info', 'hint', 'exit-list', 'exit-strip']) overlays.observe($(id));
   }
 
   async function onEvent(msg) {
@@ -1236,6 +1237,7 @@
       case 'settings':
         S.settings = msg.settings;
         applySettings();
+        updateClock();
         route.drawLine();
         rebuildItems();
         updateStatus();
@@ -1254,6 +1256,7 @@
         S.trail = msg.trail || [];
         S.live = [];
         view.setPlayer(playerHere(), playerHere() ? S.trail : [], S.live);
+        if (S.friends.length) updateFriends();
         updateTarget();
         updateStatus();
         if (!$('panel-quests').hidden && S.tab === 'map') renderMapQuests();
@@ -1352,7 +1355,7 @@
     S.pack = init.pack || null;
     S.look = !!init.look;
     setInterval(indoorCheck, 500);
-    setInterval(updateClock, 1000);
+    setInterval(() => { updateClock(); updateAge(); }, 1000);
     setInterval(() => route.nearCheck(), 1000);
     document.addEventListener('pointermove', (e) => {
       if (e.screenX !== pointerAt.x || e.screenY !== pointerAt.y) { pointerAt.x = e.screenX; pointerAt.y = e.screenY; pointerAt.t = Date.now(); }

@@ -715,10 +715,20 @@ walking straight on), and between messages the marker goes on moving at the spee
 replay of two recorded raids the marker was typically 0.1 m from where the friend's own minimap had
 them; measured from one PC the relays took about 30 ms, between two homes that will be more
 (Settings > Friends shows it). That is about how live it is, not how exact:
-it follows the friend's own estimate, errors included. Friends appear as coloured dots
-with their view cone, name and distance; within 40 m the name becomes a solid tag. A friend's dot
-is as exact as that friend's minimap, typically a few metres, sometimes more: it tells you a friend
-is near, not which of two figures he is.
+it follows the friend's own estimate, errors included.
+
+Each friend has a local tag such as **M1** beside their name. Look for the same tag and colour on
+the edge arrow when they move out of view. These numbers stay with connected friends as others
+join or leave. Other PCs can assign different numbers. A solid name tag means the friend is
+within 40 m horizontally. ▲ and ▼ mean their reported height is more than 3 m above or below
+yours. Slopes and old height readings can make this misleading.
+
+If the last update showed movement, the marker becomes hollow after two seconds without
+a current report. The limit is 12 seconds for stationary friends and older versions that
+send no velocity. A hollow marker shows the last reported position and its age. If a
+friend starts moving during a signal gap, the map cannot tell until the next report.
+After a minute of silence the friend disappears. Even a fresh marker can be several
+metres off. Confirm who you see in the game.
 
 The messages go through three public relay servers (`broker.emqx.io`, `broker.hivemq.com`,
 `test.mosquitto.org`) and are encrypted with a key made from the code, so the relays and anyone
@@ -766,9 +776,14 @@ in view; a hollow arrow is an exit that asks for something (money, a flare). On 
 numbers are not typed in yet, the exits are one thin line at the bottom instead (arrow, short
 name, metres; usable exits first). A dashed line points to your current destination.
 Open Quests to read the objective details. Place names appear one zoom step closer
-than the raid view. The time left in the raid is in the top right corner (yellow under ten
-minutes, red under five); it comes from the raid clock the game writes to its log when the raid
-starts.
+than the raid view. The clock in the top right corner shows the time left in the raid.
+It turns yellow below ten minutes and red below five.
+
+On the locked compact map, **Fix** shows how long ago the minimap last received your
+position. It appears after 45 seconds or when the dashed ring reaches a radius of 10 m.
+The ring size estimates how far your marker may have drifted. Take an in-game screenshot
+to update your position. The reminder works even if you hide the raid clock.
+
 The mouse wheel zooms only when the pointer was really moved over the window, never while the game
 has the mouse (otherwise wheel turns meant for the game zoom the map out).
 Yellow diamonds are quest places, green dots your exits as a PMC, orange Scav exits, blue co-op

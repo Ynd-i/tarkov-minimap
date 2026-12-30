@@ -7,7 +7,8 @@
   const PPM_MAX = 16;          // closest zoom: pixels per metre
   const FOLLOW_SPAN_M = 240;   // default zoom shows about this many metres across
   const PLACE_SPAN_M = 120;    // "zoomed in": the window shows less than this many metres across
-  const LABEL_FONT = '600 10px "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif';
+  const FONT = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif';
+  const LABEL_FONT = '600 10px ' + FONT;
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -388,19 +389,17 @@
       this.layout();
     }
 
-    // The others in the group: [{ id, name, x, y, z, yaw (degrees or null), r, stale, colour }]
     setFriends(list) {
       const now = Date.now();
       const old = new Map(this.friends.map((f) => [f.id, f]));
       this.friends = (list || []).map((f) => Object.assign({}, f));
       if (!this.proj) { this.friendsEl.textContent = ''; return; }
-      let others = false; // somebody came or went
+      let changed = false;
       for (const f of this.friends) {
         const o = old.get(f.id);
         old.delete(f.id);
-        if (o && o.el) { f.el = o.el; f.glide = o.glide; f.svg = o.svg; f.fov = o.fov; f.name = o.name; f.ring = o.ring; } else {
-          others = true;
-          f.glide = new MMGlide.Glide();
+        if (o && o.el) { f.el = o.el; f.svg = o.svg; f.fov = o.fov; f.name = o.name; f.ring = o.ring; } else {
+          changed = true;
           f.el = el('div', 'mm-friend');
           f.el.innerHTML = '<svg viewBox="-12 -12 24 24" width="26" height="26"><path class="mm-ffov" d="M0 0 L-17 -22 A28 28 0 0 1 17 -22 Z"/><circle class="mm-fdot" r="5.2"/></svg>';
           f.svg = f.el.firstChild; f.fov = f.svg.firstChild;
@@ -408,10 +407,17 @@
           f.el.appendChild(f.name);
           this.friendsEl.appendChild(f.el);
         }
-        f.glide.set(f, now);
+        if (o && (o.stale !== f.stale || o.close !== f.close)) changed = true;
         f.el.className = 'mm-friend' + (f.stale ? ' stale' : '') + (f.close ? ' close' : '');
         f.el.style.setProperty('--fc', f.colour);
-        if (f.name.textContent !== f.label) f.name.textContent = f.label;
+        if (o && o.label === f.label && o.edge === f.edge && o.close === f.close) {
+          f.labelWidth = o.labelWidth; f.shortWidth = o.shortWidth;
+        } else {
+          this.measure.font = '700 ' + (f.close ? '11.5' : '10') + 'px ' + FONT;
+          const width = text => Math.ceil(this.measure.measureText(text).width) + (f.close ? 10 : 2);
+          f.labelWidth = width(f.label); f.shortWidth = width(f.edge);
+          this.measure.font = LABEL_FONT;
+        }
         f.fov.style.display = f.yaw == null ? 'none' : '';
         if (f.r > 3) {
           if (!f.ring) { f.ring = svgEl('circle', 'mm-friend-ring'); this.friendRings.appendChild(f.ring); }
@@ -419,11 +425,13 @@
           f.ring.style.stroke = f.colour;
         } else if (f.ring) { f.ring.remove(); f.ring = null; }
       }
-      for (const o of old.values()) { if (o.el) o.el.remove(); if (o.ring) o.ring.remove(); others = true; }
+      for (const o of old.values()) { if (o.el) o.el.remove(); if (o.ring) o.ring.remove(); changed = true; }
       this.placeFriends();
       this.runFriends();
-      // messages can come ten times a second, the arrows at the window edge need not
-      if (others || now - (this.friendEdgesAt || 0) > 250) { this.friendEdgesAt = now; this.drawEdges(); }
+      if (changed || (this.friends.length && now - (this.friendEdgesAt || 0) > 250)) {
+        this.friendEdgesAt = now;
+        this.placeLabels();
+      }
     }
 
     // Puts every friend where they are taken to be right now.
@@ -431,8 +439,7 @@
       if (!this.proj) return;
       const now = Date.now();
       for (const f of this.friends) {
-        const at = f.glide && f.glide.at(now);
-        if (!at) continue;
+        const at = f.glide ? f.glide.at(now) : f;
         const p = this.proj.project(at.x, at.z);
         f.u = p[0]; f.v = p[1];
         f.el.style.left = f.u * this.s + 'px';
@@ -446,10 +453,46 @@
       }
     }
 
+    markerInView(p, w, bottom) {
+      if (p.x < 0 || p.x > w || p.y < 0 || p.y > bottom) return false;
+      if (!this.player || this.opts.show?.edges === false) return true;
+      if (p.y < this.infoHeight && p.x > w - this.infoWidth) return false;
+      const b = this.avoid;
+      return !b || p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
+    }
+
+    placeFriendNames(placed, w, h) {
+      const bottom = h - (this.insetBottom || 0);
+      for (const f of this.friends) {
+        const p = this.toScreen(f.u, f.v);
+        f.screen = this.markerInView(p, w, bottom) ? p : null;
+        if (f.screen) placed.push({ x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 });
+      }
+      for (const f of this.friends) {
+        const p = f.screen;
+        if (!p) { f.name.hidden = true; continue; }
+        let box = MMFriends.nameBox(p, f.labelWidth, w, bottom, placed);
+        const label = box ? f.label : f.edge;
+        if (!box) box = MMFriends.nameBox(p, f.shortWidth, w, bottom, placed);
+        f.name.hidden = !box;
+        if (!box) continue;
+        placed.push(box);
+        if (f.name.textContent !== label) f.name.textContent = label;
+        const dx = Math.round((box.x0 + box.x1) / 2 - p.x), dy = Math.round(box.y0 - p.y);
+        f.name.style.transform = 'rotate(var(--unrot, 0deg)) translate(calc(-50% + ' + dx + 'px), ' + dy + 'px)';
+      }
+    }
+
     // Keeps them moving, thirty times a second, for as long as one of them is.
     runFriends() {
       if (this.friendTimer || !this.friends.some((f) => f.glide && f.glide.moving(Date.now()))) return;
-      this.friendTimer = setTimeout(() => { this.friendTimer = 0; this.placeFriends(); this.runFriends(); }, 33);
+      this.friendTimer = setTimeout(() => {
+        this.friendTimer = 0;
+        if (!this.proj || !this.friends.length) return;
+        this.placeFriends();
+        if (!this.liveFrame) this.placeLabels();
+        this.runFriends();
+      }, 33);
     }
 
     // The quest route: a line through these places ([[x, z], ...]), or none.
@@ -588,13 +631,7 @@
       this.player = Object.assign({}, this.player, { x, z, r });
       this.placePlayer();
       if (this.opts.follow) { const p = this.proj.project(x, z); this.cu = p[0]; this.cv = p[1]; }
-      if (this.liveFrame) return;
-      this.liveFrame = requestAnimationFrame(() => {
-        this.liveFrame = 0;
-        this.applyTransform();
-        const now = Date.now();
-        if (now - (this.liveTidy || 0) > 250) { this.liveTidy = now; this.declutter(); }
-      });
+      this.requestTransform();
     }
 
     // Facing between screenshots: only the arrow turns (and the map, in heading-up mode).
@@ -608,12 +645,14 @@
       this.playerEl.classList.remove('no-heading');
       if (!this.opts.rotate) return;
       this.theta = -Math.PI / 2 - ang;
+      this.requestTransform();
+    }
+
+    requestTransform() {
       if (this.liveFrame) return;
       this.liveFrame = requestAnimationFrame(() => {
         this.liveFrame = 0;
         this.applyTransform();
-        const now = Date.now();
-        if (now - (this.liveTidy || 0) > 250) { this.liveTidy = now; this.declutter(); }
       });
     }
 
@@ -747,13 +786,6 @@
       if (this.opts.follow) this.zoomTo(this.followPpm || this.defaultFollowPpm()); else this.spanDue = true;
     }
 
-    // Space at the bottom of the view taken by the line of exits.
-    setInsetBottom(px) {
-      if (px === (this.insetBottom || 0)) return;
-      this.insetBottom = px;
-      if (this.proj) this.drawEdges();
-    }
-
     // Where a game position is in the view, in pixels; null without a map.
     screenOf(x, z) {
       if (!this.proj) return null;
@@ -761,19 +793,12 @@
       return this.toScreen(p[0], p[1]);
     }
 
-    // A box lying over the map (in view pixels) that edge arrows must not hide under; null for none.
-    setAvoid(rect) {
-      const same = (!rect && !this.avoid) || (rect && this.avoid && rect.x0 === this.avoid.x0 && rect.y0 === this.avoid.y0 && rect.x1 === this.avoid.x1 && rect.y1 === this.avoid.y1);
-      if (same) return;
-      this.avoid = rect || null;
-      if (this.proj) this.drawEdges();
-    }
-
-    // The raid clock is the only overlay along the top edge.
-    setClockSize(width, height) {
-      if (width === this.clockWidth && height === this.clockHeight) return;
-      this.clockWidth = width; this.clockHeight = height;
-      if (this.proj) this.drawEdges();
+    setOverlays({ width, height }, bottom, panel) {
+      this.infoWidth = width ? Math.ceil(width) + 4 : 0;
+      this.infoHeight = height ? Math.ceil(height) + 1 : 0;
+      this.insetBottom = bottom;
+      this.avoid = panel;
+      if (this.proj) this.placeLabels();
     }
 
     zoomBy(factor, px, py) {
@@ -844,7 +869,6 @@
       this.placeFriends();
 
       this.applyTransform();
-      this.declutter();
     }
 
     // Pan / rotation only.
@@ -858,7 +882,12 @@
       const vis = this.visibleRect();
       this.baseTiles.update(vis, this.s);
       this.floorTiles.update(vis, this.s);
+      this.placeLabels();
+    }
+
+    placeLabels() {
       this.drawEdges();
+      this.declutter();
     }
 
     // Hide labels that would sit on top of a more important one.
@@ -871,6 +900,14 @@
         placed.push({ x0: sp.x - 9, x1: sp.x + 9, y0: sp.y - 9, y1: sp.y + 9 });
       }
       const W = this.w, H = this.h;
+      placed.push(...(this.edgeBoxes || []));
+      const bottom = H - (this.insetBottom || 0);
+      const info = this.infoWidth && { x0: W - this.infoWidth, y0: 0, x1: W, y1: this.infoHeight };
+      if (info) placed.push(info);
+      const fits = b => b.x0 >= 0 && b.x1 <= W && b.y0 >= 0 && b.y1 < bottom &&
+        !(info && b.x1 > info.x0 && b.y0 < info.y1);
+      const free = (b, own) => !placed.some(q => q !== own &&
+        b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0);
       // names keep clear of the markers themselves, not only of each other
       for (const it of this.items) {
         if (it.kind === 'place' || (it.kind === 'spawn' && !this.def.grid) || (it.el && it.el.classList.contains('off'))) continue;
@@ -879,6 +916,7 @@
         it.box = { x0: sp.x - 6, x1: sp.x + 6, y0: sp.y - 6, y1: sp.y + 6 };
         placed.push(it.box);
       }
+      if (this.friends.length) this.placeFriendNames(placed, W, H);
       const order = this.items.filter((it) => it.lbl).sort((a, b) => a.prio - b.prio);
       for (const it of order) {
         const wanted = it === this.target ||
@@ -886,69 +924,72 @@
             : it.kind === 'place' ? show.labels !== false && !it.off && (!this.opts.placeZoom || this.zoomedIn())
             : it.kind === 'pack' ? true
             : show.extractLabels !== false);
-        let hide = !wanted, up = false, dx = 0, side = 0;
-        let gridTop = '';
+        const sp = wanted && this.toScreen(it.u, it.v);
+        let hide = !wanted || !this.markerInView(sp, W, bottom), up = false, dx = 0;
+        let labelTop = '';
         if (!hide) {
-          const sp = this.toScreen(it.u, it.v);
           const half = it.lblW / 2 + 2;
           // a name whose marker is in view is pushed back in from the window's edge
-          if (sp.x >= 0 && sp.x <= W && sp.y >= 0 && sp.y <= H && 2 * half < W - 4) {
+          if (2 * half < W - 4) {
             if (sp.x - half < 2) dx = 2 - (sp.x - half); else if (sp.x + half > W - 2) dx = W - 2 - (sp.x + half);
           }
           // under the marker, or above it when that spot is taken
-          const tops = it.kind === 'place' ? [sp.y - 7] : [sp.y + 8, sp.y - 21];
-          // no room below inside the window (the bottom edge, the line of exits): above first
-          if (tops.length > 1 && tops[0] + 14 > H - (this.insetBottom || 0) - 1) tops.reverse();
+          const exit = it.kind === 'extract' || it.kind === 'transit';
+          const below = exit ? 5 : it === this.target && it.kind === 'quest' ? 11 : 8;
+          const tops = it.kind === 'place' ? [sp.y - 7] : [sp.y + below, sp.y - 21];
+          if (exit && info && sp.x + half > info.x0 && sp.y - 21 < info.y1) tops.push(sp.y + 21);
           // On the grid, a boss or a start can be almost on top of an exit.
-          const gridLabel = this.def.grid && (it.kind === 'extract' || it.kind === 'transit');
+          const gridLabel = this.def.grid && exit;
           if (gridLabel && sp.y >= 32) tops.push(sp.y - 31);
-          let r = null;
+          let r = null, fallback = null;
           for (const y of tops) {
             for (const shift of gridLabel ? [0, -12, 12, -24, 24] : [0]) {
               const x = sp.x + dx + shift;
               const c = { x0: x - half, x1: x + half, y0: y, y1: y + 14 };
-              if (shift && (c.x0 < 2 || c.x1 > W - 2)) continue;
-              if (placed.some((q) => q !== it.box && c.x0 < q.x1 && c.x1 > q.x0 && c.y0 < q.y1 && c.y1 > q.y0)) continue;
+              if (!fits(c)) continue;
+              if (!fallback && !shift) fallback = c;
+              if (!free(c, it.box)) continue;
               r = c;
-              up = y < sp.y - 8;
               dx += shift;
-              if (gridLabel) gridTop = Math.round(y - sp.y) + 'px';
               break;
             }
             if (r) break;
           }
-          if (!r && it === this.target) { r = { x0: sp.x - half + dx, x1: sp.x + half + dx, y0: tops[0], y1: tops[0] + 14 }; up = tops[0] < sp.y - 8; }
-          // an exit's number is short and must not be lost next to me: beside the marker, on the side away from me
           if (!r && it.ex) {
-            const me = placed[0], right = !this.player || sp.x >= (me.x0 + me.x1) / 2;
-            r = right ? { x0: sp.x + 8, x1: sp.x + 8 + 2 * half, y0: sp.y - 7, y1: sp.y + 7 } : { x0: sp.x - 8 - 2 * half, x1: sp.x - 8, y0: sp.y - 7, y1: sp.y + 7 };
-            side = right ? 1 : -1;
+            r = MMFriends.nameBox(sp, 2 * half, W, bottom, placed, 14);
+            if (r) {
+              dx = r.x0 + half - sp.x;
+              labelTop = Math.round(r.y0 - sp.y) + 'px';
+            }
+          }
+          if (!r && (it.ex || it === this.target)) r = fallback;
+          if (r) {
+            up = r.y0 < sp.y - 8;
+            if (gridLabel || r.y0 > sp.y + below) labelTop = Math.round(r.y0 - sp.y) + 'px';
           }
           if (r) placed.push(r); else hide = true;
         }
-        if (this.def.grid) it.lbl.style.top = gridTop;
+        if (it.lbl.style.top !== labelTop) it.lbl.style.top = labelTop;
         it.lbl.classList.toggle('mm-hide', hide);
         it.lbl.classList.toggle('mm-up', up && !hide);
-        it.lbl.classList.toggle('mm-side', !!side && !hide);
-        it.lbl.style.transform = side && !hide ? 'translate(' + (side > 0 ? '10px' : 'calc(-100% - 10px)') + ', -13px)'
-          : dx && !hide ? 'translateX(calc(-50% + ' + Math.round(dx) + 'px))' : '';
+        it.lbl.style.transform = dx && !hide ? 'translateX(calc(-50% + ' + Math.round(dx) + 'px))' : '';
       }
     }
 
     // Arrows on the window edge for quest places that are outside the view.
     drawEdges() {
       this.edgesEl.textContent = '';
+      const placed = this.edgeBoxes = [];
+      if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
       const show = this.opts.show || {};
       if (!this.player || show.edges === false) return;
       const W = this.w, H = this.h, pad = 15;
-      const clockHeight = this.clockHeight || 0, clockWidth = this.clockWidth || 0;
       const bottom = H - (this.insetBottom || 0);
-      const top = pad + clockHeight, bot = bottom - pad;
+      const top = pad + (this.infoHeight || 0), bot = bottom - pad;
       const pp = this.proj.project(this.player.x, this.player.z);
       const from = this.toScreen(pp[0], pp[1]);
       const cx = clamp(from.x, pad, W - pad), cy = clamp(from.y, top, bot);
-      const seen = (sp) => sp.x >= 0 && sp.x <= W && sp.y >= 0 && sp.y <= bottom &&
-        !(sp.y < clockHeight && sp.x > W - clockWidth);
+      const seen = (sp) => this.markerInView(sp, W, bottom);
       const cands = [];
       for (const it of this.items) {
         if ((it.kind !== 'quest' && it.kind !== 'pack') || it.faded) continue;
@@ -967,7 +1008,7 @@
       for (const f of this.friends) {
         const sp = this.toScreen(f.u, f.v);
         if (seen(sp)) continue;
-        cands.push({ it: { kind: 'friend', colour: f.colour }, sp, d: Math.hypot(f.x - this.player.x, f.z - this.player.z) });
+        cands.push({ it: { kind: 'friend', colour: f.colour, edge: f.edge, stale: f.stale }, sp, d: Math.hypot(f.x - this.player.x, f.z - this.player.z) });
       }
       const must = (c) => c.it.kind === 'friend' || c.it.kind === 'pack' || c.it.kind === 'extract' || c.it === this.target;
       const rank = (c) => (c.it.kind === 'friend' ? -3 : c.it.kind === 'pack' ? -2 : c.it.kind === 'extract' ? -1.5 : c.it === this.target ? -1 : 0);
@@ -999,10 +1040,8 @@
         }
         return p.edge === 'left' ? { x0: p.x - 9, x1: p.x + 12 + lw, y0: p.y - 9, y1: p.y + 9 } : { x0: p.x - 12 - lw, x1: p.x + 9, y0: p.y - 9, y1: p.y + 9 };
       };
-      const placed = [];
-      if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
       const free = (b) => !placed.some((q) => b.x0 < q.x1 + 3 && b.x1 > q.x0 - 3 && b.y0 < q.y1 + 2 && b.y1 > q.y0 - 2);
-      if (!this.edgeCtx) { this.edgeCtx = document.createElement('canvas').getContext('2d'); this.edgeCtx.font = '700 9px "Segoe UI Variable Text", "Segoe UI", sans-serif'; }
+      if (!this.edgeCtx) { this.edgeCtx = document.createElement('canvas').getContext('2d'); this.edgeCtx.font = '700 9px ' + FONT; }
       for (const c of shown) {
         const dx = c.sp.x - cx, dy = c.sp.y - cy;
         let t = Infinity;
@@ -1012,7 +1051,7 @@
         const x = cx + dx * t, y = cy + dy * t;
         const isExit = c.it.kind === 'extract';
         const metres = c.d >= 1000 ? (c.d / 1000).toFixed(1) + 'k' : String(Math.round(c.d));
-        const text = (isExit ? 'EX' + c.it.ex + ' ' : '') + metres;
+        const text = c.it.kind === 'friend' ? c.it.edge : (isExit ? 'EX' + c.it.ex + ' ' : '') + metres;
         const lw = Math.ceil(this.edgeCtx.measureText(text).width) + 2;
         // where the bearing meets the frame, as a distance along it
         const q0 = Math.abs(y - fy0) < 0.5 ? x - fx0 : Math.abs(x - fx1) < 0.5 ? fw + (y - fy0) : Math.abs(y - fy1) < 0.5 ? fw + fh + (fx1 - x) : 2 * fw + fh + (fy1 - y);
@@ -1035,10 +1074,14 @@
         const head = svgEl('path');
         head.setAttribute('d', 'M8.5 0 L-6 -6 L-2.5 0 L-6 6 Z'); // points right; clearly longer than wide
         arrow.appendChild(head);
-        if (c.it.kind === 'friend') arrow.style.fill = c.it.colour;
+        if (c.it.kind === 'friend') {
+          e.classList.add('friend');
+          e.classList.toggle('stale', c.it.stale);
+          e.style.setProperty('--fc', c.it.colour);
+        }
         arrow.style.transform = 'rotate(' + (Math.atan2(dy, dx) * 180) / Math.PI + 'deg)';
         // the text: the game's number for an exit, and the metres, on the inner side of the arrow
-        const dist = el('span', null, isExit ? '' : metres);
+        const dist = el('span', null, isExit ? '' : text);
         if (isExit) { dist.appendChild(el('b', null, 'EX' + c.it.ex)); dist.append(' ' + metres); }
         dist.style.transform = p.edge === 'top' ? 'translate(calc(-50% + ' + Math.round(spot.b.lx) + 'px), 9px)'
           : p.edge === 'bottom' ? 'translate(calc(-50% + ' + Math.round(spot.b.lx) + 'px), -20px)'

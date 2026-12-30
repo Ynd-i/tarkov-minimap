@@ -10,6 +10,7 @@ const {
 const { velocityOf } = require('../src/velocity.js');
 const { MotionModel, KEY } = require('../src/motion.js');
 const glide = require('../renderer/glide.js');
+const { Squad, nameBox } = require('../renderer/friends.js');
 
 const tests = [];
 function test(name, fn) { tests.push([name, fn]); }
@@ -388,20 +389,116 @@ test('gliding: on in the same direction, eased over to a correction, and never o
   let last = -1; for (let t = 500; t < 2000; t += 20) { const x = o.at(t).x; assert.ok(x >= last && x <= 3); last = x; } near(last, 3, 0.01);
 });
 
+test('squad tags stay with a peer when another joins, changes map or leaves', () => {
+  const squad = new Squad();
+  const ann = { ...HERE, id: 'b', name: 'Ann', seen: 1 };
+  const ana = { ...ann, id: 'a', name: 'Ana' };
+  const markers = (...peers) => squad.markers(peers, 'woods', null, 2);
+  const [first] = markers(ann);
+  const [second, same] = markers(ana, ann);
+  assert.strictEqual(first.code, 'A1');
+  assert.strictEqual(second.code, 'A2');
+  assert.notStrictEqual(second.colour, first.colour);
+  assert.deepStrictEqual(first, same);
+  assert.deepStrictEqual(markers({ ...ann, map: 'factory' }, ana), [second]);
+  assert.deepStrictEqual(markers(ana), [second]);
+  assert.deepStrictEqual(markers({ ...ana, inRaid: false }, { ...ann, z: null }), []);
+  assert.deepStrictEqual(markers(ann, ana), [first, second]);
+  assert.strictEqual(markers({ ...ann, name: '林木' })[0].code, '林1');
+  assert.strictEqual(markers({ ...ann, name: '🎯' })[0].code, '#1');
+});
+
+test('map and edge show height only with a clear difference and a known reference', () => {
+  const marker = (y, player = { x: 0, y: 1, z: 0 }, x = 40) =>
+    new Squad().markers([{ ...HERE, x, y, z: 0, name: 'Milo', id: 'm', seen: 0 }], 'woods', player, 12000)[0];
+  assert.strictEqual(marker(4.1).label, 'M1 Milo ▲ 40 m');
+  assert.strictEqual(marker(4.1).edge, 'M1▲ 40');
+  assert.strictEqual(marker(4.1, undefined, 1253).edge, 'M1▲ 1.3k');
+  assert.strictEqual(marker(-2.1).edge, 'M1▼ 40');
+  assert.strictEqual(marker(4).close, true);
+  assert.strictEqual(marker(4, undefined, 40.1).close, false);
+  for (const y of [4, -2, null, NaN]) assert.strictEqual(marker(y).edge, 'M1 40');
+  assert.strictEqual(marker(7, { x: 0, y: null, z: 0 }).edge, 'M1 40');
+  assert.strictEqual(marker(7, null).label, 'M1 Milo');
+  assert.strictEqual(marker(7, null).close, false);
+});
+
+test('old fixes lose the current distance, floor, cone and ring until a fresh report arrives', () => {
+  const squad = new Squad();
+  const f = { ...HERE, id: 'a', name: 'Ana', x: 10, y: 5, z: 0, vx: 4, vz: 0, seen: 50000 };
+  const marker = p => squad.markers([p], 'woods', { x: 0, y: 0, z: 0 }, 50000)[0];
+  for (const old of [{ ...f, seen: 35000 }, { ...f, at: 35000 }, { ...f, seen: 35000, at: 50000 }]) {
+    const m = marker(old);
+    assert.strictEqual(m.label, 'A1 Ana 15s ago');
+    assert.strictEqual(m.edge, 'A1 15s ago');
+    assert.deepStrictEqual([m.x, m.z, m.close, m.stale, m.yaw, m.r], [10, 0, false, true, null, null]);
+  }
+  const current = marker({ ...f, at: 49900 });
+  assert.deepStrictEqual([current.label, current.stale, current.close, current.r], ['A1 Ana ▲ 10 m', false, true, f.r]);
+  assert.strictEqual(marker({ ...f, seen: 37999 }).stale, true);
+  assert.strictEqual(marker({ ...f, seen: null }).stale, true);
+  assert.strictEqual(marker({ ...f, vx: null, vz: null }).edge, 'A1▲ 10');
+});
+
+test('moving tags use the gliding position, lose contact earlier and reset on return', () => {
+  const squad = new Squad();
+  const f = { ...HERE, id: 'a', name: 'Ana', x: 39, z: 0, vx: 4, vz: 0, seen: 10000, at: 10000 };
+  const marker = (p, now) => squad.markers([p], 'woods', { x: 0, y: 1, z: 0 }, now)[0];
+  assert.equal(marker(f, 10000).close, true);
+  const moving = marker(f, 10500);
+  assert.equal(moving.edge, 'A1 41');
+  assert.equal(moving.close, false);
+  assert.equal(marker(f, 12000).stale, false);
+  const silent = marker(f, 12001);
+  assert.equal(silent.edge, 'A1 2s ago');
+  assert.equal(silent.x, 39);
+  assert.equal(silent.glide, null);
+  const back = marker({ ...f, x: 12, seen: 13000, at: 13000 }, 13000);
+  assert.equal(back.x, 12);
+  assert.equal(back.close, true);
+  const anotherMap = squad.markers([{ ...f, map: 'customs', x: 28, at: 13100, seen: 13100 }], 'customs', null, 13100)[0];
+  assert.equal(anotherMap.x, 28);
+  assert.equal(anotherMap.code, back.code);
+  assert.equal(marker({ ...f, vx: 0 }, 19500).stale, false);
+  assert.equal(marker({ ...f, vx: null, vz: null }, 19500).stale, false);
+  assert.equal(marker({ ...f, vx: 0, vz: -1 }, 19500).stale, true);
+});
+
+test('a cluster of squad tags fits inside a compact map and avoids reserved space', () => {
+  const placed = [{ x0: 0, x1: 240, y0: 0, y1: 18 }, { x0: 110, x1: 130, y0: 110, y1: 130 }];
+  for (const x of [25, 27, 24, 21, 233]) {
+    const box = nameBox({ x, y: 26 }, 65, 240, 224, placed);
+    assert.ok(box && box.x0 >= 0 && box.x1 <= 240 && box.y0 >= 0 && box.y1 <= 224);
+    assert.ok(!placed.some(q => box.x0 < q.x1 && box.x1 > q.x0 && box.y0 < q.y1 && box.y1 > q.y0));
+    placed.push(box);
+  }
+  assert.strictEqual(nameBox({ x: 1, y: 1 }, 241, 240, 224, []), null);
+  const column = [{ x0: 110, x1: 130, y0: 0, y1: 240 }];
+  const beside = nameBox({ x: 120, y: 120 }, 70, 240, 224, column);
+  assert.ok(beside && (beside.x1 < 110 || beside.x0 > 130), 'use free space beside a crowded column');
+  const edge = nameBox({ x: 230, y: 130 }, 80, 240, 224, [{ x0: 242, x1: 254, y0: 139, y1: 151 }]);
+  assert.ok(edge.x1 <= 238, 'offscreen dots cannot extend the usable viewport');
+});
+
 test('a friend who falls silent is taken off after a minute; one who leaves, at once', () => {
   const { net, clock, code, a, b, got } = pair();
+  const squad = new Squad();
+  const here = () => squad.markers(b.peers(), 'woods', HERE, clock.t);
   a.join(code, 'Ann'); b.join(code, 'Bob');
   net.flush();
   clock.t += SEND_MIN_MS; a.update(HERE); net.flush();
   clock.t += PEER_GONE_MS; b.tick(); net.flush();       // Ann's PC went quiet (b's own heartbeat goes out here)
   assert.strictEqual(b.peers().length, 1, 'exactly a minute: still there');
+  assert.strictEqual(here()[0].stale, true);
   assert.strictEqual(b.peers()[0].age, PEER_GONE_MS);
   clock.t += 1; b.tick();
   assert.deepStrictEqual(b.peers(), []);
+  assert.deepStrictEqual(here(), []);
   assert.deepStrictEqual(got.b[got.b.length - 1], []);
   // back again with the same run: shown again
   clock.t += 1000; a.update(Object.assign({}, HERE, { x: 50 })); net.flush();
   assert.strictEqual(b.peers()[0].x, 50);
+  assert.strictEqual(here()[0].stale, false);
   // leaving says goodbye
   a.leave(); net.flush();
   assert.deepStrictEqual(b.peers(), []);
