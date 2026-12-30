@@ -1181,6 +1181,81 @@ fn switching_map_clears_stale_floor_zoom_target_and_last_position() {
     close(v.ppm(), 0.3264);
     assert!(f.hud.hint.starts_with("Browsing Woods."));
 }
+
+#[test]
+fn live_trail_keeps_turns_and_one_meter_samples_while_browsing() {
+    let mut s = state();
+    s["trail"] = json!([[-5, 0], [0, 0]]);
+    let mut v = view(&s, 400., 300.);
+    v.live_position(6., 0., 1.);
+    v.live_position(6., 4., 1.);
+    s["player"] = json!({"x":6,"z":4,"r":1,"t":NOW});
+    s["map"]["key"] = json!("woods");
+    s["bundle"]["key"] = json!("woods");
+    v.sync(&s, NOW + 100);
+    v.live_position(6., 4.5, 2.);
+    v.live_position(6., 5., 2.);
+    v.live_position(10., 5., 3.);
+    v.live_position(10.25, 5., 3.);
+    s["player"] = json!({"x":10.25,"z":5,"r":3,"t":NOW});
+    v.sync(&s, NOW + 200);
+    let away = frame(&mut v, NOW + 200);
+    assert!(v.player_map().is_none());
+    assert!(!away.paint.iter().any(|p| matches!(
+        p,
+        Paint::Path {
+            stroke: Some(Stroke {
+                dash: Some([1., 5.] | [2., 4.]),
+                ..
+            }),
+            ..
+        }
+    )));
+    s["map"]["key"] = json!("customs");
+    s["bundle"]["key"] = json!("customs");
+    v.sync(&s, NOW + 300);
+    let back = frame(&mut v, NOW + 300);
+    let camera = back.camera.unwrap();
+    let expected = [
+        (0., 0.),
+        (6., 0.),
+        (6., 4.),
+        (6., 5.),
+        (10., 5.),
+        (10.25, 5.),
+    ]
+    .map(|(x, z)| camera.screen_of(x, z));
+    assert!(back.paint.iter().any(|p| matches!(p, Paint::Path {
+        points, stroke: Some(Stroke {dash: Some([2., 4.]), ..}), ..
+    } if points.as_slice() == expected)));
+}
+
+#[test]
+fn live_trail_resets_on_fix_or_raid_change_while_browsing() {
+    let mut s = state();
+    s["map"]["key"] = json!("woods");
+    s["bundle"]["key"] = json!("woods");
+    let mut v = view(&s, 400., 300.);
+    for (field, value) in [
+        ("player", json!({"x":1,"z":2,"t":NOW})),
+        ("player", json!({"x":3,"z":4,"r":1,"t":NOW+100})),
+        ("raid", json!({"key":"customs","startT":NOW+200})),
+        ("map", json!({"key":"woods","detectedKey":"factory"})),
+        ("player", Value::Null),
+    ] {
+        v.live_position(1., 2., 1.);
+        assert_eq!(v.live, [Point::new(1., 2.)]);
+        s[field] = value;
+        v.sync(&s, NOW + 500);
+        assert!(
+            v.live.is_empty(),
+            "retained a stale leg after changing {field}"
+        );
+    }
+    v.live_position(8., 2., 1.);
+    assert!(v.live.is_empty());
+}
+
 #[test]
 fn same_timestamp_confirmed_fix_rechecks_bounded_floor_after_motion() {
     let mut s = state();

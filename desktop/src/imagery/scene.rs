@@ -162,12 +162,23 @@ impl<B> Scene<B> {
     }
 
     pub fn clear(&mut self) {
+        self.reset_layers(false);
+    }
+
+    fn reset_layers(&mut self, keep_base: bool) {
+        // Discard the old receiver even when keeping satellite bitmaps.
+        // Its last reply may contain a different floor at the same tile key.
         self.worker = None;
         self.floors = None;
         self.hit = None;
         self.draw.clear();
-        self.bitmaps.clear();
-        self.caps = [None, None];
+        if keep_base {
+            self.bitmaps.retain(|key, _| key.0 == Layer::Base);
+            self.caps[1] = None;
+        } else {
+            self.bitmaps.clear();
+            self.caps = [None, None];
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -188,7 +199,6 @@ impl<B> Scene<B> {
         {
             return;
         }
-        self.clear();
         let groups = self
             .drawing
             .iter()
@@ -200,6 +210,12 @@ impl<B> Scene<B> {
         } else {
             view.layers(&groups)
         };
+        let keep_base = layers.base_tiles.is_some()
+            && self
+                .floors
+                .as_ref()
+                .is_some_and(|(_, _, old)| old.base_tiles == layers.base_tiles);
+        self.reset_layers(keep_base);
         let source = if camera.use_svg {
             self.drawing.clone()
         } else {
@@ -269,6 +285,7 @@ impl<B> Scene<B> {
         let scale = camera.scale * dpi;
         self.draw.clear();
         let mut next = None;
+        let mut pending_vectors = Vec::new();
         if camera.use_svg && self.drawing.is_some() {
             let bounds = camera.svg_rect;
             let mut z = DRAWING_GRID.zoom(scale);
@@ -288,26 +305,25 @@ impl<B> Scene<B> {
             if !self.bitmaps.contains_key(&OVERVIEW) {
                 next = Some(OVERVIEW);
             }
-            if cells
+            if let Some(&tile) = cells
                 .iter()
-                .any(|&t| !self.bitmaps.contains_key(&Key(Layer::Vector, t)))
+                .find(|&&t| !self.bitmaps.contains_key(&Key(Layer::Vector, t)))
             {
+                // Both images contain the dimmed ground. Painting even one
+                // detail tile over the overview would brighten that cell.
+                next.get_or_insert(Key(Layer::Vector, tile));
+                pending_vectors = cells;
                 self.draw.push(Placement {
                     key: OVERVIEW,
                     rect: bounds,
                     opacity: 1.,
                 });
-            }
-            for tile in cells {
-                let key = Key(Layer::Vector, tile);
-                if !self.bitmaps.contains_key(&key) {
-                    next.get_or_insert(key);
-                }
-                self.draw.push(Placement {
-                    key,
+            } else {
+                self.draw.extend(cells.into_iter().map(|tile| Placement {
+                    key: Key(Layer::Vector, tile),
                     rect: region(tile, &DRAWING_GRID),
                     opacity: 1.,
-                });
+                }));
             }
         }
         for (i, (layer, enabled)) in [
@@ -364,7 +380,10 @@ impl<B> Scene<B> {
                 });
             }
         }
-        self.trim_cache(camera.use_svg && layers.floor_tiles.is_none());
+        self.trim_cache(
+            camera.use_svg && layers.floor_tiles.is_none(),
+            &pending_vectors,
+        );
         let worker = self.worker.as_mut().unwrap();
         if let Some(key) = next.filter(|_| !worker.busy) {
             worker.busy = worker.request.send(key).is_ok();
@@ -372,16 +391,20 @@ impl<B> Scene<B> {
         Ok(())
     }
 
-    fn trim_cache(&mut self, vector_only: bool) {
+    fn trim_cache(&mut self, vector_only: bool, pending_vectors: &[Tile]) {
         // Keep recently loaded neighbors during zoom animation. Evict just
         // the oldest surplus, never the active viewport. Eight spare vector
         // tiles cost 2 MiB. Keep downloaded imagery's existing retry policy.
         let spare = if vector_only { 8 } else { 12 };
-        let mut excess = self.bitmaps.len().saturating_sub(self.draw.len() + spare);
+        let mut excess = self
+            .bitmaps
+            .len()
+            .saturating_sub(self.draw.len() + pending_vectors.len() + spare);
         if excess != 0 {
             self.bitmaps.retain(|key, _| {
                 if (vector_only && excess == 0)
                     || *key == OVERVIEW
+                    || (key.0 == Layer::Vector && pending_vectors.contains(&key.1))
                     || self.draw.iter().any(|p| p.key == *key)
                 {
                     true
@@ -459,6 +482,125 @@ mod tests {
             dir: Default::default(),
             downloads: Downloads::default(),
         }
+    }
+
+    #[test]
+    fn dimmed_floor_draws_once_while_panning_into_uncached_cells() {
+        let bundle = json!({
+            "def":{"bounds":[[0,0],[1280,-1024]],"svgLayer":"ground",
+                "layers":[{"name":"Second","svgLayer":"up"}]},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1024">
+                <g id="ground"><rect width="1280" height="1024" fill="red"/></g>
+                <g id="up"/></svg>"#
+        });
+        let mut view = MapView::default();
+        view.resize(1024., 1024.);
+        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 0);
+        view.set_floor(0, false);
+        let mut camera = view.camera().unwrap();
+        camera.scale = 1.;
+        let (wake, ready) = mpsc::channel();
+        let mut scene = Scene::new(
+            &bundle,
+            cache(),
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+        );
+        // More than the cache's spare tile budget must finish even while
+        // the overview is the only visible bitmap.
+        for (center, requests, tiles) in [(512., 17, 16), (513., 4, 20)] {
+            camera.center = Point::new(center, 512.);
+            for step in 0..=requests {
+                scene
+                    .update(&view, &camera, 1., 0, |p| Ok::<_, ()>(p.bgra[3]))
+                    .unwrap();
+                if center == 513. || step != 0 {
+                    let mut ground = scene
+                        .images()
+                        .filter(|(_, r, _)| r.contains(Point::new(32., 32.)));
+                    let (alpha, _, opacity) = ground.next().unwrap();
+                    assert_eq!((*alpha, opacity), (115, 1.));
+                    assert!(
+                        ground.next().is_none(),
+                        "ground painted twice at step {step}"
+                    );
+                    assert_eq!(
+                        scene.images().count(),
+                        if step == requests { tiles } else { 1 }
+                    );
+                }
+                if step != requests {
+                    ready
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap();
+                }
+            }
+            assert!(scene.ready());
+        }
+    }
+
+    #[test]
+    fn satellite_floor_switch_reuses_base_and_discards_late_overlay() {
+        let mut bundle = json!({"def":{"bounds":[[0,0],[256,-256]],"tilePath":"base",
+            "layers":[{"name":"Upper","tilePath":"upper"},{"name":"Lower","tilePath":"lower"}]}});
+        let mut view = MapView::default();
+        view.resize(200., 200.);
+        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 0);
+        let (wake, ready) = mpsc::channel();
+        let mut scene = Scene::new(
+            &bundle,
+            cache(),
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+        );
+        let tile = Tile { z: 0, x: 0, y: 0 };
+        let base = Key(Layer::Base, tile);
+        let overlay = Key(Layer::Floor, tile);
+        scene.set_layers(&view, &view.camera().unwrap());
+        scene.bitmaps.insert(base, Some("base"));
+        scene.caps[0] = Some((0, 1000));
+        let update = |s: &mut Scene<&str>, v: &MapView| {
+            s.update(v, &v.camera().unwrap(), 1., 0, |_| {
+                Ok::<_, ()>("unexpected upload")
+            })
+            .unwrap();
+        };
+        view.set_floor(0, false);
+        update(&mut scene, &view);
+        assert_eq!(
+            scene.images().map(|(b, _, a)| (*b, a)).collect::<Vec<_>>(),
+            [("base", 0.45)]
+        );
+        // Unsupported local template fails without network access. Switch
+        // before consuming the reply, so its failure cannot cap the new floor.
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        view.set_floor(1, false);
+        update(&mut scene, &view);
+        assert_eq!(scene.caps, [Some((0, 1000)), None]);
+        assert!(!scene.bitmaps.contains_key(&overlay));
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        update(&mut scene, &view);
+        assert!(scene.caps[1].is_some());
+        view.set_floor(-1, false);
+        update(&mut scene, &view);
+        assert!(scene.ready());
+        assert_eq!(scene.caps, [Some((0, 1000)), None]);
+        assert_eq!(
+            scene.images().map(|(b, _, a)| (*b, a)).collect::<Vec<_>>(),
+            [("base", 1.)]
+        );
+        bundle["def"]["tilePath"] = json!("changed");
+        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 1);
+        view.set_floor(0, false);
+        scene.set_layers(&view, &view.camera().unwrap());
+        assert!(scene.bitmaps.is_empty());
+        assert_eq!(scene.caps, [None, None]);
     }
 
     #[test]
@@ -561,13 +703,23 @@ mod tests {
             rect: Rect::default(),
             opacity: 1.,
         });
-        scene.trim_cache(true);
+        scene.trim_cache(true, &[]);
         assert_eq!(scene.bitmaps.len(), 9);
         assert!(!scene.bitmaps.contains_key(&key(1)));
         assert!(scene.bitmaps.contains_key(&OVERVIEW));
         assert_eq!(scene.images().next().unwrap().0, &0);
         scene.draw[0].key = key(8);
         assert_eq!(scene.images().next().unwrap().0, &8);
+
+        // During a pan, the oldest tile can still be part of the new viewport.
+        scene.draw[0].key = OVERVIEW;
+        scene.bitmaps.insert(key(9), Some(9));
+        scene.bitmaps.insert(key(10), Some(10));
+        scene.bitmaps.insert(key(11), Some(11));
+        let visible = key(0).1;
+        scene.trim_cache(true, &[visible, Tile { x: 1, ..visible }]);
+        assert!(scene.bitmaps.contains_key(&key(0)));
+        assert!(!scene.bitmaps.contains_key(&key(2)));
     }
 
     #[test]

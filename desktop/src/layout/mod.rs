@@ -150,6 +150,33 @@ struct Walls {
     lines: Vec<[Point; 2]>,
 }
 
+// Unlike the visible player, the current fix belongs to the detected map
+// even while the user is browsing another map.
+#[derive(Default, Debug)]
+struct LiveFix {
+    map: String,
+    raid: Option<i64>,
+    t: Option<i64>,
+    confirmed: Option<Point>,
+}
+
+impl LiveFix {
+    fn update(&mut self, map: &str, raid: Option<i64>, player: Option<Player>) -> bool {
+        let t = player.map(|p| p.t);
+        let confirmed = player.filter(|p| p.r == 0.).map(|p| p.place.pos);
+        // A log fix can replace an estimate without advancing its timestamp.
+        let changed = self.map != map
+            || self.raid != raid
+            || self.t != t
+            || (confirmed.is_some() && self.confirmed != confirmed);
+        map.clone_into(&mut self.map);
+        self.raid = raid;
+        self.t = t;
+        self.confirmed = confirmed;
+        changed
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct MapView {
     key: String,
@@ -162,6 +189,7 @@ pub struct MapView {
     player: Option<Player>,
     walls: Option<Walls>,
     trail: Vec<Point>,
+    live_fix: LiveFix,
     live: Vec<Point>,
     contents: Contents,
     pin: Option<String>,
@@ -215,26 +243,19 @@ impl MapView {
         }
 
         let old = self.player;
-        self.player = if here {
-            Player::read(&state["player"])
-        } else {
-            None
-        };
+        let player = Player::read(&state["player"]).filter(|_| !detected.is_empty());
+        let new_fix = self
+            .live_fix
+            .update(detected, started(&state["raid"]), player);
+        self.player = player.filter(|_| here);
         self.trail.clear();
         if self.player.is_some() {
             self.trail
                 .extend(array(&state["trail"]).iter().filter_map(Point::pair));
         }
-        // A log fix can replace an estimate without advancing its timestamp.
-        // Re-evaluate the bounded floor at the confirmed point in that case.
-        let new_fix = changed
-            || old.map(|p| p.t) != self.player.map(|p| p.t)
-            || old
-                .zip(self.player)
-                .is_some_and(|(a, b)| b.r == 0. && (a.r > 0. || a.place.pos != b.place.pos));
-        if new_fix || state["live"].is_array() || self.player.is_none() {
+        if new_fix || state["live"].is_array() {
             self.live.clear();
-            if self.player.is_some() {
+            if player.is_some() {
                 self.live
                     .extend(array(&state["live"]).iter().filter_map(Point::pair));
             }
@@ -247,7 +268,9 @@ impl MapView {
             self.player.is_some(),
         );
         if self.nav.auto_floor
-            && (new_fix || old.map(|p| p.place.height) != self.player.map(|p| p.place.height))
+            && (changed
+                || new_fix
+                || old.map(|p| p.place.height) != self.player.map(|p| p.place.height))
         {
             self.set_floor(-1, true);
         }

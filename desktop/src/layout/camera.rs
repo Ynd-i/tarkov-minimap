@@ -394,18 +394,19 @@ impl MapView {
     }
 
     pub fn live_position(&mut self, x: f64, z: f64, r: f64) {
-        if !x.is_finite() || !z.is_finite() || !r.is_finite() {
+        if self.live_fix.t.is_none() || !x.is_finite() || !z.is_finite() || !r.is_finite() {
             return;
+        }
+        let p = Point::new(x, z);
+        self.live_fix.confirmed = (r == 0.).then_some(p);
+        if self.live.last().is_none_or(|last| last.distance(p) >= 1.) {
+            self.live.push(p);
         }
         let (Some(map), Some(player)) = (&self.map, &mut self.player) else {
             return;
         };
-        let p = Point::new(x, z);
         player.place.pos = p;
         player.r = r;
-        if self.live.last().is_none_or(|last| last.distance(p) >= 1.) {
-            self.live.push(p);
-        }
         if self.following() {
             self.nav.center = map.projection.project(x, z);
         }
