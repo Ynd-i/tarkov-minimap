@@ -9,6 +9,7 @@ impl Session {
         now: i64,
     ) -> [Vec<u16>; 12] {
         let s = &self.profile.settings;
+        self.shots.clear_panel();
         self.shots.bind(
             controls.as_ref().map_err(|e| *e),
             !self.isolated && s["autoShot"] == true,

@@ -34,7 +34,11 @@ impl Default for Shots {
 impl Shots {
     pub fn bind(&mut self, controls: Result<&Controls, &'static str>, enabled: bool) -> bool {
         if enabled {
-            sync_binding(&mut self.info, &mut self.key, controls, true)
+            let changed = sync_binding(&mut self.info, &mut self.key, controls, true);
+            if changed {
+                self.panel_request = None;
+            }
+            changed
         } else {
             let changed = self.info["state"] != "off";
             self.key = None;
@@ -46,6 +50,7 @@ impl Shots {
     }
 
     pub fn begin(&mut self) {
+        self.clear_panel();
         self.last = 0;
         self.unsure = 0;
         self.pressed = None;
@@ -158,10 +163,14 @@ impl Shots {
                 self.info["state"] = "unconfirmed".into();
             }
         }
-        let vk = self.key.as_ref()?.vk;
-        if self.info["state"] == "unconfirmed" || self.pressed.is_some() {
+        if self.panel_time.is_some_and(|at| now - at >= 9000) {
+            self.clear_panel();
+        }
+        if self.key.is_none() || self.info["state"] == "unconfirmed" || self.pressed.is_some() {
+            self.panel_attempt(now, false);
             return None;
         }
+        let vk = self.key.as_ref()?.vk;
         if !start.is_some_and(|t| (0..=75 * 60_000).contains(&(now - t))) {
             self.info["state"] = "waiting".into();
             self.panel_request = None;
@@ -175,12 +184,17 @@ impl Shots {
         }
     }
 
-    pub fn result(&mut self, now: i64, response: Result<i64, &str>) {
+    fn panel_attempt(&mut self, now: i64, accepted: bool) {
         if let Some((due, retried)) = self.panel_request {
             if now >= due {
-                self.panel_request = (response.is_err() && !retried).then_some((now + 500, true));
+                self.panel_request =
+                    (!accepted && !retried && now - due < 500).then_some((now + 500, true));
             }
         }
+    }
+
+    pub fn result(&mut self, now: i64, response: Result<i64, &str>) {
+        self.panel_attempt(now, response.is_ok());
         match response {
             Ok(t) => {
                 self.last = now;
@@ -231,6 +245,38 @@ mod tests {
         assert_eq!(a.request(&enabled, start, 51000, None, 0., false), Some(44));
         a.bind(Err("missing"), true);
         assert_eq!(a.request(&enabled, start, 55000, None, 0., false), None);
+    }
+
+    #[test]
+    fn blocked_exit_request_expires_before_manual_recovery() {
+        let mut a = bound();
+        let settings = json!({"autoShot":true,"autoShotSeconds":60});
+        a.result(100000, Ok(100000));
+        a.panel(100100);
+        assert_eq!(
+            a.request(&settings, Some(50000), 100800, None, 0., false),
+            None
+        );
+        assert_eq!(a.next_panel(), Some(101300));
+        assert_eq!(
+            a.request(&settings, Some(50000), 101300, None, 0., false),
+            None
+        );
+        assert!(a.next_panel().is_none());
+        assert_eq!(
+            a.request(&settings, Some(50000), 105000, None, 0., false),
+            None
+        );
+        assert_eq!(a.info["state"], "unconfirmed");
+        a.lag(110000);
+        assert_eq!(
+            a.request(&settings, Some(50000), 110100, None, 0., false),
+            None
+        );
+        assert_eq!(a.info["state"], "confirmed");
+        a.panel(200000);
+        a.begin();
+        assert!(a.next_panel().is_none());
     }
 
     #[test]

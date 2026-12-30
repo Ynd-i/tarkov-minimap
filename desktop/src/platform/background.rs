@@ -178,7 +178,7 @@ impl Watcher {
                 let current = dir.metadata().and_then(|m| m.modified()).ok();
                 if current.is_some()
                     && current == modified
-                    && check.elapsed() < Duration::from_secs(5)
+                    && check.elapsed() < Duration::from_secs(2)
                 {
                     continue;
                 }
@@ -198,6 +198,7 @@ pub(super) enum Background {
     Data { store: DataStore, complete: bool },
     Offline { tiles: usize, done: bool },
     Panel(Inspection),
+    Retry(Recycle),
     Icon(String, Option<Pixels>),
 }
 
@@ -292,10 +293,24 @@ impl Recycle {
             retries: 4,
         })
     }
-    pub fn retry(&mut self, t: i64) -> bool {
-        if t < self.due {
-            return true;
-        }
+    pub fn launch(mut self, post: Post<Background>) {
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{
+                CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+            };
+            if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
+                return;
+            }
+            let retry = self.retry();
+            unsafe {
+                CoUninitialize();
+            }
+            if retry {
+                post.send(Background::Retry(self));
+            }
+        });
+    }
+    fn retry(&mut self) -> bool {
         if !self
             .file
             .symlink_metadata()
@@ -307,7 +322,7 @@ impl Recycle {
             return false;
         }
         self.retries -= 1;
-        self.due = t + 6000;
+        self.due = now() + 6000;
         true
     }
 }
@@ -338,4 +353,43 @@ pub(super) fn inspect(
             recycle,
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, FileTimes, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::Arc;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+
+    #[test]
+    fn detects_a_new_screenshot_even_when_directory_time_is_unchanged() {
+        let dir = std::env::temp_dir().join(format!("mm-stale-{}-{}", std::process::id(), now()));
+        fs::create_dir(&dir).unwrap();
+        let modified = dir.metadata().unwrap().modified().unwrap();
+        let watcher = Watcher::screens(Arc::new(|| {}), dir.clone(), None);
+        let wait = Duration::from_secs(5);
+        assert!(matches!(
+            watcher.read.recv_timeout(wait),
+            Ok(Files::Screens {
+                valid: true,
+                latest: None,
+                ..
+            })
+        ));
+        let name = "2026-12-30[10-15]_180, 4, -40_0, 0, 0, 1_0.png";
+        fs::write(dir.join(name), []).unwrap();
+        OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(&dir)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert_eq!(dir.metadata().unwrap().modified().unwrap(), modified);
+        assert!(matches!(watcher.read.recv_timeout(wait), Ok(Files::Photo(p)) if p.file == name));
+        drop(watcher);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

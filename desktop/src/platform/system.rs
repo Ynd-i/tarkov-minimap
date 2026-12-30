@@ -45,9 +45,10 @@ pub(super) fn default_screens() -> Result<PathBuf> {
     Ok(folder(&FOLDERID_Documents)?.join(r"Escape from Tarkov\Screenshots"))
 }
 
-pub(super) fn language() -> String {
-    default_settings()
-        .ok()
+pub(super) fn language(custom: Option<&Path>) -> String {
+    custom
+        .map(Path::to_owned)
+        .or_else(|| default_settings().ok())
         .and_then(|dir| std::fs::read_to_string(dir.join("Game.ini")).ok())
         .and_then(|ini| {
             regex::Regex::new(r#""Language"\s*:\s*"([\w-]+)""#)

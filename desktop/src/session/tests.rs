@@ -43,6 +43,104 @@ fn photo(t: i64, x: f64) -> Photo {
 }
 
 #[test]
+fn raid_start_enables_follow_through_the_next_sync_and_restart() {
+    exercise("follow", |s| {
+        s.set("follow", false.into());
+        s.replay(history());
+        let mut view = MapView::default();
+        view.resize(340., 372.);
+        s.sync(false);
+        s.sync_view(&mut view, 10100);
+        assert_eq!(s.ui["settings"]["follow"], true);
+        s.photo(photo(11500, 183.), true, 11500);
+        s.sync(false);
+        s.sync_view(&mut view, 11600);
+        assert!(view.following());
+        assert_eq!(view.camera().unwrap().center, view.player_map().unwrap());
+        assert_eq!(
+            Profile::load(s.profile.root.clone()).unwrap().settings["follow"],
+            true
+        );
+    });
+}
+
+#[test]
+fn switching_maps_before_the_zoom_save_does_not_redirect_the_update() {
+    exercise("zoom", |s| {
+        assert!(s.select(Some("customs")));
+        s.remember_zoom(1.23456);
+        assert!(s.select(Some("factory")));
+        s.save_settings();
+        let zoom = Profile::load(s.profile.root.clone()).unwrap().settings["zoom"].clone();
+        assert_eq!(zoom["customs"], 1.235);
+        assert!(zoom["factory"].is_null());
+        s.remember_zoom(2.5424);
+        s.select(Some("customs"));
+        let zoom = Profile::load(s.profile.root.clone()).unwrap().settings["zoom"].clone();
+        assert_eq!(zoom["customs"], 1.235);
+        assert_eq!(zoom["factory"], 2.542);
+    });
+}
+
+#[test]
+fn a_rescan_applies_only_the_final_sensitivity_once() {
+    exercise("sensitivity", |s| {
+        s.profile.settings["facing"] = json!({"k":0.1,"sens":null});
+        s.tracker = Tracker::new(
+            &s.profile.settings,
+            &s.profile.root,
+            &s.profile.root.join("native.exe"),
+        );
+        let events = vec![
+            json!({"kind":"sens","value":0.5}),
+            json!({"kind":"sens","value":1.0}),
+        ];
+        for _ in 0..2 {
+            s.replay(events.clone());
+            s.flush();
+            assert_eq!(s.profile.settings["facing"]["k"], 0.1);
+            assert_eq!(s.profile.settings["facing"]["sens"], 1.);
+        }
+    });
+}
+
+#[test]
+fn early_photo_and_exit_fallback_survive_a_cold_start_and_missing_listener() {
+    exercise("cold", |s| {
+        let regular = s.data.clone();
+        s.data = DataStore::load(s.profile.root.join("empty"), "en");
+        s.replay(history());
+        assert!(s.raid.started() && !s.in_raid());
+        s.photo(photo(6990, 99.), true, 70000);
+        assert!(s.ui["player"].is_null());
+        s.first_photo(&photo(12000, 17.));
+        s.photo(photo(70000, 180.), true, 70000);
+        s.replace_data(regular);
+        assert_eq!(s.raid.data["from"]["x"], 17.);
+        assert_eq!(s.raid.data["firstPos"]["t"], 12000);
+        s.profile.settings["exitRead"] = true.into();
+        s.controls.exits = Some(tracking::Binding {
+            name: "O".into(),
+            vk: 79,
+            double: true,
+            timeout: 0.3,
+        });
+        s.set_listening("failed");
+        s.photo(photo(72000, 181.), false, 72000);
+        assert!(s.effects.iter().any(|e| matches!(
+            e,
+            Effect::InspectPhoto {
+                read_panel: true,
+                own: false,
+                ..
+            }
+        )));
+        s.refresh_status();
+        assert!(s.ui["status"]["exitRead"]["key"].is_null());
+    });
+}
+
+#[test]
 fn startup_and_live_events_rebuild_the_same_raid() {
     exercise("replay", |s| {
         s.replay(history());

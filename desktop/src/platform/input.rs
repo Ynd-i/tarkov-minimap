@@ -193,3 +193,40 @@ impl Drop for ScreenshotPress {
         key(self.0, true);
     }
 }
+
+/// Keep the release deadline independent of render stalls and modal dialogs.
+/// If the thread cannot start, the closure drops the guard immediately.
+pub(super) fn release_after_frame<T: Send + 'static>(
+    key: T,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let start = std::time::Instant::now();
+    std::thread::Builder::new()
+        .name("screenshot release".into())
+        .spawn(move || {
+            std::thread::sleep(
+                std::time::Duration::from_millis(35).saturating_sub(start.elapsed()),
+            );
+            drop(key);
+        })
+}
+
+#[test]
+fn a_stalled_ui_does_not_hold_the_key() {
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    struct MockKey(mpsc::Sender<Instant>);
+    impl Drop for MockKey {
+        fn drop(&mut self) {
+            let _ = self.0.send(Instant::now());
+        }
+    }
+    let (send, recv) = mpsc::channel();
+    let start = Instant::now();
+    let release = release_after_frame(MockKey(send)).unwrap();
+    // No dispatch or tick while the sender is waiting for key-up.
+    let released = recv.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(released.duration_since(start) >= Duration::from_millis(25));
+    release.join().unwrap();
+}

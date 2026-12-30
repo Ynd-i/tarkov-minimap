@@ -179,13 +179,26 @@ impl Session {
         true
     }
 
-    pub fn set_zoom(&mut self, ppm: f64) {
+    /// Bind the preference to the map at input time. Only the disk write
+    /// may be deferred, since another map can be selected in the meantime.
+    pub fn remember_zoom(&mut self, ppm: f64) {
         let map = self.map_key().to_owned();
         if map.is_empty() || !ppm.is_finite() || ppm <= 0. {
             return;
         }
-        self.profile.settings["zoom"][map] = ((ppm * 1000.).round() / 1000.).into();
-        self.save_settings();
+        let value = (ppm * 1000.).round() / 1000.;
+        self.profile.settings["zoom"][&map] = value.into();
+        self.ui["settings"]["zoom"][map] = value.into();
+    }
+
+    pub fn sync_view(&mut self, view: &mut crate::layout::MapView, t: i64) {
+        view.sync(&self.ui, t);
+        if let Some(follow) = view.take_follow_change() {
+            self.ui["settings"]["follow"] = follow.into();
+            if self.profile.set("follow", follow.into()) {
+                self.save_settings();
+            }
+        }
     }
 
     pub fn save_settings(&mut self) {
@@ -254,7 +267,7 @@ impl Session {
             .controls
             .exits
             .as_ref()
-            .filter(|_| s["exitRead"] != false);
+            .filter(|_| self.listening && s["exitRead"] != false);
         status["exitRead"] = json!({"on":s["exitRead"]!=false,"key":exits.map(|p|&p.name),
             "double":exits.is_none_or(|p|p.double),"shots":s["autoShot"],"last":status["exitRead"]["last"]});
     }

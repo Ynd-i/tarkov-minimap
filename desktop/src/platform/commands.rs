@@ -155,7 +155,7 @@ impl App<'_> {
         self.sync();
     }
 
-    fn actions(&mut self, actions: Vec<Action>) {
+    pub(super) fn actions(&mut self, actions: Vec<Action>) {
         for action in actions {
             match action {
                 Action::Set(name, v) => self.set(&name, v),
@@ -292,7 +292,8 @@ impl App<'_> {
 
     fn zoom(&mut self, by: f64, t: i64) {
         let ppm = self.view.zoom_by(by, None);
-        self.timers.zoom = Some((t + 400, ppm));
+        self.session.remember_zoom(ppm);
+        self.timers.zoom = Some(t + 400);
         self.redraw = true;
     }
 
@@ -445,7 +446,8 @@ impl App<'_> {
                     self.panels.wheel(delta / 3.);
                 } else if stage.contains(p) {
                     if let Some(ppm) = self.view.wheel(delta, local(p), t) {
-                        self.timers.zoom = Some((t + 400, ppm));
+                        self.session.remember_zoom(ppm);
+                        self.timers.zoom = Some(t + 400);
                     }
                 }
                 self.redraw = true;

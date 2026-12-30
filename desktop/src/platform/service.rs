@@ -59,7 +59,7 @@ impl App<'_> {
             })
             .unwrap_or_else(|| self.session.profile.root.join("Screenshots"));
         self.session.ui["status"]["paths"]["screens"] = json!(dir);
-        let start = if self.session.in_raid() {
+        let start = if self.session.raid.started() {
             self.session.raid.data["startT"].as_i64()
         } else {
             None
@@ -257,6 +257,7 @@ impl App<'_> {
                     }
                 }
                 Background::Panel(job) => self.panel_result(job, t),
+                Background::Retry(item) => self.recycle.push(item),
                 Background::Offline { tiles, done } => {
                     self.session.ui["status"]["offline"] = json!({"tiles":tiles,"done":done})
                 }
@@ -342,9 +343,6 @@ impl App<'_> {
     }
 
     fn auto_shot(&mut self, t: i64) {
-        if self.options.isolated || self.session.profile.settings["autoShot"] != true {
-            return;
-        }
         if t >= self.timers.bind {
             self.timers.bind = t + 5000;
             let controls = read_controls(&self.control_file());
@@ -364,16 +362,13 @@ impl App<'_> {
                 .shots
                 .bind(controls.as_ref().map_err(|e| *e), true);
             if let Some(vk) = self.session.shot_request(t) {
-                let result = input::ScreenshotPress::begin(vk).map(|key| {
-                    self.pressed = Some((t + 35, key));
-                    t
+                let result = input::ScreenshotPress::begin(vk).and_then(|key| {
+                    let at = now();
+                    self.pressed = Some(input::release_after_frame(key).map_err(|_| "key")?);
+                    Ok(at)
                 });
-                self.session.shots.result(t, result);
+                self.session.shots.result(now(), result);
             }
-        }
-        if self.panels.open() == Some(Panel::Settings) {
-            self.session.refresh_status();
-            self.redraw = true;
         }
     }
 
@@ -390,8 +385,10 @@ impl App<'_> {
     }
 
     pub(super) fn service(&mut self, t: i64) {
-        if self.pressed.as_ref().is_some_and(|(due, _)| *due <= t) {
-            self.pressed = None;
+        if self.pressed.as_ref().is_some_and(|task| task.is_finished()) {
+            if let Some(task) = self.pressed.take() {
+                let _ = task.join();
+            }
         }
         self.results(t);
         if self.raw_input && t >= self.timers.input {
@@ -408,7 +405,16 @@ impl App<'_> {
         if self.session.ui["status"]["party"]["on"] == true && t >= self.timers.party {
             self.party_tick(t);
         }
-        self.auto_shot(t);
+        if !self.options.isolated && self.session.profile.settings["autoShot"] == true {
+            self.auto_shot(t);
+            let previous = &self.session.ui["status"]["autoShot"];
+            if ["state", "key", "bindingError"]
+                .iter()
+                .any(|&k| previous[k] != self.session.shots.info[k])
+            {
+                self.sync();
+            }
+        }
         if t >= self.timers.indoor {
             self.timers.indoor = t + 500;
             if let Some(display) = &self.display {
@@ -422,11 +428,18 @@ impl App<'_> {
         if t >= self.timers.clock {
             self.timers.clock = t + 1000;
             let settings = &self.session.profile.settings;
-            self.recycle.retain_mut(|r| {
-                (settings["trashScreenshots"] == true
-                    || (r.own && settings["autoShotTrash"] != false))
-                    && r.retry(t)
-            });
+            for item in std::mem::take(&mut self.recycle) {
+                if settings["trashScreenshots"] != true
+                    && (!item.own || settings["autoShotTrash"] == false)
+                {
+                    continue;
+                }
+                if t >= item.due {
+                    item.launch(self.jobs.post.clone());
+                } else {
+                    self.recycle.push(item);
+                }
+            }
             if self.panels.open() == Some(Panel::Settings) {
                 self.session.refresh_status();
             }
@@ -461,9 +474,9 @@ impl App<'_> {
         if t >= self.timers.placement {
             self.save_placement();
         }
-        if let Some((_, ppm)) = self.timers.zoom.filter(|(due, _)| t >= *due) {
+        if self.timers.zoom.is_some_and(|due| t >= due) {
             self.timers.zoom = None;
-            self.session.set_zoom(ppm);
+            self.session.save_settings();
         }
         if t >= self.timers.animate {
             self.redraw = true;
@@ -500,10 +513,7 @@ impl App<'_> {
                 at = at.min(panel);
             }
         }
-        if let Some((due, _)) = &self.pressed {
-            at = at.min(*due);
-        }
-        if let Some((due, _)) = a.zoom {
+        if let Some(due) = a.zoom {
             at = at.min(due);
         }
         if let Some((_, due)) = &self.notice {

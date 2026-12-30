@@ -57,7 +57,7 @@ struct App<'a> {
     recycle: Vec<background::Recycle>,
     groups: [Vec<u16>; 12],
     input_mask: u32,
-    pressed: Option<(i64, input::ScreenshotPress)>,
+    pressed: Option<std::thread::JoinHandle<()>>,
     notice: Option<(String, i64)>,
     caret_high: Option<u16>,
     timers: Timers,
@@ -88,7 +88,7 @@ struct Timers {
     flush: i64,
     animate: i64,
     placement: i64,
-    zoom: Option<(i64, f64)>,
+    zoom: Option<i64>,
 }
 
 impl Timers {
@@ -117,7 +117,7 @@ impl<'a> App<'a> {
         let game = if options.isolated {
             "en".to_owned()
         } else {
-            system::language()
+            system::language(profile.settings["controlsDir"].as_str().map(Path::new))
         };
         let window = Window::new(&profile.settings["window"], options.size())?;
         let subscribed = !options.isolated && profile.settings["startWithWindows"] == true;
@@ -212,7 +212,7 @@ impl<'a> App<'a> {
         let size = self.stage();
         self.view.resize(size.width(), size.height());
         let reload = self.session.sync(self.panels.open() == Some(Panel::Quests));
-        self.view.sync(&self.session.ui, now());
+        self.session.sync_view(&mut self.view, now());
         if reload {
             if let Some(renderer) = self.display.as_mut() {
                 renderer.reset_map(&self.window, &self.session.ui);
@@ -320,7 +320,11 @@ impl<'a> App<'a> {
     }
 
     fn shutdown(&mut self) {
-        self.pressed = None;
+        if let Some(release) = self.pressed.take() {
+            let _ = release.join();
+        }
+        let pending = self.panels.close();
+        self.actions(pending);
         if self.raw_input {
             input::Motion::register(self.window.hwnd, false);
         }
@@ -329,8 +333,8 @@ impl<'a> App<'a> {
             if self.timers.placement != i64::MAX {
                 self.save_placement();
             }
-            if let Some((_, ppm)) = self.timers.zoom {
-                self.session.set_zoom(ppm);
+            if self.timers.zoom.is_some() {
+                self.session.save_settings();
             }
             self.session.flush();
         }

@@ -99,10 +99,11 @@ impl Session {
     pub fn replay(&mut self, events: Vec<Value>) {
         self.detected_mode = self.quests.rebuild(&self.data, &events);
         let mut raid = Raid::default();
+        let mut sensitivity = None;
         for ev in &events {
             let t = stamp(&ev["t"]);
             match text(&ev["kind"]) {
-                "sens" => self.tracker.set_sensitivity(num(&ev["value"])),
+                "sens" if num(&ev["value"]) > 0. => sensitivity = ev["value"].as_f64(),
                 "scene" => raid.scene(t),
                 "selected" | "location" | "character" | "transit" => raid.character(ev),
                 "start" => raid.data["startT"] = t.into(),
@@ -117,6 +118,9 @@ impl Session {
                 }
                 _ => {}
             }
+        }
+        if let Some(final_value) = sensitivity {
+            self.tracker.set_sensitivity(final_value);
         }
         let found = latest(&self.data, &events);
         let changed = ["sceneT", "startT", "endT"]
@@ -278,7 +282,7 @@ impl Session {
 
     pub fn photo(&mut self, photo: Photo, initial: bool, now: i64) {
         let t = photo.t;
-        if t < stamp(&self.detected["t"]) {
+        if t < stamp(&self.detected["t"]) || (initial && t < stamp(&self.raid.data["sceneT"])) {
             return;
         }
         let pos = json!(photo);
@@ -320,7 +324,7 @@ impl Session {
                 && self.shots.wants_panel(
                     t,
                     own,
-                    self.controls.exits.is_some(),
+                    self.listening && self.controls.exits.is_some(),
                     self.raid.info(&self.detected["key"], &self.profile.quests)["listed"] == true,
                 );
             if read_panel {
