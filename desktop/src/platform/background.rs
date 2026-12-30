@@ -1,7 +1,7 @@
 //! Blocking file scans, image recognition, and reference downloads stay off
 //! the window thread. Each watcher owns its own receiver, so changing a folder
 //! also retires any old results still in transit.
-use super::{now, system};
+use super::{now, system, ticks};
 use crate::{
     content::DataStore,
     imagery::{
@@ -293,7 +293,7 @@ impl Recycle {
             file: path.into(),
             created: meta.created().ok()?,
             own,
-            due: now() + 6000,
+            due: ticks() + 6000,
             retries: 4,
         })
     }
@@ -326,7 +326,7 @@ impl Recycle {
             return false;
         }
         self.retries -= 1;
-        self.due = now() + 6000;
+        self.due = ticks() + 6000;
         true
     }
 }
@@ -348,7 +348,7 @@ pub(super) fn inspect(
         };
         let result = read.then(|| ocr::read_panel(&file));
         if let Some(item) = &mut recycle {
-            item.due = now() + 6000;
+            item.due = ticks() + 6000;
         }
         post.send(Background::Panel(Inspection {
             identity,

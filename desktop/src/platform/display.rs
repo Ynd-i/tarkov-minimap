@@ -30,7 +30,7 @@ fn map_scene(
             missing.push(key.to_owned());
         }
     }
-    MapScene::new(bundle, cache.clone(), window.wake())
+    MapScene::new(bundle, cache.clone(), window.repaint())
 }
 
 struct Preview {
@@ -128,7 +128,7 @@ impl Display {
     pub fn preview_drawing(&mut self, session: &Session, win: &Window, key: &str) {
         if let Some(preview) = &mut self.preview {
             if session.data.attach_drawing(&mut preview.bundle, key) {
-                preview.scene = MapScene::new(&preview.bundle, self.cache.clone(), win.wake());
+                preview.scene = MapScene::new(&preview.bundle, self.cache.clone(), win.repaint());
             }
         }
     }

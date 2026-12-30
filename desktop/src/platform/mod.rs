@@ -37,6 +37,15 @@ type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
+
+// Keep deadlines and input samples on one steady timeline. Real file and
+// log timestamps still use UTC, which can move during clock synchronization.
+fn ticks() -> i64 {
+    static START: std::sync::LazyLock<(Instant, i64)> =
+        std::sync::LazyLock::new(|| (Instant::now(), now()));
+    START.1 + START.0.elapsed().as_millis() as i64
+}
+
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -172,7 +181,7 @@ impl<'a> App<'a> {
             pressed: None,
             notice: None,
             caret_high: None,
-            timers: Timers::new(now()),
+            timers: Timers::new(ticks()),
             redraw: true,
             quit: false,
             failures: 0,
@@ -216,7 +225,7 @@ impl<'a> App<'a> {
         let size = self.stage();
         self.view.resize(size.width(), size.height());
         let reload = self.session.sync(self.panels.open() == Some(Panel::Quests));
-        self.session.sync_view(&mut self.view, now());
+        self.session.sync_view(&mut self.view, ticks());
         if reload {
             if let Some(renderer) = self.display.as_mut() {
                 renderer.reset_map(&self.window, &self.session.ui);
@@ -226,7 +235,7 @@ impl<'a> App<'a> {
     }
 
     fn notify(&mut self, s: impl Into<String>, ms: u32) {
-        self.notice = Some((s.into(), now() + ms as i64));
+        self.notice = Some((s.into(), ticks() + ms as i64));
         self.redraw = true;
     }
 
@@ -237,6 +246,8 @@ impl<'a> App<'a> {
         self.redraw = true;
     }
     fn hide(&mut self) {
+        self.cancel_drag();
+        self.window.release_pointer();
         self.window.hide();
         self.display = None;
         self.timers.animate = i64::MAX;
@@ -264,7 +275,7 @@ impl<'a> App<'a> {
             self.display = Some(display);
         }
         let display = self.display.as_mut().unwrap();
-        let t = now();
+        let t = ticks();
         let presented = display.draw(
             &self.window,
             &self.session,
@@ -308,13 +319,12 @@ impl<'a> App<'a> {
 
     fn run(&mut self) -> AppResult<()> {
         let mut driver = driver::Driver::new(self.options)?;
-        let clock = Instant::now();
-        let epoch = now();
+        let epoch = ticks();
         let mut wait = 0;
         while !self.quit {
             let events = window::messages(wait);
-            let mono = clock.elapsed().as_millis() as i64;
-            let tick = epoch + mono;
+            let tick = ticks();
+            let mono = tick - epoch;
             for event in events {
                 self.event(event, tick);
             }
@@ -338,9 +348,11 @@ impl<'a> App<'a> {
                     self.failures = 0;
                 }
             }
-            let elapsed = clock.elapsed().as_millis() as i64;
-            wait =
-                (self.next_wake(epoch + elapsed).min(driver.due - elapsed)).clamp(0, 1000) as u32;
+            let after_draw = ticks();
+            wait = self
+                .next_wake(after_draw)
+                .min(driver.due - (after_draw - epoch))
+                .clamp(0, 1000) as u32;
         }
         Ok(())
     }

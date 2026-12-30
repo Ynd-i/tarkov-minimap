@@ -325,6 +325,6 @@ fn delayed_photo_refines_spawn_without_overwriting_newer_fix() {
         assert_eq!(s.raid.data["hidden"], json!(["d"]));
         assert_eq!(s.raid.pack["key"], "customs");
         s.set("autoShot", true.into());
-        assert_eq!(s.shot_request(45000), None);
+        assert_eq!(s.shot_request(45000, 45000), None);
     });
 }

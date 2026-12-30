@@ -56,9 +56,18 @@ $steps=@'
     {"id":"A","name":"Anna","x":198,"y":4,"z":-35,"r":3,"map":"customs","yaw":140,"inRaid":true},
     {"id":"G","name":"Gregory","x":168,"y":4,"z":-39,"r":7,"map":"customs","yaw":175,"inRaid":true}]},
   {"type":"capture","name":"squad"},
+  {"type":"down","x":170,"y":160},
   {"type":"set","name":"locked","value":true},
   {"type":"capture","name":"locked"},
-  {"type":"set","name":"locked","value":false}
+  {"type":"set","name":"locked","value":false},
+  {"type":"hover","x":20,"y":110},
+  {"type":"capture","name":"unlocked"},
+  {"type":"down","x":160,"y":160},
+  {"type":"cancel"},
+  {"type":"hover","x":310,"y":200},
+  {"type":"capture","name":"cancelled"},
+  {"type":"photo","file":"2026-12-30[10-18]_180, 4, -40_0, 0, 0, 1_0.png","wait":550},
+  {"type":"samples","value":[{"ago":400},{"mask":1,"ago":300},{"mask":0}],"wait":150}
 ]
 '@
 [IO.File]::WriteAllText("$dir\steps.json",$steps)
@@ -91,4 +100,6 @@ if ($states.route.panelHits.title -notcontains 'Recorrido' -or $states.exits.pan
 if ($states.floor.floor -ne 0 -or [Math]::Abs($states.rotated.camera.theta) -lt 0.1) {throw 'Floor or rotation failed'}
 if (@($states.squad.markers|Where-Object kind -EQ 'friend').Count -ne 2) {throw 'Squad markers missing'}
 if (!$states.locked.compact -or $states.final.compact -or $states.final.map.key -ne 'customs') {throw 'Lock or return to raid failed'}
+if (!$states.unlocked.following -or !$states.cancelled.following) {throw 'An interrupted drag panned the map'}
+if ([math]::Abs($states.final.player.z + 40) -lt 0.1) {throw 'The last movement tick was lost after a queued key release'}
 Write-Output "Passed $($states.Count) native UI captures. Images and metadata in $dir"

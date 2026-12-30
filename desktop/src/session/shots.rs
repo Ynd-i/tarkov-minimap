@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 pub struct Shots {
     pub info: Value,
     key: Option<Binding>,
+    // UTC for matching a file. All interval and timeout checks use last,
+    // the corresponding monotonic press time (or a manual observation).
     pressed: Option<i64>,
     last: i64,
     unsure: i64,
@@ -69,7 +71,7 @@ impl Shots {
         self.pressed.is_some_and(|p| t >= p)
     }
 
-    pub fn lag(&mut self, t: i64) -> (i64, bool) {
+    pub fn lag(&mut self, t: i64, observed: i64) -> (i64, bool) {
         if let Some(p) = self.pressed.filter(|p| t - *p > -100 && t - *p < 5000) {
             self.pressed = None;
             let ms = (t - p - 10).max(0);
@@ -85,7 +87,9 @@ impl Shots {
         if self.info["state"] == "unconfirmed" {
             self.info["state"] = "confirmed".into();
         }
-        self.last = self.last.max(t);
+        if self.pressed.is_none() {
+            self.last = self.last.max(observed);
+        }
         if self.lags.len() < 3 {
             return (SHOT_LAG_MS, false);
         }
@@ -148,7 +152,7 @@ impl Shots {
     pub fn request(
         &mut self,
         settings: &Value,
-        start: Option<i64>,
+        raid_age: Option<i64>,
         now: i64,
         est: Option<Estimate>,
         doubt: f64,
@@ -157,7 +161,7 @@ impl Shots {
         if settings["autoShot"] != true {
             return None;
         }
-        if self.pressed.is_some_and(|p| now - p >= 5000) {
+        if self.pressed.is_some() && now - self.last >= 5000 {
             self.pressed = None;
             if self.key.is_some() {
                 self.info["state"] = "unconfirmed".into();
@@ -171,7 +175,7 @@ impl Shots {
             return None;
         }
         let vk = self.key.as_ref()?.vk;
-        if !start.is_some_and(|t| (0..=75 * 60_000).contains(&(now - t))) {
+        if !raid_age.is_some_and(|age| (0..=75 * 60_000).contains(&age)) {
             self.info["state"] = "waiting".into();
             self.panel_request = None;
             return None;
@@ -241,7 +245,7 @@ mod tests {
         a.result(20000, Ok(20000));
         assert_eq!(a.request(&enabled, start, 35000, None, 0., false), None);
         assert_eq!(a.info["state"], "unconfirmed");
-        assert_eq!(a.lag(40000), (SHOT_LAG_MS, false));
+        assert_eq!(a.lag(40000, 40000), (SHOT_LAG_MS, false));
         assert_eq!(a.request(&enabled, start, 51000, None, 0., false), Some(44));
         a.bind(Err("missing"), true);
         assert_eq!(a.request(&enabled, start, 55000, None, 0., false), None);
@@ -268,7 +272,7 @@ mod tests {
             None
         );
         assert_eq!(a.info["state"], "unconfirmed");
-        a.lag(110000);
+        a.lag(110000, 110000);
         assert_eq!(
             a.request(&settings, Some(50000), 110100, None, 0., false),
             None
@@ -280,14 +284,53 @@ mod tests {
     }
 
     #[test]
+    fn clock_corrections_neither_repeat_presses_nor_extend_the_timeout() {
+        let mut a = bound();
+        let settings = json!({"autoShot":true,"autoShotSeconds":60,"autoShotSmart":false});
+        // The wall clock moved back a minute before this press.
+        a.result(220000, Ok(160000));
+        assert_eq!(
+            a.request(&settings, Some(10000), 221000, None, 0., false),
+            None
+        );
+        assert_eq!(a.lag(161100, 221200), (1090, true));
+        assert_eq!(
+            a.request(&settings, Some(11000), 222000, None, 0., false),
+            None
+        );
+        assert_eq!(
+            a.request(&settings, Some(70000), 280000, None, 0., false),
+            Some(44)
+        );
+        // A later adjustment forward may not hide a missing file.
+        a.result(280000, Ok(350000));
+        assert_eq!(
+            a.request(&settings, Some(75000), 285000, None, 0., false),
+            None
+        );
+        assert_eq!(a.info["state"], "unconfirmed");
+        a.lag(355100, 285200);
+        assert_eq!(
+            a.request(&settings, Some(135200), 345200, None, 0., false),
+            Some(44)
+        );
+        for age in [-1, 75 * 60_000 + 1] {
+            assert_eq!(
+                a.request(&settings, Some(age), 345200, None, 0., false),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn calibrated_latency_and_panel_window() {
         let mut a = bound();
         for (i, ms) in [300, 410, 80].into_iter().enumerate() {
             let at = 100000 + i as i64 * 10000;
             a.result(at, Ok(at));
-            assert_eq!(a.lag(at + ms + 10), (ms, true));
+            assert_eq!(a.lag(at + ms + 10, at + ms + 50), (ms, true));
         }
-        assert_eq!(a.lag(145000), (300, false));
+        assert_eq!(a.lag(145000, 145000), (300, false));
         a.panel(146000);
         assert!(a.wants_panel(146750, true, true, false));
         assert!(!a.wants_panel(155000, true, true, false));

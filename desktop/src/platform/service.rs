@@ -332,16 +332,17 @@ impl App<'_> {
             );
         }
         self.input = None;
-        let groups = self.session.bind_controls(controls, now());
+        let groups = self.session.bind_controls(controls, ticks());
         self.input_mask = 0;
-        self.session.foreground(&mut self.view, false, now());
+        self.session.foreground(&mut self.view, false, ticks());
         let s = &self.session.profile.settings;
         let want = ["liveFacing", "liveMove", "packMark", "exitRead"]
             .iter()
             .any(|&k| s[k] == true);
         let enabled = want && !self.options.isolated;
         if enabled {
-            self.input = input::Listener::start(groups, self.window.wake());
+            self.input =
+                input::Listener::start(groups, s["liveFacing"] == true, self.window.wake());
         }
         let fake = self.options.isolated && self.options.has("test-mouse");
         self.session.set_listening(if self.input.is_some() || fake {
@@ -353,7 +354,7 @@ impl App<'_> {
         });
     }
 
-    fn apply_input(&mut self, t: i64, sample: input::Sample) {
+    pub(super) fn apply_input(&mut self, t: i64, sample: input::Sample) {
         if sample.active != (self.session.ui["look"] == true) {
             self.session.foreground(&mut self.view, sample.active, t);
             self.redraw |= self.panels.open().is_some();
@@ -367,6 +368,9 @@ impl App<'_> {
                 self.sync();
             }
             if self.session.tracker.moving() && !self.was_moving {
+                // A down/up pair can be queued during one slow frame. Keep
+                // the final movement tick even if both drain before service.
+                self.was_moving = true;
                 self.timers.movement = t + 50;
             }
         }
@@ -384,20 +388,20 @@ impl App<'_> {
             return;
         }
         self.timers.shot = t + 1000;
-        if self.pressed.is_none() && self.session.shot_request(t).is_some() {
+        if self.pressed.is_none() && self.session.shot_request(t, now()).is_some() {
             // Re-read immediately before using the binding. A failed parse or
             // an unsupported chord must never fall back to a previously saved key.
             let controls = read_controls(&self.control_file());
             self.session
                 .shots
                 .bind(controls.as_ref().map_err(|e| *e), true);
-            if let Some(vk) = self.session.shot_request(t) {
+            if let Some(vk) = self.session.shot_request(ticks(), now()) {
                 let result = input::ScreenshotPress::begin(vk).and_then(|key| {
                     let at = now();
                     self.pressed = Some(input::release_after_frame(key).map_err(|_| "key")?);
                     Ok(at)
                 });
-                self.session.shots.result(now(), result);
+                self.session.shots.result(ticks(), result);
             }
         }
     }

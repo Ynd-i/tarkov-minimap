@@ -296,7 +296,7 @@ impl Session {
         let fresh = (!initial || self.shots.pending(t)) && self.raid.data["endT"].is_null();
         let mut own = false;
         if fresh {
-            let (lag, requested) = self.shots.lag(t);
+            let (lag, requested) = self.shots.lag(t, now);
             own = requested;
             let mut fix = Fix {
                 x: photo.x,
@@ -322,7 +322,7 @@ impl Session {
                 && self.in_raid()
                 && !self.panel_busy
                 && self.shots.wants_panel(
-                    t,
+                    now,
                     own,
                     self.listening && self.controls.exits.is_some(),
                     self.raid.info(&self.detected["key"], &self.profile.quests)["listed"] == true,

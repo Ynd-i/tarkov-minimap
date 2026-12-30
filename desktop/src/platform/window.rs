@@ -33,7 +33,7 @@ pub(super) enum Event {
     Down(Point),
     Up(Point),
     Right(Point),
-    Double(Point),
+    Cancel,
     Hover(Option<Point>),
     Wheel(Point, f64),
     Key(u16, bool, bool, bool),
@@ -181,15 +181,22 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return LRESULT(1);
             }
         }
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             SetCapture(hwnd);
             post(Event::Down(local(hwnd, lp, false)));
         }
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
+            // ReleaseCapture synchronously sends WM_CAPTURECHANGED. Finish
+            // the normal click before the cancellation reaches the owner.
             post(Event::Up(local(hwnd, lp, false)));
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
         }
-        WM_LBUTTONDBLCLK => post(Event::Double(local(hwnd, lp, false))),
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            post(Event::Cancel);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         WM_RBUTTONUP => post(Event::Right(local(hwnd, lp, false))),
         WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
             let nonclient = msg == WM_NCMOUSEMOVE;
@@ -662,10 +669,25 @@ impl Window {
     pub fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
+    pub fn release_pointer(&self) {
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    // Mail and input handlers decide whether the result changes the frame.
     pub fn wake(&self) -> crate::imagery::scene::Wake {
+        self.signal(WM_NULL)
+    }
+    pub fn repaint(&self) -> crate::imagery::scene::Wake {
+        self.signal(WORK)
+    }
+    fn signal(&self, message: u32) -> crate::imagery::scene::Wake {
         let h = self.hwnd.0 as usize;
         std::sync::Arc::new(move || unsafe {
-            let _ = PostMessageW(HWND(h as _), WORK, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(HWND(h as _), message, WPARAM(0), LPARAM(0));
         })
     }
 
@@ -897,6 +919,25 @@ mod tests {
             });
             SendMessageW(win.hwnd, WM_NCMOUSELEAVE, WPARAM(0), LPARAM(0));
             MESSAGES.with_borrow(|m| assert!(matches!(m.events.back(), Some(Event::Hover(None)))));
+            messages(0);
+            win.wake()();
+            assert!(!messages(100).iter().any(|e| matches!(e, Event::Paint)));
+            win.repaint()();
+            assert!(messages(100).iter().any(|e| matches!(e, Event::Paint)));
+
+            SendMessageW(win.hwnd, WM_LBUTTONDBLCLK, WPARAM(0), LPARAM(0));
+            assert_eq!(GetCapture(), win.hwnd);
+            SendMessageW(win.hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+            let mut click = messages(0);
+            assert!(matches!(click.pop_front(), Some(Event::Down(_))));
+            assert!(matches!(click.pop_front(), Some(Event::Up(_))));
+            assert!(matches!(click.pop_front(), Some(Event::Cancel)));
+            SendMessageW(win.hwnd, WM_LBUTTONDOWN, WPARAM(0), LPARAM(0));
+            SendMessageW(win.hwnd, WM_CANCELMODE, WPARAM(0), LPARAM(0));
+            assert_ne!(GetCapture(), win.hwnd);
+            let canceled = messages(0);
+            assert!(canceled.iter().any(|e| matches!(e, Event::Cancel)));
+            assert!(!canceled.iter().any(|e| matches!(e, Event::Up(_))));
         }
     }
 }

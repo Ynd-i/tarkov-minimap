@@ -19,10 +19,13 @@ use windows::{
     },
 };
 
-struct Source(HWND);
+struct Source {
+    hwnd: HWND,
+    facing: bool,
+}
 
-fn changed(last: &mut (bool, u32), sample: &mut Sample) -> bool {
-    if !last.0 {
+fn changed(last: &mut (bool, u32), sample: &mut Sample, facing: bool) -> bool {
+    if !last.0 || !facing {
         // A pointer movement over another window cannot turn the player.
         sample.dx = 0;
     }
@@ -33,7 +36,7 @@ fn changed(last: &mut (bool, u32), sample: &mut Sample) -> bool {
 }
 
 impl Source {
-    fn open() -> Option<Self> {
+    fn open(facing: bool) -> Option<Self> {
         unsafe {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -50,11 +53,12 @@ impl Source {
                 None,
             )
             .ok()?;
-            if !Motion::register(hwnd, true) {
+            // Key polling works without receiving every mouse packet.
+            if facing && !Motion::register(hwnd, true) {
                 let _ = DestroyWindow(hwnd);
                 return None;
             }
-            Some(Self(hwnd))
+            Some(Self { hwnd, facing })
         }
     }
 
@@ -91,7 +95,7 @@ impl Source {
                     }
                     // Read the packet while its handle is valid, then allow
                     // the default window procedure to clean up the message.
-                    if msg.message == WM_INPUT && msg.hwnd == self.0 {
+                    if msg.message == WM_INPUT && msg.hwnd == self.hwnd {
                         motion.input(msg.lParam);
                     }
                     DispatchMessageW(&msg);
@@ -103,7 +107,7 @@ impl Source {
             }
             let mut sample = motion.sample(groups);
             next = at + Duration::from_millis(if sample.game { 25 } else { 100 });
-            let send = changed(&mut last, &mut sample);
+            let send = changed(&mut last, &mut sample, self.facing);
             if !receive(sample, send) {
                 return;
             }
@@ -113,9 +117,11 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
-        Motion::register(self.0, false);
+        if self.facing {
+            Motion::register(self.hwnd, false);
+        }
         unsafe {
-            let _ = DestroyWindow(self.0);
+            let _ = DestroyWindow(self.hwnd);
         }
     }
 }
@@ -128,7 +134,7 @@ pub(in crate::platform) struct Listener {
 }
 
 impl Listener {
-    pub fn start(groups: [Vec<u16>; 12], wake: Wake) -> Option<Self> {
+    pub fn start(groups: [Vec<u16>; 12], facing: bool, wake: Wake) -> Option<Self> {
         let (ready, start) = mpsc::sync_channel(0);
         let (send, samples) = mpsc::sync_channel(256);
         let stop = Arc::new(AtomicBool::new(false));
@@ -136,13 +142,15 @@ impl Listener {
         let worker = std::thread::Builder::new()
             .name("minimap controls".into())
             .spawn(move || {
-                let Some(source) = Source::open() else { return };
+                let Some(source) = Source::open(facing) else {
+                    return;
+                };
                 if ready.send(unsafe { GetCurrentThreadId() }).is_err() {
                     return;
                 }
                 source.listen(&groups, &done, |sample, changed| {
                     if changed {
-                        if send.send((crate::platform::now(), sample)).is_err() {
+                        if send.send((crate::platform::ticks(), sample)).is_err() {
                             return false;
                         }
                         wake();
@@ -184,8 +192,8 @@ impl Drop for Listener {
 
 /// Troubleshooting only. No minimap, network, player profile or file writes.
 pub(in crate::platform) fn probe(seconds: u64) -> io::Result<()> {
-    let source =
-        Source::open().ok_or_else(|| io::Error::other("Could not register the mouse listener"))?;
+    let source = Source::open(true)
+        .ok_or_else(|| io::Error::other("Could not register the mouse listener"))?;
     let mut output = io::stdout().lock();
     writeln!(output, "ready")?;
     let start = Instant::now();
@@ -241,7 +249,7 @@ mod tests {
                 mask,
                 ..Sample::default()
             };
-            if changed(&mut last, &mut sample) {
+            if changed(&mut last, &mut sample, true) {
                 send.send((t, sample)).unwrap();
             }
         }
@@ -263,9 +271,24 @@ mod tests {
     }
 
     #[test]
+    fn key_only_listener_ignores_turns_but_delivers_both_edges() {
+        let mut last = (true, 0);
+        for (mask, send) in [(0, false), (1, true), (1, false), (0, true)] {
+            let mut sample = Sample {
+                active: true,
+                dx: 120,
+                mask,
+                ..Sample::default()
+            };
+            assert_eq!(changed(&mut last, &mut sample, false), send);
+            assert_eq!((sample.dx, sample.mask), (0, mask));
+        }
+    }
+
+    #[test]
     fn listener_unregisters_before_another_listener_starts() {
-        for _ in 0..3 {
-            let listener = Listener::start(Default::default(), Arc::new(|| {})).unwrap();
+        for facing in [true, false, true] {
+            let listener = Listener::start(Default::default(), facing, Arc::new(|| {})).unwrap();
             assert!(!listener.worker.as_ref().unwrap().is_finished());
             drop(listener);
         }

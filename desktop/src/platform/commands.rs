@@ -16,9 +16,13 @@ impl App<'_> {
     }
 
     pub(super) fn set(&mut self, name: &str, value: Value) {
-        if name == "locked" && value == true && self.panels.open().is_some() {
-            let actions = self.panels.close();
-            self.actions(actions);
+        if name == "locked" && value == true {
+            self.cancel_drag();
+            self.window.release_pointer();
+            if self.panels.open().is_some() {
+                let actions = self.panels.close();
+                self.actions(actions);
+            }
         }
         if !self.session.set(name, value) {
             return;
@@ -365,6 +369,14 @@ impl App<'_> {
         self.redraw = true;
     }
 
+    pub(super) fn cancel_drag(&mut self) {
+        self.redraw |= self.pointer.panel_down || self.pointer.map_down;
+        self.pointer.panel_down = false;
+        self.pointer.map_down = false;
+        self.panels.release();
+        self.view.pan_end();
+    }
+
     pub(super) fn event(&mut self, event: Event, t: i64) {
         let stage = self.stage();
         let local = |p: Point| p.offset(-stage.x0, -stage.y0);
@@ -390,8 +402,9 @@ impl App<'_> {
                     self.hotkey(action, t);
                 }
             }
+            Event::Cancel => self.cancel_drag(),
             _ if locked => {}
-            Event::Down(p) | Event::Double(p) => {
+            Event::Down(p) => {
                 if let Some(d) = self.display.as_mut() {
                     d.chrome.focus = None;
                 }

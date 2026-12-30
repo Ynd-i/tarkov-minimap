@@ -289,6 +289,7 @@ impl Driver {
         debug["panelHits"] = json!(display.panels.hits);
         debug["panel"] = json!(app.panels.open());
         debug["camera"] = json!(display.frame.camera);
+        debug["following"] = app.view.following().into();
         debug["blocked"] = app.cache.downloads.blocked().into();
         profile::write_json(&path.with_extension("json"), &debug)?;
         Ok(())
@@ -307,7 +308,7 @@ impl Driver {
             op["y"].as_f64().unwrap_or_default(),
         );
         let delta = op["delta"].as_f64().unwrap_or_default();
-        let t = now();
+        let t = ticks();
         match text(&op["type"]) {
             "capture"
                 if !name.is_empty()
@@ -317,6 +318,8 @@ impl Driver {
             }
             "command" => app.command(name, &op["args"]),
             "set" => app.set(name, op["value"].clone()),
+            "down" => app.event(Event::Down(p), t),
+            "cancel" => app.event(Event::Cancel, t),
             "click" => {
                 app.event(Event::Down(p), t);
                 app.event(Event::Up(p), t);
@@ -337,6 +340,22 @@ impl Driver {
                 for c in text(&op["value"]).encode_utf16() {
                     app.event(Event::Char(c), t);
                 }
+            }
+            "samples" => {
+                for event in op["value"].as_array().ok_or("Expected input samples")? {
+                    let mut sample = input::Sample::default();
+                    sample.active = event["active"] != false;
+                    sample.mask = event["mask"].as_u64().unwrap_or_default() as u32;
+                    sample.dx = event["dx"].as_i64().unwrap_or_default();
+                    let ago = event["ago"].as_i64().unwrap_or_default().clamp(0, 30000);
+                    app.apply_input(t - ago, sample);
+                }
+            }
+            "photo" => {
+                let photo = crate::ingest::Photo::parse(text(&op["file"]), t)
+                    .ok_or("Invalid screenshot name")?;
+                app.session.photo(photo, false, t);
+                app.sync();
             }
             "input" => {
                 app.session

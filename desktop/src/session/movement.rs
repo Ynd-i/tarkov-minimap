@@ -171,11 +171,13 @@ impl Session {
             "vx":v.map(|a|a[0]),"vz":v.map(|a|a[1]),"r":r,"inRaid":true})
     }
 
-    pub fn shot_request(&mut self, now: i64) -> Option<u16> {
+    pub fn shot_request(&mut self, tick: i64, wall_time: i64) -> Option<u16> {
         if self.isolated {
             return None;
         }
-        let start = self.in_raid().then(|| stamp(&self.raid.data["startT"]));
+        let raid_age = self
+            .in_raid()
+            .then(|| wall_time.saturating_sub(stamp(&self.raid.data["startT"])));
         let est = self
             .tracker
             .estimate()
@@ -193,6 +195,6 @@ impl Session {
                 f["inRaid"] == true && f["map"] == self.detected["key"] && stamp(&f["age"]) < 12000
             });
         self.shots
-            .request(&self.profile.settings, start, now, est, doubt, friend)
+            .request(&self.profile.settings, raid_age, tick, est, doubt, friend)
     }
 }
