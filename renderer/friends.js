@@ -81,9 +81,10 @@
     }
 
     const rows = [point.y + 9, point.y - 9 - height, middle];
+    const rowLimit = 72, reach = Math.max(80, rowLimit + height / 2 + 1);
     const nearby = placed.filter(b => b.x0 < point.x + width + 20 && b.x1 > point.x - width - 20 &&
-      b.y0 < point.y + 80 && b.y1 > point.y - 80).sort(byLeft);
-    rows.push(...nearby.flatMap(sides).filter(y => Math.abs(y - middle) <= 72).sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle)));
+      b.y0 < point.y + reach && b.y1 > point.y - reach).sort(byLeft);
+    rows.push(...nearby.flatMap(sides).filter(y => Math.abs(y - middle) <= rowLimit).sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle)));
     for (const y of rows) {
       const box = onRow(y, nearby, width / 2 + 20);
       if (box) return box;

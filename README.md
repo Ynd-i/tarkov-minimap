@@ -820,9 +820,10 @@ Quests > All quests.
   settings can still hide them.
 - While you pan the map, visible friends and numbered exits keep their labels near the edge.
   Arrows for hidden markers point from your position and move aside to keep your dot clear.
-- Arrows on the window edge never cover each other: one that would is moved along the edge to the
-  nearest free place (it still points the true way). In a very small window the less important
-  quest arrows are left out first; exits, friends, the backpack and the destination always stay.
+- Arrows move along the edge to avoid each other. When the edge fills up, a numbered exit
+  arrow can move inside the map with its number and distance. It still points from your
+  position toward the exit. The minimap drops optional quest arrows first. If no space
+  remains, even a numbered exit arrow can disappear.
 - The EX numbers are certain only in a raid where the game's list was read (Quests > Exits says
   so). Before that they come from the last raid on that map and spawn side, or, for Ground Zero,
   from one PMC raid on game 1.4.0.0.49581; whether the game keeps the same order every raid is not

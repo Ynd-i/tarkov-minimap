@@ -893,6 +893,7 @@
 
       // Squad and numbered exit dots stay on the map even when their tags move to the frame.
       const W = this.w, H = this.h, otherDots = [];
+      if (this.infoWidth) placed.push({ x0: W - this.infoWidth, y0: 0, x1: W, y1: this.infoHeight });
       const reserve = (p, boxes) => {
         if (p.x < -8 || p.x > W + 8 || p.y < -8 || p.y > H + 8) return;
         const box = { x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 };
@@ -919,10 +920,9 @@
       const show = this.opts.show || {};
       const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
-      const info = this.infoWidth && { x0: W - this.infoWidth, y0: 0, x1: W, y1: this.infoHeight };
-      if (info) placed.push(info);
+      const infoLeft = this.infoWidth ? W - this.infoWidth : Infinity;
       const fits = b => b.x0 >= 0 && b.x1 <= W && b.y0 >= 0 && b.y1 < bottom &&
-        !(info && b.x1 > info.x0 && b.y0 < info.y1);
+        !(b.x1 > infoLeft && b.y0 < this.infoHeight);
       const free = (b, own) => !placed.some(q => q !== own &&
         b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0);
       if (this.friends.length) this.placeFriendNames(placed, W, H);
@@ -946,7 +946,7 @@
           const exit = it.kind === 'extract' || it.kind === 'transit';
           const below = exit ? 5 : it === this.target && it.kind === 'quest' ? 11 : 8;
           const tops = it.kind === 'place' ? [sp.y - 7] : [sp.y + below, sp.y - 21];
-          if (exit && info && sp.x + half > info.x0 && sp.y - 21 < info.y1) tops.push(sp.y + 21);
+          if (exit && sp.x + half > infoLeft && sp.y - 21 < this.infoHeight) tops.push(sp.y + 21);
           // On the grid, a boss or a start can be almost on top of an exit.
           const gridLabel = this.def.grid && exit;
           if (gridLabel && sp.y >= 32) tops.push(sp.y - 31);
@@ -1068,6 +1068,14 @@
           for (const sign of off ? [1, -1] : [1]) {
             const p = at(q0 + sign * off), b = boxAt(p, lw);
             if (free(b)) { spot = { p, b }; break; }
+          }
+        }
+        if (!spot && isExit) {
+          const b = MMFriends.nameBox({ x, y }, 21 + lw, W, bottom, placed, 18, true);
+          if (b) {
+            const left = b.x0 + b.x1 < W;
+            const p = { x: left ? b.x0 + 9 : b.x1 - 9, y: b.y0 + 9, edge: left ? 'left' : 'right' };
+            spot = { p, b };
           }
         }
         if (!spot) continue;
