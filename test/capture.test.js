@@ -80,6 +80,42 @@ try {
   }
   console.log('ok  only --test-shot tolerates broken output pipes');
 
+  // The exit key asks for pictures until the list was read. The game first shows only a heading.
+  {
+    const code = source.slice(source.indexOf('const panel = {'), source.indexOf('function wantsExitRead('));
+    let at = 0, timers = [], shots = [], allow = () => true;
+    const world = {
+      DoubleTap: class { press() { return true; } }, store: { data: { autoShot: true } }, exitPanel: {}, inRaid: () => true,
+      auto: { exe: 'x', key: { vk: 1 } }, Date: { now: () => at }, Math,
+      setTimeout: (fn, ms) => { const timer = { fn, due: at + ms }; timers.push(timer); return timer; },
+      clearTimeout: (timer) => { timers = timers.filter((x) => x !== timer); },
+      pressShot: (done) => { const ok = allow(); if (ok) shots.push(at); if (done) done(ok); },
+    };
+    vm.runInNewContext(code + '\nthis.panel = panel;', world);
+    const run = (until) => {
+      for (;;) {
+        const timer = timers.filter((x) => x.due <= until).sort((a, b) => a.due - b.due)[0];
+        if (!timer) break;
+        timers = timers.filter((x) => x !== timer);
+        at = timer.due;
+        timer.fn();
+      }
+      at = until;
+    };
+    const press = () => { shots = []; world.onExitsKey(true, at); world.onExitsKey(false, at + 50); };
+    at = 10000; press(); run(20000);
+    assert.deepEqual(shots, [12000, 13500, 15000]);
+    press(); run(22500); world.panel.at = 0; run(30000);    // the first picture held the complete list
+    assert.deepEqual(shots, [22000]);
+    press(); run(32500); world.onExitsKey(true, at); world.onExitsKey(false, at + 50); run(40000);
+    assert.deepEqual(shots, [32000, 34500, 36000, 37500]);  // pressed again: only the new ones follow
+    let refused = 1;
+    allow = () => !refused || !refused--;
+    press(); run(50000);
+    assert.deepEqual(shots, [42500, 43500, 45000]);         // a refused press is tried once more
+  }
+  console.log('ok  the exit key asks for pictures until the list was read');
+
   // Exercise the actual main-process scheduler without Electron, a game or keyboard input.
   const section = source.slice(source.indexOf('const auto = { timer:'), source.indexOf('function setupFacing()'));
   let now = 100000, tick, friends = [], calls = [];
@@ -92,7 +128,7 @@ try {
     ensureHelper: async () => 'fake', statusInfo: () => ({}), send: () => {},
     inRaid: () => !state.raid.endT, facing: null, keysWatched: () => true,
     party: { peers: () => friends }, motion: { estimate: () => ({ r: 4, moved: 6 }) },
-    SHOT_LAG_MS: 200,
+    SHOT_LAG_MS: 200, exitPanel: {},
     execFile: (_, args, opts, callback) => { calls.push(args[0]); callback(null, 'ok ' + now); },
   };
   state.paths = { screensOk: true };
@@ -113,6 +149,24 @@ try {
     ctx.capture.unsureAt = ctx.capture.lastAt - 1;
     assert.equal(ctx.shotDue(now + 500), false);            // a picture has been taken since
     ctx.capture.unsureAt = 0;
+    // The game shows the exits by itself when a raid starts: a picture is due at 3 and at 5.5
+    // seconds, whatever the interval, until the complete list was read.
+    const start = state.raid.startT;
+    const opening = (age, lastAge) => { state.raid.startT = now - age; ctx.capture.lastAt = now - age + lastAge; return ctx.openingShot(now); };
+    assert.equal(opening(2900, -5000), false);
+    assert.equal(opening(3000, 1900), true);                // the first picture can come too early
+    assert.equal(opening(5400, 3100), false);
+    assert.equal(opening(5500, 3100), true);
+    assert.equal(opening(8900, 5600), false);
+    assert.equal(opening(9000, -5000), false);              // the list is gone by then
+    state.raid.listRead = true;
+    assert.equal(opening(3000, -5000), false);
+    state.raid.listRead = false;
+    store.data.exitRead = false;
+    assert.equal(opening(3000, -5000), false);
+    delete store.data.exitRead;
+    state.raid.startT = start;
+    ctx.capture.lastAt = now - 10000;
     friends = [{ age: 0, map: 'woods', inRaid: true }];
     tick();
     assert.deepEqual(calls, ['--vk=123']);
@@ -192,7 +246,7 @@ try {
     store.data.autoShotTrash = false;
     state.player = null;
     now = Date.now();
-    state.raid.startT = now - 1000;
+    state.raid.startT = now - 20000;                        // past the pictures of the opening list
     writeSlots(['Print'], ['F12']);
     const picture = path.join(dir, '2026-06-03[23-04]_10.04, 1.26, -20.50_0.0, 0.0, 0.0, 1.0_0.00 (0).png');
     ctx.startScreens();

@@ -1,0 +1,68 @@
+[package]
+name = "tarkov-minimap"
+version = "0.1.8"
+publish = false
+edition = "2021"
+rust-version = "1.85"
+
+[dependencies]
+chrono = "0.4"
+flate2 = "=1.1.8"
+image = { version = "=0.25.6", default-features = false, features = ["jpeg", "png", "webp"] }
+indexmap = "2"
+icu_collator = "=2.1.1"
+icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data"] }
+regex = "1"
+ring = "0.17"
+scrypt = { version = "0.11", default-features = false }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "raster-images"] }
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
+sha2 = "0.10"
+ureq = "2.12"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.58.0", features = [
+  "Foundation_Numerics",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "=3.0.6"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

@@ -251,7 +251,7 @@ test('backpack key: the game wants it twice within its double-click time', () =>
   assert.strictEqual(tap.press(2100), true);
   assert.strictEqual(new DoubleTap(300, true).press(5), true, 'bound as a single press');
   const control = { DoubleClickTimeout: 0.3, keyBindings: [{ keyName: 'DropBackpack', pressType: 'DoubleClick', variants: [{ keyCode: ['Z'], isAxis: false }, { keyCode: [] }] }] };
-  assert.deepStrictEqual(packKeyOf(control), { vk: 90, name: 'Z', double: true, timeout: 0.3 });
+  assert.deepStrictEqual(packKeyOf(control), { vks: [90], name: 'Z', double: true, release: false, timeout: 0.3 });
   assert.strictEqual(packKeyOf({ keyBindings: [{ keyName: 'DropBackpack', variants: [{ keyCode: ['LeftControl', 'Z'] }] }] }), null);
   assert.strictEqual(packKeyOf({}), null);
 });

@@ -1,0 +1,293 @@
+//! Compatibility with existing installations. Field names are part of the on-disk format.
+use serde_json::{json, Value};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+pub const LANGUAGES: &[&str] = &[
+    "cs", "de", "en", "es", "fr", "hu", "it", "ja", "ko", "pl", "pt", "ro", "ru", "sk", "tr", "zh",
+];
+
+pub fn defaults() -> Value {
+    json!({
+        "controlsDir":null,"screenshotsDir":null,"logsDir":null,"language":"auto","window":null,
+        "opacity":0.92,"alwaysOnTop":true,"locked":false,"autoMap":true,"manualMap":null,
+        "modeOverride":"auto","follow":true,"rotate":false,"style":"svg","zoom":{},
+        "show":{
+            "pmc":true,"scav":true,"shared":true,"transits":true,"spawns":true,"bosses":true,
+            "exitsExtra":true,"clock":true,"exitsUnlisted":false,"labels":true,"questLabels":true,
+            "extractLabels":true,"trail":true,"edges":true,"walls":false,"route":true
+        },
+        "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot",
+        "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,
+        "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto","renderOnCpu":false,
+        "autoZoom":true,"zoomOnStart":true,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
+        "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
+        "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,"walkSpeed":0,"sprintSpeed":0,
+        "liveGeometry":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,
+        "autoShotSmart":true,"autoShotTrash":true,
+        "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
+        "hotkeys":{"toggle":"Ctrl+Alt+M","lock":"Ctrl+Alt+L","zoomIn":"Ctrl+Alt+Up",
+            "zoomOut":"Ctrl+Alt+Down","nextTarget":"Ctrl+Alt+N","side":"Ctrl+Alt+E"}
+    })
+}
+
+pub fn language(settings: &Value, game: &str) -> String {
+    let name = match settings["language"].as_str().unwrap_or("auto") {
+        "auto" => match game {
+            "ch" => "zh",
+            "cz" => "cs",
+            "ge" => "de",
+            "jp" => "ja",
+            "kr" => "ko",
+            "po" => "pt",
+            "tu" => "tr",
+            "es-mx" => "es",
+            v => v,
+        },
+        v => v,
+    };
+    if LANGUAGES.contains(&name) {
+        name.into()
+    } else {
+        "en".into()
+    }
+}
+
+pub fn read_json(path: &Path) -> io::Result<Value> {
+    let file = File::open(path)?;
+    Ok(serde_json::from_reader(BufReader::new(file))?)
+}
+
+fn merge_missing(value: &mut Value, defaults: &Value) {
+    if let Some(fields) = defaults.as_object() {
+        if !value.is_object() {
+            *value = json!({});
+        }
+        for (key, default) in fields {
+            if let Some(child) = value.get_mut(key) {
+                merge_missing(child, default);
+            } else {
+                value[key] = default.clone();
+            }
+        }
+    }
+}
+
+fn read_or(path: &Path, defaults: Value) -> io::Result<Value> {
+    match read_json(path) {
+        Ok(mut found) if found.is_object() => {
+            merge_missing(&mut found, &defaults);
+            Ok(found)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Expected an object in {}", path.display()),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(defaults),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+    }
+}
+
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITE: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        WRITE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })
+}
+
+pub fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+    atomic_write(path, &serde_json::to_vec(value)?)
+}
+
+pub fn append(dir: &Path, name: &str, value: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(name))?
+        .write_all(&line)
+}
+
+pub struct Profile {
+    pub root: PathBuf,
+    pub settings: Value,
+    pub quests: Value,
+}
+
+impl Profile {
+    pub fn load(root: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(&root)?;
+        let mut settings = read_or(&root.join("settings.json"), json!({}))?;
+        // The original building switch controlled both directions. Preserve
+        // an explicit exit preference when reading a newer profile.
+        if settings.get("outdoorZoom").is_none() {
+            settings["outdoorZoom"] = (settings["indoorZoom"] != false).into();
+        }
+        merge_missing(&mut settings, &defaults());
+        if settings["raidViewV"] != 2 {
+            if settings["raidView"] == 160 {
+                settings["raidView"] = json!("auto");
+            }
+            settings["raidViewV"] = json!(2);
+        }
+        let quests = read_or(
+            &root.join("quests.json"),
+            json!({"manual":{},"done":{},"auto":{},"checked":{}}),
+        )?;
+        Ok(Self {
+            root,
+            settings,
+            quests,
+        })
+    }
+    pub fn save_settings(&self) -> io::Result<()> {
+        write_json(&self.root.join("settings.json"), &self.settings)
+    }
+    pub fn save_quests(&self) -> io::Result<()> {
+        write_json(&self.root.join("quests.json"), &self.quests)
+    }
+    pub fn set(&mut self, key: &str, value: Value) -> bool {
+        let d = defaults();
+        let mut field = &mut self.settings;
+        let mut template = &d;
+        for part in key.split('.') {
+            let Some(v) = template.get(part) else {
+                return false;
+            };
+            template = v;
+            field = &mut field[part];
+        }
+        let numeric = || {
+            value
+                .as_f64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or_default()
+        };
+        let seconds = || numeric().round() as i64;
+        let str_val = || value.as_str().unwrap_or("");
+        let text = |n| Value::String(str_val().trim().chars().take(n).collect());
+        let next = match key {
+            "opacity" => json!(if numeric() == 0. {
+                1.
+            } else {
+                numeric().clamp(0.25, 1.)
+            }),
+            "autoShotKey" if value.is_string() => value,
+            "autoShotSeconds" => json!(if seconds() == 0 {
+                10
+            } else {
+                seconds().clamp(5, 120)
+            }),
+            "nearMeters" => json!(if seconds() == 0 {
+                40
+            } else {
+                seconds().clamp(10, 150)
+            }),
+            // Metres per second. Zero follows the measured speed.
+            "walkSpeed" | "sprintSpeed" => {
+                let [low, high] = crate::tracking::speed_range(key == "sprintSpeed");
+                json!(if numeric() <= 0. {
+                    0.
+                } else {
+                    (numeric().clamp(low, high) * 10.).round() / 10.
+                })
+            }
+            "spawnSeconds" => json!(seconds().clamp(0, 3600)),
+            "raidView" if value == "auto" => value,
+            "raidView" => json!(seconds().clamp(0, 2000)),
+            "style" => json!(if value == "tile" { "tile" } else { "svg" }),
+            "marker" => json!(if value == "arrow" { "arrow" } else { "dot" }),
+            "language" if LANGUAGES.contains(&str_val()) || value == "auto" => value,
+            "modeOverride" => json!(match str_val() {
+                "Regular" | "Pve" | "PvpSeason" => str_val(),
+                _ => "auto",
+            }),
+            "questFilter.trader" => text(60),
+            s if s.starts_with("hotkeys.") => text(40),
+            _ if value.is_boolean() && template.is_boolean() => value,
+            _ => return false,
+        };
+        if *field == next {
+            return false;
+        }
+        *field = next;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migrates_old_view_preserving_new_options_and_quest_history() {
+        let dir = std::env::temp_dir().join(format!("minimap-profile-{}", std::process::id()));
+        let settings = dir.join("settings.json");
+        write_json(
+            &settings,
+            &json!({"raidView":160,"indoorZoom":false,"show":{"labels":false,"future":1},"zoom":{"woods":4.3}}),
+        )
+        .unwrap();
+        write_json(
+            &dir.join("quests.json"),
+            &json!({"auto":{"Regular":{"test":1}}}),
+        )
+        .unwrap();
+        let mut profile = Profile::load(dir.clone()).unwrap();
+        assert_eq!(profile.settings["raidView"], "auto");
+        assert_eq!(profile.settings["autoZoom"], true);
+        assert_eq!(profile.settings["outdoorZoom"], false);
+        assert!(!profile.set("zoomOnEnd", json!(1)));
+        assert!(profile.set("outdoorZoom", true.into()));
+        assert!(profile.set("autoZoom", false.into()));
+        assert_eq!(profile.settings["show"]["clock"], true);
+        assert_eq!(profile.settings["show"]["labels"], false);
+        assert_eq!(profile.settings["renderOnCpu"], false);
+        assert!(profile.set("renderOnCpu", true.into()));
+        assert!(profile.set("raidView", json!(160)));
+        assert!(profile.set("autoShotSeconds", json!(2)));
+        assert!(!profile.set("autoShot", json!("yes")));
+        assert!(profile.set("walkSpeed", json!(2.84)));
+        assert_eq!(profile.settings["walkSpeed"], 2.8);
+        assert!(profile.set("sprintSpeed", json!(50)));
+        assert_eq!(profile.settings["sprintSpeed"], 9.0);
+        assert!(profile.set("walkSpeed", json!(0)));
+        assert!(!profile.set("hotkeys.unknown", json!("Ctrl+Alt+X")));
+        assert_eq!(profile.settings["autoShotSeconds"], 5);
+        profile.save_settings().unwrap();
+        profile.save_quests().unwrap();
+        let reloaded = Profile::load(dir.clone()).unwrap();
+        assert_eq!(reloaded.settings["show"]["future"], 1);
+        assert_eq!(reloaded.settings["renderOnCpu"], true);
+        assert_eq!(reloaded.settings["raidView"], 160);
+        assert_eq!(reloaded.settings["indoorZoom"], false);
+        assert_eq!(reloaded.settings["outdoorZoom"], true);
+        assert_eq!(reloaded.settings["autoZoom"], false);
+        assert_eq!(reloaded.quests["auto"]["Regular"]["test"], 1);
+        assert_eq!(reloaded.settings["zoom"]["woods"], 4.3);
+        fs::write(&settings, b"{broken").unwrap();
+        assert!(Profile::load(dir.clone()).is_err());
+        assert_eq!(fs::read_to_string(settings).unwrap(), "{broken");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn language_follows_settings() {
+        let mut s = defaults();
+        assert_eq!(language(&s, "ge"), "de");
+        assert_eq!(language(&s, "xx"), "en");
+        s["language"] = json!("es");
+        assert_eq!(language(&s, "kr"), "es");
+    }
+}

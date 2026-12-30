@@ -1,0 +1,27 @@
+1 ICON "icon.ico"
+1 24 "minimap.manifest"
+
+1 VERSIONINFO
+FILEVERSION {fields},0
+PRODUCTVERSION {fields},0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "Comments", "{description}"
+            VALUE "FileDescription", "{product}"
+            VALUE "FileVersion", "{version}"
+            VALUE "InternalName", "{product}"
+            VALUE "OriginalFilename", "{product}.exe"
+            VALUE "ProductName", "{product}"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

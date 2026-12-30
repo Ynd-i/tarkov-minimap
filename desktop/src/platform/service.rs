@@ -1,0 +1,676 @@
+use super::background::{Files, Inspection};
+use super::*;
+use crate::{
+    ocr,
+    tracking::{read_controls, Controls},
+};
+
+impl App<'_> {
+    pub(super) fn refresh(&mut self, update: bool) {
+        if self.options.offline {
+            return;
+        }
+        if self.refreshing {
+            self.pending_refresh |= update;
+            return;
+        }
+        self.refreshing = true;
+        self.session.ui["status"]["data"]["loading"] = true.into();
+        if !self.session.data.has_data() {
+            self.session.sync_view(&mut self.view, ticks());
+        }
+        let mut data = self.session.data.clone();
+        data.lang = self.session.requested_language();
+        background::refresh(
+            data,
+            self.cache.clone(),
+            self.session.map_key().to_string(),
+            update,
+            update || !self.options.has("no-refresh"),
+            self.jobs.post.clone(),
+        );
+        self.redraw = true;
+    }
+
+    pub(super) fn rescan_logs(&mut self) {
+        self.rescan = true;
+        let dir = self.session.profile.settings["logsDir"]
+            .as_str()
+            .map(PathBuf::from);
+        self.logs = Watcher::logs(
+            self.window.wake(),
+            dir,
+            self.session.profile.root.clone(),
+            true,
+            self.options.isolated,
+        );
+    }
+
+    pub(super) fn start_screens(&mut self) {
+        let dir = self.session.profile.settings["screenshotsDir"]
+            .as_str()
+            .map(PathBuf::from)
+            .or_else(|| {
+                if self.options.isolated {
+                    None
+                } else {
+                    system::default_screens().ok()
+                }
+            })
+            .unwrap_or_else(|| self.session.profile.root.join("Screenshots"));
+        self.session.ui["status"]["paths"]["screens"] = json!(dir);
+        let start = if self.session.raid.started() {
+            self.session.raid.data["startT"].as_i64()
+        } else {
+            None
+        };
+        self.screens = Some(Watcher::screens(self.window.wake(), dir, start));
+    }
+
+    fn files(&mut self, event: Files, t: i64) {
+        match event {
+            Files::Replay { dir, count, events } => {
+                let known = dir.as_ref().is_some_and(|p| p.is_dir());
+                self.session.ui["status"]["paths"]["logs"] = json!(dir);
+                self.session.ui["status"]["paths"]["logsOk"] = known.into();
+                self.session.ui["status"]["logFolders"] = count.into();
+                let previous = self.session.raid.data["startT"].clone();
+                self.session.replay(events);
+                if self.screens.is_none() || previous != self.session.raid.data["startT"] {
+                    self.start_screens();
+                }
+                if self.rescan {
+                    self.rescan = false;
+                    let summary = self.session.quests.summary();
+                    let current = &summary[self.session.mode()];
+                    let message = if current.is_object() {
+                        format!(
+                            "Logs read again. {} quests in progress, {} completed",
+                            current["active"], current["completed"]
+                        )
+                    } else {
+                        "Logs read again".to_owned()
+                    };
+                    self.notify(message, 3000);
+                }
+            }
+            Files::Logs { events, count } => {
+                self.session.ui["status"]["logFolders"] = count.into();
+                for ev in events {
+                    self.session.event(ev, t);
+                }
+            }
+            Files::Screens {
+                valid,
+                first,
+                latest,
+            } => {
+                self.session.ui["status"]["paths"]["screensOk"] = valid.into();
+                if let Some(first) = first {
+                    self.session.first_photo(&first);
+                }
+                if let Some(latest) = latest {
+                    self.session.photo(latest, true, t);
+                }
+                let initial = self.session.ui["ready"] != true;
+                self.session.ui["ready"] = true.into();
+                if initial && self.session.in_raid() {
+                    self.raid_window(true);
+                }
+            }
+            Files::Photo(photo) => self.session.photo(photo, false, t),
+        }
+    }
+
+    fn panel_identity(&self) -> Value {
+        json!([
+            self.session.raid.data["sceneT"],
+            self.session.raid.data["startT"],
+            self.session.detected["apiMapId"],
+            self.session.raid.side(),
+            self.session.mode()
+        ])
+    }
+
+    // Another picture of the list that was asked for is still to come.
+    fn more(&self, job: &Inspection) -> bool {
+        job.asked && self.session.shots.next_panel().is_some()
+    }
+
+    fn panel_result(&mut self, mut job: Inspection, t: i64) {
+        if let Some(recycle) = job.recycle.take() {
+            self.recycle.push(recycle);
+        }
+        let Some(result) = job.result.take() else {
+            return;
+        };
+        self.session.panel_busy = false;
+        if !self.session.in_raid()
+            || self.panel_identity() != job.identity
+            || self.session.profile.settings["exitRead"] == false
+        {
+            return;
+        }
+        let (state, message) = match result {
+            Err(e) => (
+                "failed",
+                format!(
+                    "Could not read the exit list. {}",
+                    e.chars().take(80).collect::<String>()
+                ),
+            ),
+            Ok(lines) if !ocr::looks_like_panel(&lines) => (
+                "none",
+                if job.asked {
+                    "No exit list in that picture. Show the list in the game and take the picture while it is up.".to_owned()
+                } else {
+                    String::new()
+                },
+            ),
+            Ok(lines) => {
+                let rr = &self.session.raid.rules;
+                if rr.is_null() {
+                    return;
+                }
+                let rows = ocr::parse_panel(&lines);
+                let found = ocr::match_panel(
+                    &rows["rows"],
+                    &rr["extracts"],
+                    &rr["transits"],
+                    self.session.raid.side(),
+                );
+                let exits = found["exits"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                // The rows can still be coming in. The transits are the last
+                // ones, so they tell that the list is complete.
+                let complete = found["transitsSure"] == true || job.asked && !self.more(&job);
+                let known = self.session.raid.data["listed"]
+                    .as_object()
+                    .map_or(0, |ids| ids.len());
+                if !complete && exits.len() < known {
+                    return;
+                }
+                if found["sure"] == true
+                    && self.session.raid.apply_list(
+                        &mut self.session.profile.quests,
+                        text(&found["faction"]),
+                        exits,
+                        t,
+                    )
+                {
+                    if complete {
+                        self.session.shots.panel_read();
+                    }
+                    self.session.save_quests();
+                    self.sync();
+                    (
+                        "read",
+                        exits
+                            .iter()
+                            .map(|e| format!("EX{} {}", e["n"], text(&e["name"])))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    )
+                } else {
+                    ("unsure","Could not match the full list. Your exits are unchanged. Check your character and try another screenshot.".to_owned())
+                }
+            }
+        };
+        if self.more(&job) {
+            return;
+        }
+        self.session.ui["status"]["exitRead"]["last"] = json!({"t":t,"state":state,"text":message});
+        if !message.is_empty() && (job.asked || state == "read") {
+            self.notify(message, 7000);
+        }
+    }
+
+    fn attach_drawings(&mut self, t: i64) {
+        let key = self.session.map_key().to_owned();
+        if self
+            .session
+            .data
+            .attach_drawing(&mut self.session.ui["bundle"], &key)
+        {
+            self.tray_buildings = None;
+            self.session.sync_view(&mut self.view, t);
+            self.redraw = true;
+            if let Some(display) = self.display.as_mut() {
+                display.reset_map(&self.window, &self.session.ui);
+            }
+        } else if let Some(display) = self.display.as_mut() {
+            self.redraw |= display.preview_drawing(&self.session, &self.window);
+        }
+    }
+
+    fn results(&mut self, t: i64) {
+        let mut changed = false;
+        while let Ok(event) = self.logs.read.try_recv() {
+            self.files(event, t);
+            changed = true;
+        }
+        while let Some(event) = self.screens.as_ref().and_then(|w| w.read.try_recv().ok()) {
+            self.files(event, t);
+            changed = true;
+        }
+        if changed {
+            self.sync();
+        }
+        for _ in 0..16 {
+            let Ok(result) = self.jobs.read.try_recv() else {
+                break;
+            };
+            match result {
+                Background::Data { store, complete } => {
+                    let wanted = self.session.requested_language();
+                    if wanted == store.lang {
+                        if !complete
+                            && !self.prefetching
+                            && self.session.ui["status"]["offline"]["done"] != true
+                        {
+                            self.prefetching = true;
+                            background::prefetch(
+                                self.cache.clone(),
+                                store.map_defs.clone(),
+                                self.jobs.post.clone(),
+                            );
+                        }
+                        self.session.ui["status"]["data"]["error"] = store.meta["error"].clone();
+                        self.session.ui["status"]["data"]["loading"] = false.into();
+                        let had_map = self.session.detected.is_object();
+                        if !complete
+                            && !self.pending_refresh
+                            && std::mem::take(&mut self.report_refresh)
+                        {
+                            let message = if store.has_data() && store.meta["error"].is_null() {
+                                "Map and quest data updated"
+                            } else {
+                                "Update failed. Check your connection."
+                            };
+                            self.notify(message, 3000);
+                        }
+                        if store.has_data()
+                            && store.meta["lang"] == store.lang
+                            && self.session.replace_data(store)
+                        {
+                            self.sync();
+                            if !had_map && self.session.in_raid() {
+                                self.start_screens();
+                                self.raid_window(true);
+                            }
+                        } else {
+                            self.session.refresh_status();
+                            if !self.session.data.has_data() {
+                                self.session.sync_view(&mut self.view, t);
+                                self.redraw = true;
+                            }
+                        }
+                        self.redraw |= self.panels.open() == Some(Panel::Settings);
+                        self.attach_drawings(t);
+                    }
+                    if complete {
+                        self.refreshing = false;
+                        if std::mem::take(&mut self.pending_refresh) {
+                            self.refresh(true);
+                        }
+                    }
+                }
+                Background::Panel(job) => {
+                    self.panel_result(job, t);
+                    self.redraw |= self.panels.open().is_some();
+                }
+                Background::Retry(item) => self.recycle.push(item),
+                Background::Drawing(key) => {
+                    self.drawings.remove(&key);
+                    self.attach_drawings(t);
+                }
+                Background::Offline { tiles, done } => {
+                    self.prefetching = false;
+                    self.session.ui["status"]["offline"] = json!({"tiles":tiles,"done":done})
+                }
+            }
+        }
+        if self.startup_pending
+            && self.session.ui["ready"] == true
+            && (self.session.data.has_data()
+                || self.session.ui["status"]["data"]["loading"] != true)
+        {
+            self.startup_pending = false;
+            let _ = profile::write_json(
+                &self.session.profile.root.join("last-start.json"),
+                &self.session.startup_report(),
+            );
+        }
+    }
+
+    fn control_file(&self) -> PathBuf {
+        self.session.profile.settings["controlsDir"]
+            .as_str()
+            .map(PathBuf::from)
+            .or_else(|| {
+                if self.options.isolated {
+                    None
+                } else {
+                    system::default_settings().ok()
+                }
+            })
+            .unwrap_or_else(|| self.session.profile.root.clone())
+            .join("Control.ini")
+    }
+
+    pub(super) fn controls(&mut self) {
+        let path = self.control_file();
+        self.session.ui["status"]["controlsPath"] = json!(path);
+        let mut controls = read_controls(&path);
+        if self.options.isolated && controls.is_err() {
+            controls = Controls::from_json(
+                &json!({"MouseSensitivity":0.7,"MouseAimingSensitivity":0.5,
+                "keyBindings":[{"keyName":"Sprint","pressType":if self.options.has("test-sprint-toggle"){"Press"}else{"Continuous"}},
+                {"keyName":"Duck","pressType":"Release"},{"keyName":"Prone","pressType":"Release"},
+                {"keyName":"Walk","pressType":"Press"},{"keyName":"Aim","pressType":"Press","variants":[{"keyCode":["Mouse1"]}]}]}),
+            );
+        }
+        self.input = None;
+        let groups = self.session.bind_controls(controls, ticks());
+        self.input_mask = 0;
+        self.session.foreground(&mut self.view, false, ticks());
+        let s = &self.session.profile.settings;
+        let want = ["liveFacing", "liveMove", "packMark", "exitRead"]
+            .iter()
+            .any(|&k| s[k] == true);
+        let enabled = want && !self.options.isolated;
+        if enabled {
+            self.input =
+                input::Listener::start(groups, s["liveFacing"] == true, self.window.wake());
+        }
+        let fake = self.options.isolated && self.options.has("test-mouse");
+        self.session.set_listening(if self.input.is_some() || fake {
+            "listening"
+        } else if enabled {
+            "failed"
+        } else {
+            "off"
+        });
+    }
+
+    pub(super) fn apply_input(&mut self, t: i64, sample: input::Sample) {
+        if sample.active != (self.session.ui["look"] == true) {
+            self.session.foreground(&mut self.view, sample.active, t);
+            self.redraw |= self.panels.open().is_some();
+        }
+        if sample.dx != 0 {
+            self.redraw |= self.session.turn(&mut self.view, sample.dx as f64, t);
+        }
+        if sample.mask != self.input_mask {
+            self.input_mask = sample.mask;
+            if self.session.keys(sample.mask, t) {
+                self.sync();
+            }
+            if self.session.tracker.moving() && !self.was_moving {
+                // A down/up pair can be queued during one slow frame. Keep
+                // the final movement tick even if both drain before service.
+                self.was_moving = true;
+                self.timers.movement = t + 50;
+            }
+        }
+    }
+
+    pub(super) fn refresh_binding(&mut self) {
+        if self.options.isolated {
+            return;
+        }
+        self.timers.bind = ticks() + 5000;
+        let controls = read_controls(&self.control_file());
+        self.session.shots.bind(
+            controls.as_ref().map_err(|e| *e),
+            &self.session.profile.settings,
+        );
+    }
+
+    fn auto_shot(&mut self, t: i64) {
+        if t < self.timers.shot && self.session.shots.next_panel().is_none_or(|due| due > t) {
+            return;
+        }
+        self.timers.shot = t + 1000;
+        if self.pressed.is_none() && self.session.shot_request(t, now()).is_some() {
+            // Re-read immediately before using the binding. A failed parse or
+            // an unsupported chord must never fall back to a previously saved key.
+            self.refresh_binding();
+            if let Some(vk) = self.session.shot_request(ticks(), now()) {
+                let result = input::ScreenshotPress::begin(vk).and_then(|key| {
+                    let at = now();
+                    self.pressed = Some(input::release_after_frame(key).map_err(|_| "key")?);
+                    Ok(at)
+                });
+                // Register the press on this thread before the next drain
+                // of the file watcher, even if the image arrived immediately.
+                self.session.shots.result(ticks(), result);
+            }
+        }
+    }
+
+    fn party_tick(&mut self, t: i64) {
+        let active = self.session.in_raid();
+        self.timers.party = t + if active { 50 } else { 500 };
+        self.party.update(&self.session.self_position(t));
+        if self.party.poll() {
+            self.session.ui["status"]["party"] = self.party.status();
+            self.session.ui["friends"] = self.party.peers(t);
+            self.view.update_friends(&self.session.ui, t);
+            self.redraw = true;
+        }
+    }
+
+    pub(super) fn service(&mut self, t: i64) {
+        if self.pressed.as_ref().is_some_and(|task| task.is_finished()) {
+            if let Some(task) = self.pressed.take() {
+                let _ = task.join();
+            }
+        }
+        while let Some((at, sample)) = self.input.as_ref().and_then(input::Listener::next) {
+            self.apply_input(at, sample);
+        }
+        self.results(t);
+        let moving = self.session.tracker.moving();
+        if (moving || self.was_moving) && t >= self.timers.movement {
+            self.redraw |= self.session.tick(&mut self.view, t);
+            self.timers.movement = t + 50;
+            self.was_moving = moving;
+        } else if moving {
+            self.was_moving = true;
+        }
+        if self.session.ui["status"]["party"]["on"] == true && t >= self.timers.party {
+            self.party_tick(t);
+        }
+        let automatic = self.session.profile.settings["autoShot"] == true;
+        if !self.options.isolated && (t >= self.timers.bind || automatic) {
+            // Manual mode still displays the current key and console warning.
+            if t >= self.timers.bind {
+                self.refresh_binding();
+            }
+            if automatic {
+                self.auto_shot(t);
+            }
+            let previous = &self.session.ui["status"]["autoShot"];
+            if ["state", "key", "keys", "consoleConflict", "bindingError"]
+                .iter()
+                .any(|&k| previous[k] != self.session.shots.info[k])
+            {
+                self.sync();
+            }
+        }
+        if t >= self.timers.indoor {
+            self.timers.indoor = t + 500;
+            if self.view.watching_buildings() {
+                let hit = if let Some(display) = &self.display {
+                    Some(display.scene.inside(&self.view))
+                } else if self.view.camera().is_some_and(|c| c.use_svg) && !self.window.visible() {
+                    self.tray_buildings
+                        .get_or_insert_with(|| TrayBuildings::load(&self.session.ui["bundle"]))
+                        .sample(&self.view)
+                } else {
+                    Some(false)
+                };
+                if hit.is_some_and(|inside| self.view.indoor_check(inside, t)) {
+                    self.zooms += 1;
+                    self.redraw = true;
+                }
+            }
+            self.redraw |= self.session.update_walls(&mut self.view);
+        }
+        if t >= self.timers.clock {
+            self.timers.clock = t + 1000;
+            let settings = &self.session.profile.settings;
+            for item in std::mem::take(&mut self.recycle) {
+                if settings["trashScreenshots"] != true
+                    && (!item.own || settings["autoShotTrash"] == false)
+                {
+                    continue;
+                }
+                if t >= item.due {
+                    item.launch(self.jobs.post.clone());
+                } else {
+                    self.recycle.push(item);
+                }
+            }
+            if self.panels.open() == Some(Panel::Settings) {
+                self.session.refresh_status();
+            }
+            self.redraw |= self.display.as_ref().is_some_and(|d| {
+                d.frame.hud.in_raid
+                    || self.panels.open().is_some()
+                    || !d.frame.hud.age.is_empty()
+                    || self.session.ui["friends"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty())
+            });
+        }
+        if t >= self.timers.flush {
+            self.timers.flush = t + 2000;
+            if !self.options.isolated {
+                self.session.flush();
+            }
+        }
+        if t >= self.timers.refresh {
+            self.timers.refresh = t + 600_000;
+            if !self.options.has("no-refresh")
+                && !self.session.in_raid()
+                && self.session.needs_refresh(now())
+            {
+                self.refresh(true);
+            }
+        }
+        if self.notice.as_ref().is_some_and(|(_, due)| t >= *due) {
+            self.notice = None;
+            self.redraw = true;
+        }
+        if t >= self.timers.placement {
+            self.save_placement();
+        }
+        if self.timers.zoom.is_some_and(|due| t >= due) {
+            self.timers.zoom = None;
+            self.session.save_settings();
+        }
+        if t >= self.timers.animate {
+            self.redraw = true;
+        }
+        if !self.hover_shown && self.pointer.at.is_some() && t - self.pointer.since >= 500 {
+            self.hover_shown = true;
+            self.redraw = true;
+        }
+    }
+
+    pub(super) fn next_wake(&self, t: i64) -> i64 {
+        if self.redraw {
+            return 0;
+        }
+        let a = &self.timers;
+        let mut at = a
+            .clock
+            .min(a.indoor)
+            .min(a.animate)
+            .min(a.flush)
+            .min(a.placement);
+        if self.was_moving || self.session.tracker.moving() {
+            at = at.min(a.movement);
+        }
+        if self.session.ui["status"]["party"]["on"] == true {
+            at = at.min(a.party);
+        }
+        if !self.options.isolated && self.session.profile.settings["autoShot"] == true {
+            at = at.min(a.shot);
+            if let Some(panel) = self.session.shots.next_panel().filter(|due| *due > t) {
+                at = at.min(panel);
+            }
+        }
+        if let Some(due) = a.zoom {
+            at = at.min(due);
+        }
+        if let Some((_, due)) = &self.notice {
+            at = at.min(*due);
+        }
+        if self.pointer.at.is_some() && !self.hover_shown {
+            at = at.min(self.pointer.since + 500);
+        }
+        at - t
+    }
+
+    pub(super) fn effects(&mut self) {
+        for effect in std::mem::take(&mut self.session.effects) {
+            match effect {
+                Effect::Notice(message, ms) => self.notify(message, ms),
+                Effect::LoadingMap => {
+                    if !self.options.isolated
+                        && self.session.profile.settings["raidShow"] != false
+                        && !self.window.visible()
+                    {
+                        self.raid_shown = true;
+                        self.show(false);
+                    }
+                }
+                Effect::RaidWindow(start) => self.raid_window(start),
+                Effect::InspectPhoto {
+                    photo,
+                    read_panel,
+                    own,
+                } => {
+                    let s = &self.session.profile.settings;
+                    let discard = !self.options.isolated
+                        && (s["trashScreenshots"] == true || own && s["autoShotTrash"] != false);
+                    let read = read_panel
+                        && (!self.options.isolated || self.options.has("test-exit-read"));
+                    if read_panel && !read {
+                        self.session.panel_busy = false;
+                    }
+                    if read || discard {
+                        let file = Path::new(text(&self.session.ui["status"]["paths"]["screens"]))
+                            .join(photo.file);
+                        background::inspect(
+                            file,
+                            read,
+                            own,
+                            discard,
+                            self.session.shots.panel_time.is_some(),
+                            self.panel_identity(),
+                            self.jobs.post.clone(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn save_placement(&mut self) {
+        self.timers.placement = i64::MAX;
+        if !self.options.isolated {
+            if let Some(bounds) = self.window.placement() {
+                if self.session.profile.settings["window"] != bounds {
+                    self.session.profile.settings["window"] = bounds;
+                    self.session.save_settings();
+                }
+            }
+        }
+    }
+}

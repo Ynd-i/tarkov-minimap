@@ -92,6 +92,7 @@ const LOOKALIKE = {
   'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y', 'І': 'I', 'Ѕ': 'S', 'Ј': 'J',
   'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ѕ': 's', 'ј': 'j',
   'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Χ': 'X', 'ο': 'o',
+  'Ø': '0', 'ø': '0', // Tarkov's font has a slashed zero, which Windows reads as this letter
   '‘': "'", '’': "'", '`': "'", '´': "'", '“': '"', '”': '"', '–': '-', '—': '-', '−': '-', '‐': '-',
 };
 function fold(s) {
@@ -355,7 +356,9 @@ function lookCost(a, b) {
 }
 
 function tokensOf(name) {
-  return fold(name).toLowerCase().replace(/['"]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+  // The tight "UN" of the game's font is often read as "IJN" or "1-IN". Several maps have a V-Ex
+  // both with and without it in the name.
+  return fold(name).replace(/(^|[\s(])(?:[Il1|]J|[Il1|]-[Il1|])N\b/g, '$1UN').toLowerCase().replace(/['"]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
 }
 // the ways one name may be written: all of it; without what is in brackets; without "transit to"
 function forms(name) {

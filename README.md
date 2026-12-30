@@ -5,9 +5,30 @@ which exits you can use this raid, where your active quests want you to go, wher
 PMCs can spawn, where you dropped your backpack, and (if you share an invitation code) where your
 friends are.
 
-**Windows x64** · [Download the latest release](https://github.com/Ynd-i/tarkov-minimap/releases/latest).
-Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole folder and open
-`Tarkov Minimap.exe`. The first launch needs an internet connection to download map data.
+**Windows x64** · [Latest published release](https://github.com/Ynd-i/tarkov-minimap/releases/latest)
+
+This branch builds a Windows client in Rust with Win32, Direct2D and DirectWrite.
+The portable ZIP contains the executable and this guide. The native version
+is available from this branch. See [Start](#start) for build instructions.
+
+Both versions use the same local profile. Close one before opening the other.
+To try the native version without changing saved settings or progress, extract
+the ZIP and run this in PowerShell from the extracted folder.
+
+```powershell
+& '.\Tarkov Minimap.exe' "--user-data=$env:LOCALAPPDATA\Tarkov Minimap Trial"
+```
+
+The first launch needs internet access for public maps and quests. Once the
+cache has filled, `--offline` disables downloads and squad sharing. The
+[Windows comparison](desktop/bench/README.md) explains how to replay the same
+Customs route in both versions and measure RAM, CPU and GPU usage.
+
+The default renderer uses the GPU. If your game needs more GPU time, try
+**Settings > UI > Window > Render the map on the CPU**. Windows then uses its
+software renderer (WARP) for Direct2D. This uses more CPU while the map moves.
+Windows still uses the GPU to compose the desktop. Turn the option off to
+prefer hardware rendering again. The change takes effect immediately.
 
 ## What's new in v0.1.8
 
@@ -78,7 +99,7 @@ pause briefly and take another. **Settings > Advanced > Facing & movement** show
 Three closely matching ordinary turns can refine a saved calibration. Use **Measure again**
 after a large sensitivity change. Sprinting and aiming need movement tracking enabled.
 
-The tracker uses dead reckoning between fixes. It timestamps input in the helper, closes
+The tracker uses dead reckoning between fixes. It timestamps input on a dedicated thread, closes
 each movement interval before a turn, and applies the screenshot at capture time. It then
 replays the remaining movement with the corrected heading. A sprint has a 150 ms start
 transition. Sprint diagonals use 40% sideways input before normalization (about 22 degrees).
@@ -383,38 +404,31 @@ starting position or an unreadable page leaves the ordinary estimate available.
 Log corrections report a position near the feet. Screenshot coordinates
 describe the camera. For a screenshot the app looks for the nearest walkable
 surface 0.15–1.95 m below the camera. This only sets the height for wall tests.
-The minimap sweeps a 0.30 m radius along the step and slides past steep faces
-between 0.45 and 1.65 m above that plane. Static geometry cannot predict
-which doors are open, a change of floor, or whether the player vaults a rail.
-The marker correction stays within 1.5 m of the key-based estimate and fades
-when input conflicts with the wall, the player jumps or uncertainty grows.
-It never changes the reported fix, sprint state, or speed calibration.
+The native app cuts the export 0.9 m above the floor and keeps outlines at least
+1.5 m across, such as walls, containers and vehicles. These stop the marker
+until the next fix, and it slides along them. Smaller objects and doors are
+ignored. The floor follows stairs and slopes. For 1.5 s after a jump only
+obstacles taller than 1.7 m count.
 
-If a supported fix overlaps a wall, the marker can resume guidance after
-walking clear. The first 0.60 m of movement must leave all initial contacts
-without moving deeper, crossing a new wall or losing floor support. A step
-that clears the overlap stays unadjusted. Guidance starts on the next step.
-Jumps, missed input or ambiguous wall sides keep guidance off until the next fix.
+When you walk straight at a wall, the marker looks for an opening up to 2 m to
+either side and moves to it. If you keep walking for 6 m without one, you are
+probably not where the marker is, so it follows you to the other side.
+Collision never changes the reported fix, sprint state or measured speed.
+In four recorded raids it cut passes through walls from 394 to 32 over 192
+stretches between screenshots. The typical position error stayed about the
+same (3.0 to 2.9 m). To repeat this, set `MINIMAP_REPLAY` to a copy of the data
+folder with a `sessions.json`, set `MINIMAP_GEOMETRY` to the export and run
+`cargo test --release --lib -- --ignored --nocapture recorded_raids`.
 
-If the center itself is inside an obstacle, the app normally waits for a new
-fix. One exception is a low, closed prop near its edge. The app checks for
-a separate, continuous floor across the full 0.90 m reach of the player
-disc, a clear path and enough headroom above the prop. Input must take the
-marker out through the nearest side and clear the whole prop by 0.30 m.
-Only then can guidance resume. A turn back still encounters the same prop.
-The floor check never changes the reported height or moves the marker to
-the top of the object. Later steps use the same height as the initial fix.
-Static surfaces can be incomplete or overlap, and a camera fix can select
-a different surface from a log correction at the same X/Z.
+The Electron version keeps the earlier guide. It adjusts by up to 1.5 m and
+stops after a jump or once the position is uncertain.
 
-For a fix just under a projecting edge, the app checks that the underside
-meets a single exposed side. It requires a continuous floor, an unobstructed
-exit and movement almost straight out. The same 0.60 m limit and 0.30 m
-radius apply. Turning back, jumping, losing input or meeting another obstacle
-keeps guidance off. Clearing the edge never changes your position or stance.
-If a screenshot would select an unusable underside as the floor, the app
-can use the upward-facing ground below it only after the same checks.
-Both surfaces must be within the normal camera height range.
+### Set the movement speed yourself
+
+If your marker runs ahead of you or falls behind, change **Normal speed** or
+**Sprint speed** under **Settings > Preferences > Movement speed**. Each step is
+0.1 m/s and applies at once. **Measure automatically** goes back to the speeds
+measured from your screenshots.
 
 ### Test the wall guide without an export
 
@@ -621,18 +635,16 @@ changed the view. A fresh screenshot anchors both position and heading.
   game also writes your position into its own log (when the server corrects your movement); those
   lines are picked up too. Optionally the minimap presses the screenshot key for you while a raid
   runs. This is off unless you switch it on. See [Automatic screenshots](#automatic-screenshots) for the risks.
-- **Your facing between screenshots**: a small helper (`bin\mousewatch.exe`, source in
-  `native\mousewatch.cs`) reports how far the mouse moves sideways while you look around in raid,
-  and the arrow turns by that much. How far one mouse step turns you is measured, not configured:
-  take two screenshots a few seconds apart with about a quarter turn in between, or just let a few
-  screenshots accumulate; the pairs that agree with each other settle it. The game turns you half as
-  far per mouse step while you sprint (and never faster than about 420 degrees per second), and
-  while you aim by its aiming sensitivity times 0.67; both are taken into account. It is an
-  estimate and snaps back to the truth at every screenshot.
-- **Your position between screenshots**: the same helper reports which of the game's movement
-  keys are held (forward, back, left, right, sprint, crouch, prone, slow walk, jump) and whether you
-  aim (all taken from the game's control settings, including tap or hold), and the arrow is moved along
-  your facing at running or sprinting speed. The two speeds are measured: from a pair of
+- **Facing between screenshots** uses Windows Raw Input to count sideways mouse
+  movement while you look around. To calibrate, take two screenshots a few
+  seconds apart with a quarter turn in between. The minimap refines the
+  calibration as more consistent pairs arrive. Its estimate accounts for
+  sprinting at half sensitivity, a turn limit of about 420 degrees per second
+  and aim sensitivity scaled by 0.67. Each new screenshot corrects the arrow.
+- **Position between screenshots** uses the configured movement keys (forward,
+  back, left, right, sprint, crouch, prone, slow walk and jump) and the aim
+  button, including tap or hold behavior. The marker moves along your heading
+  at running or sprinting speed. The minimap learns these speeds from a pair of
   screenshots with a fairly straight run in between, or, once fifteen stretches between screenshots
   have been seen, from all of them together (only if that clearly beats the speeds in use). The
   dashed ring around the arrow is how far off the estimate is likely to be by now; it grows as you
@@ -663,11 +675,15 @@ changed the view. A fresh screenshot anchors both position and heading.
 - **The game's numbers for your exits (EX1, EX2, ...)**: in a raid the game lists your exits as
   EXFIL01, EXFIL02, ... (press O twice). The minimap shows the same numbers, so "EX3" on the
   minimap is EXFIL03 in the game. The game writes that list to no log and no public data holds
-  its order, so the minimap reads it from the game's own picture: press the game's "time and
-  exits" key (O twice) in a raid; if the minimap takes the screenshots for you it asks the game for
-  one picture right then, otherwise press your screenshot key while the list is up. The picture
-  **file** the game saved is read with Windows' built-in text recognition (`bin\ocrpanel.exe`,
-  `src\exitpanel.js`). A complete read takes precedence over spawn estimates and saved numbers.
+  its order, so the minimap reads it from the game's own picture. The game shows the list by
+  itself for a few seconds when a raid starts. If the minimap takes the screenshots for you, it
+  asks for one about 3 seconds into the raid, and for another at 5.5 seconds if the complete list
+  was not read yet. Otherwise press your screenshot key while the list is up. To update it later,
+  press the game's "time and exits" key: the minimap waits 2 seconds for the list to come up,
+  then asks for up to three pictures and stops once it has read the complete list. O twice is only the default: the minimap follows the key
+  or mouse button and the press type set in the game, but not a combination of two keys. The picture
+  **file** the game saved is read locally using Windows text recognition.
+  A complete read takes precedence over spawn estimates and saved numbers.
   A partial or conflicting read leaves the current selection alone. PMC numbers can be saved
   for the same map and spawn side when the side is known. Ground Zero includes a default order
   (`data\exit-order.json`). You can also set PMC numbers by hand under Quests > Exits.
@@ -730,28 +746,48 @@ the estimate still looks good it waits up to twice the chosen interval, and it d
 all while you stand still. A jump or climb, or a second tap of sprint, also counts as uncertain: a
 picture follows 1.5 s later, if the chosen interval has passed. Fewer pictures cost accuracy: in the two recorded raids a picture every
 10 s left the position typically 6 m off, one every 30 s about 10 m, one every minute about 20 m
-(and the facing wrong by more than 25 degrees in about half the checks). That is done with
-simulated key presses
-(`bin\shotkey.exe`, source in `native\shotkey.cs`): anti-cheat can see that a key press was
-simulated and the game's rules forbid macros, so this is at your own risk. It is the only part of
-the minimap that sends anything to the game. It presses only while the game's log says a raid is
-running, the game is the window in front, its pointer is hidden and the fire button is up. The
-pictures it takes itself are moved to the Recycle Bin once read (each is 8-13 MB).
+(and the facing wrong by more than 25 degrees in about half the checks).
+
+**Automatic screenshots simulate a key press.** This may trigger anti-cheat or
+violate game rules. Leave the feature off and use manual screenshots if unsure.
+This is the only feature that sends input. It requires an active raid in the
+game log, the game in front, a hidden pointer and the fire button up. By default,
+the minimap moves the screenshots it requested to the Recycle Bin after reading
+them. You can change that behavior in Settings.
 
 ## Start
 
-- **Packaged copy** (the zip): unzip it anywhere you can write (Desktop, a tools folder; not
-  Program Files) and start `Tarkov Minimap.exe`. No installer, nothing else to set up.
-- **From source**: `npm install`, then `npm start` (Windows, Node 20 or newer).
-  `node scripts/package.js` builds the packaged copy and its zip into `dist\`.
+Extract `Tarkov-Minimap-Native-<version>.zip` and open `Tarkov Minimap.exe`.
+The app runs without a browser runtime or separately installed helpers.
+
+To build on Windows, use Rust 1.85.1 or later with the MSVC C++ build tools
+and Windows SDK. Run the following from the repository root.
+
+```powershell
+cargo test --locked --manifest-path desktop/Cargo.toml
+cargo run --release --locked --manifest-path desktop/Cargo.toml
+```
+
+With Node.js 20 or later, `npm start` also launches the native app on Windows.
+`npm run package:native` writes the portable folder and ZIP to `dist\`.
+`npm run package` selects that same build on Windows. The separate lab and
+activity monitor still use Node.js. Install their dependencies with `npm ci`.
+For comparison, `npm run start:electron` and `npm run package:electron` use the
+previous implementation. On other operating systems `npm start` keeps using
+Electron. For a Windows cross-build see the [benchmark instructions](desktop/bench/README.md).
+
+Use `--hidden` to start in the tray, `--no-focus` to preserve focus or
+`--no-refresh` to skip automatic catalog updates when usable data is cached.
+You can override game folders with `--logs-dir=PATH`, `--screens-dir=PATH` and
+`--controls-dir=PATH`. Quote the entire argument when a path contains spaces.
 
 The game must run in **Borderless** mode for a window to sit on top of it.
 
 ### First start on a new PC
 
-1. The first start needs internet: the map and quest data (about 2 MB) arrive within a second or
-   two, then about 60 MB of map pictures load in the background. After that it works offline.
-   Everything is kept in `%APPDATA%\Tarkov Minimap`.
+1. Connect to the internet for the first start. The app downloads map and
+   quest data first and fills the map cache in the background. By default
+   it saves everything under `%APPDATA%\Tarkov Minimap`.
 2. The game folder is found by itself (from the game's own Unity log and from Windows' list of
    installed programs). If the window says "Game folder not found", open
    **Settings > Advanced > Game logs > Change folder** and pick `<game folder>\Logs` (Steam:
@@ -759,8 +795,8 @@ The game must run in **Borderless** mode for a window to sit on top of it.
 3. The game creates its Screenshots folder with the first screenshot. Until then the window says
    so; take one screenshot in the game and the minimap picks the folder up within a few seconds.
 4. Take a screenshot (PrtScn by default) as soon as you spawn to place your marker and identify
-   your PMC spawn. To check your assigned exits, press O twice and take a screenshot while the
-   list is visible. A second screenshot after a quarter turn also lets the marker follow your
+   your PMC spawn. The game also lists your exits for a few seconds then, and again when you press
+   O twice: take a screenshot while the list is visible to read them. A second screenshot after a quarter turn also lets the marker follow your
    mouse between screenshots.
 5. Automatic screenshots are **off** unless you switch them on (see above for what that means).
 
@@ -779,11 +815,11 @@ others, who enter it under "Join". From then on every minimap in the group sends
 (as it works it out from its own screenshots and keys), map, facing, speed and direction of movement and
 how uncertain it is, only while in a raid, plus the name you typed. A stop, a turn, a change of pace or a
 corrected position goes out within a tenth of a second (ten messages a second at most, two while
-walking straight on), and between messages the marker goes on moving at the speed last sent. In a
-replay of two recorded raids the marker was typically 0.1 m from where the friend's own minimap had
-them; measured from one PC the relays took about 30 ms, between two homes that will be more
-(**Settings > Preferences > Friends** shows it). That is about how live it is, not how exact:
-it follows the friend's own estimate, errors included.
+walking straight on). Between messages the marker moves at the last reported
+speed. The earlier Electron replay of two raids placed it typically 0.1 m
+from the friend's own estimate. The roughly 30 ms relay delay measured on
+one PC can differ between homes. **Settings > Preferences > Friends** shows your connection.
+Any position error on a friend's own minimap carries over to yours.
 
 Each friend has a local tag such as **M1** beside their name. When the map follows you,
 friends near the edge or out of view have the same tag on an arrow in their colour.
@@ -888,7 +924,7 @@ Open **Settings** with the sliders icon. Expand a heading to change its options.
 | --- | --- |
 | Preferences | Raid zoom, map controls, startup, character, language and friends |
 | Map | Markers, exit filters, quests, routes and alerts |
-| UI | Opacity, locking, map style, player marker, clock, labels and hotkeys |
+| UI | Opacity, locking, CPU rendering, map style, player marker, clock, labels and hotkeys |
 | Advanced | Game logs, screenshot folders and cleanup, tracking, local walls, automatic screenshots and data updates |
 
 If another program uses a default hotkey, **UI > Hotkeys** shows the next available
@@ -932,12 +968,16 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
   turning fast while prone is overestimated. Magnifying scopes were not measured.
 - A bush, an unmapped wall or running out of breath ends a sprint without any key being pressed. The minimap
   then still counts you as sprinting (turning you half as far as you really turn) until you let go
-  of forward, tap sprint again or the next picture comes. Mounted guns turn differently too, and
+  of forward, tap sprint again or the next picture comes. A jump sometimes ends a sprint too. The
+  minimap counts you as sprinting on, and takes a tap of sprint after a jump as running on rather
+  than stopping. Mounted guns turn differently too, and
   climbing over things probably does.
 - Some exits are not open in every raid (their tooltip says so); the files cannot tell which raid.
 - Live facing ignores mouse movement while the pointer is visible (inventory, menus, map) and while
-  the middle mouse button is held (free look). `bin\mousewatch.exe --probe=10` prints what the
-  helper sees for ten seconds.
+  the middle mouse button is held (free look). To check the native listener
+  for ten seconds, run `& '.\Tarkov Minimap.exe' --probe=10 | Out-Host` in
+  PowerShell. It prints focus, pointer and motion diagnostics without opening
+  the minimap or writing to the profile.
 - The position between screenshots is an estimate. The keys do not show stamina running out,
   carried weight, a stance set with the mouse wheel, slopes, or an unmapped wall in the way; the speeds for
   crouching, slow walk and aiming come from one measured line each, the one for prone is a guess.
@@ -965,13 +1005,16 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
 ## Files
 
 Settings and saved data live in `%APPDATA%\Tarkov Minimap` (`settings.json`, `quests.json`,
-`accuracy.jsonl`, `raids.jsonl`, `raid-now.json`, `mapdata`). Nothing from there is part of the
-packaged copy. `npm test` runs the checks in `test/`.
-The three helpers in `bin\` are small C# programs built from `native\` with the compiler that
-comes with Windows: `mousewatch` (listens to sideways mouse movement and the watched keys),
-`shotkey` (presses the screenshot key, only for automatic screenshots) and `ocrpanel` (reads text
-from one picture file). The packaged copy ships them built, with their sources in
-`helper-sources\` for reading.
+`accuracy.jsonl`, `raids.jsonl`, `raid-now.json`, `mapdata`). The ZIP excludes this folder.
+`last-start.json` records the detected paths, map, raid start and quest counts for
+troubleshooting. It omits squad invitation codes and player names. Check paths
+for personal information before sharing diagnostics.
+
+Native code and tests live under `desktop/`. The Rust client handles Raw Input,
+the optional screenshot key and Windows OCR in process. `npm test` runs the
+JavaScript checks in `test/`. The C# sources in `native/` serve the Electron
+comparison build.
+
 The exit rules builder uses SPT location data and matches PMC starts from
 [tarkov.dev](https://json.tarkov.dev/regular/maps) by ID within each map.
 Run `node scripts/build-exit-rules.js` or pass a folder with the location files

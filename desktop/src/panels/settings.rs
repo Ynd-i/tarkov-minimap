@@ -1,0 +1,754 @@
+//! Settings retain the installed profile's dotted keys. The shell applies
+//! effects such as changing the game folder, URL opening and session edits.
+use super::draw::*;
+use super::*;
+use crate::layout::Color;
+
+const LANGUAGES: &[(&str, &str)] = &[
+    ("auto", "Same as the game"),
+    ("en", "English"),
+    ("zh", "中文"),
+    ("ru", "Русский"),
+    ("de", "Deutsch"),
+    ("fr", "Français"),
+    ("es", "Español"),
+    ("pt", "Português"),
+    ("it", "Italiano"),
+    ("pl", "Polski"),
+    ("cs", "Čeština"),
+    ("hu", "Magyar"),
+    ("sk", "Slovenčina"),
+    ("tr", "Türkçe"),
+    ("ro", "Română"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+];
+
+const HOTKEYS: &[(&str, &str)] = &[
+    ("toggle", "Show / hide"),
+    ("lock", "Lock / unlock"),
+    ("zoomIn", "Zoom in"),
+    ("zoomOut", "Zoom out"),
+    ("nextTarget", "Next quest place"),
+    ("side", "Exits · switch spawn side"),
+];
+
+impl Ui<'_> {
+    pub fn settings(&mut self) {
+        match self.model.settings_tab {
+            SettingsTab::Preferences => self.preferences(),
+            SettingsTab::Map => self.map_settings(),
+            SettingsTab::Ui => self.appearance(),
+            SettingsTab::Advanced => self.advanced(),
+        }
+    }
+
+    fn group(&mut self, name: &'static str, initially_open: bool) -> bool {
+        let open = initially_open != self.model.toggled_groups.contains(name);
+        let r = self.row(33.);
+        let hovered = self.hovered(r);
+        let color = if hovered { ACCENT } else { TEXT };
+        self.block(box_at(r.x0, r.y0, r.width(), 1.), 0., LINE);
+        let label = Rect::new(r.x0, r.y0, r.x1 - 20., r.y1);
+        let version = text(&self.state["status"]["version"]);
+        if name == "Data" && !version.is_empty() {
+            self.left(label, &format!("Data · v{version}"), TITLE, color);
+        } else {
+            self.left(label, name, TITLE, color);
+        }
+        let p = Point::new(r.x1 - 9., r.center().y);
+        let arrow = if open {
+            vec![p.offset(-4., -2.), p.offset(0., 2.), p.offset(4., -2.)]
+        } else {
+            vec![p.offset(-2., -4.), p.offset(2., 0.), p.offset(-2., 4.)]
+        };
+        self.path(arrow, if hovered { ACCENT } else { MUTED }, 1.5);
+        self.hit(r, name, Op::Group(name));
+        open
+    }
+
+    fn preferences(&mut self) {
+        if self.group("Raid zoom", true) {
+            self.raid_zoom();
+        }
+        if self.group("Map controls", true) {
+            let map = &self.state["map"];
+            let automatic = map["auto"] == true;
+            let current = if automatic { &map["key"] } else { &Value::Null };
+            self.switch_row(
+                "Follow the map the game loads",
+                automatic,
+                None,
+                None,
+                Op::command("selectMap", json!([current])),
+            );
+            self.toggle("Keep the map centred on me", "follow");
+            self.toggle("Turn the map with my view", "rotate");
+        }
+        if self.group("Movement speed", true) {
+            self.movement_speed();
+        }
+        if self.group("Startup", false) {
+            self.toggle(
+                "Show and lock when a raid starts, unlock when it is over",
+                "raidShow",
+            );
+            self.toggle("Start with Windows, hidden in the tray", "startWithWindows");
+        }
+        if self.group("Character & language", false) {
+            self.character();
+        }
+        if self.group("Friends", false) {
+            self.party();
+            self.note("Match each friend’s tag, such as M1, to the arrow at the edge of your map. Numbers and colours are local to this PC. ▲ and ▼ show a height difference of more than 3 m.", MUTED);
+            self.note("A hollow marker shows the last reported position and its age. It appears after 2 seconds without an update for a moving friend, or 12 seconds if stopped or speed is unknown.", MUTED);
+            self.note("Enter the same invitation code on each minimap to share your own estimated position in raid. It comes from your screenshots and keys and can be a few metres off. Look before you shoot.", MUTED);
+            self.note("Three public relays carry the updates (broker.emqx.io, broker.hivemq.com, test.mosquitto.org). The code encrypts positions. Anyone with the code can read them. Relays see your internet address. No position is sent until you create or join an invitation. Leave ends sharing.", MUTED);
+        }
+    }
+
+    fn movement_speed(&mut self) {
+        self.speed("Normal speed", "walk", "walkSpeed");
+        self.speed("Sprint speed", "sprint", "sprintSpeed");
+        let s = &self.state["settings"];
+        if num(&s["walkSpeed"]) > 0. || num(&s["sprintSpeed"]) > 0. {
+            self.single_button("Measure automatically", Op::command("autoSpeed", json!([])));
+        }
+        self.note("If your marker runs ahead of you, lower the speed. If it falls behind, raise it. Automatic speeds are measured from your screenshots.", MUTED);
+    }
+
+    fn speed(&mut self, label: &str, id: &str, key: &str) {
+        let motion = &self.state["status"]["motion"];
+        let fixed = num(&self.state["settings"][key]);
+        let now = if fixed > 0. {
+            fixed
+        } else {
+            num(&motion["using"][id])
+        };
+        let shown = if fixed > 0. {
+            format!("{fixed:.1} m/s")
+        } else {
+            format!("{now:.1} auto")
+        };
+        let [low, high] = crate::tracking::speed_range(id == "sprint");
+        let r = self.labeled_field(label, 126.);
+        self.center(
+            r.expand(-4.),
+            &shown,
+            NORMAL,
+            if fixed > 0. { TEXT } else { MUTED },
+        );
+        for (x, sign, change, name) in [
+            (r.x0, "−", -0.1, "slower"),
+            (r.x1 - 26., "+", 0.1, "faster"),
+        ] {
+            let next = ((now + change) * 10.).round() / 10.;
+            self.step_button(
+                box_at(x, r.y0, 26., r.height()),
+                sign,
+                &format!("{label}: {name}"),
+                Op::set(key, next.clamp(low, high)),
+            );
+        }
+    }
+
+    fn step_button(&mut self, r: Rect, sign: &str, title: &str, op: Op) {
+        let hovered = self.hovered(r);
+        self.panel(r, 5., RAISE, if hovered { ACCENT } else { LINE });
+        self.center(r, sign, BOLD, TEXT);
+        self.hit(r, title, op);
+    }
+
+    fn raid_zoom(&mut self) {
+        let s = &self.state["settings"];
+        let span = self.view.raid_span();
+        let raid = &self.state["raid"];
+        self.toggle("Auto zoom", "autoZoom");
+        if s["autoZoom"] != false {
+            self.setting_list(
+                "Raid view",
+                "raidView",
+                &[
+                    ("auto", "Auto by map"),
+                    ("80", "80 m across"),
+                    ("120", "120 m across"),
+                    ("160", "160 m across"),
+                    ("240", "240 m across"),
+                    ("400", "400 m across"),
+                    ("0", "Saved zoom"),
+                ],
+            );
+            self.toggle("Zoom in at raid start", "zoomOnStart");
+            self.toggle("Zoom in on entering a building", "indoorZoom");
+            self.toggle("Zoom out on leaving a building", "outdoorZoom");
+            self.toggle("Fit the whole map at raid end", "zoomOnEnd");
+        }
+        let note = if s["autoZoom"] == false {
+            "The map fits the window. Your marker moves and turns while the map stays still. You can zoom by hand."
+        } else if s["zoomOnEnd"] == true
+            && num(&raid["endT"]) > 0.
+            && raid["key"] == self.state["map"]["key"]
+        {
+            "The raid has ended. The whole map fits the window."
+        } else if s["zoomOnStart"] == false {
+            if span > 0. && s["indoorZoom"] != false && s["outdoorZoom"] != false {
+                "Start with the whole map and return to it when you leave a building."
+            } else {
+                "Start with the whole map. You can zoom by hand."
+            }
+        } else if span == 0. {
+            "Use the last manual zoom for each map. Building zoom is paused."
+        } else if span <= 120. {
+            "Already close indoors. Turn off zoom at raid start to see the whole map outside."
+        } else {
+            "Turn off auto zoom to fit the whole map to the window."
+        };
+        self.note(note, MUTED);
+        if self.view.overview() {
+            self.single_button("Fit map now", Op::command("fit", json!([])));
+        }
+    }
+
+    fn character(&mut self) {
+        let status = &self.state["status"];
+        let mode = match text(&status["detectedMode"]) {
+            "Regular" => "PvP",
+            "Pve" => "PvE",
+            "PvpSeason" => "PvP season",
+            "" => "?",
+            other => other,
+        };
+        self.setting_list(
+            "Quest progress for",
+            "modeOverride",
+            &[
+                ("auto", &format!("Auto ({mode})")),
+                ("Regular", "PvP"),
+                ("Pve", "PvE"),
+                ("PvpSeason", "PvP season"),
+            ],
+        );
+        self.setting_list("Quest and map names", "language", LANGUAGES);
+        if status["data"]["has"] == true
+            && status["requestedLang"].is_string()
+            && status["requestedLang"] != status["lang"]
+        {
+            let cached = text(&status["lang"]);
+            let label = LANGUAGES
+                .iter()
+                .find(|(code, _)| *code == cached)
+                .map_or(cached, |(_, label)| *label);
+            self.note(
+                &format!("Using saved {label} names until the next successful update."),
+                MUTED,
+            );
+        }
+    }
+
+    fn map_settings(&mut self) {
+        if self.group("Markers", true) {
+            self.toggle("Transits to other maps", "show.transits");
+            self.toggle("PMC spawns", "show.spawns");
+            self.setting_list(
+                "Hide PMC spawns after",
+                "spawnSeconds",
+                &[
+                    ("60", "1 minute"),
+                    ("120", "2 minutes"),
+                    ("180", "3 minutes"),
+                    ("300", "5 minutes"),
+                    ("600", "10 minutes"),
+                    ("0", "never"),
+                ],
+            );
+            self.toggle("Boss spawns", "show.bosses");
+            self.toggle("Mark where I drop my backpack", "packMark");
+            self.pack_status();
+            self.toggle("My trail", "show.trail");
+        }
+        if self.group("Exits", false) {
+            self.toggle("PMC exits", "show.pmc");
+            self.toggle("Scav exits", "show.scav");
+            self.toggle("Shared and co-op exits", "show.shared");
+            self.toggle("Only the exits I can use this raid", "myExits");
+            self.toggle("Exits with extra requirements", "show.exitsExtra");
+            self.toggle("Read the exit list from screenshots", "exitRead");
+            self.toggle(
+                "Include unlisted exits on maps with EX numbers",
+                "show.exitsUnlisted",
+            );
+            self.toggle("List unnumbered exits at the bottom", "exitList");
+            self.note("The minimap checks your character in the game logs. Correct it under Quests › Exits. As a PMC, take a screenshot in the first 20 seconds to identify your spawn. If the side is unclear, all sides stay visible. Click the side in the bottom line to change it.", MUTED);
+            self.note("Scav exits are possibilities until you read this raid’s list. The game shows it when the raid starts and when you press its exit key (O twice by default). Automatic screenshots capture it; otherwise take one while the list is visible. A complete list overrides estimates and saved numbers. Hollow markers indicate extra requirements or uncertain availability.", MUTED);
+        }
+        if self.group("Quests & route", false) {
+            self.toggle("Check off quest requirements automatically", "autoQuests");
+            self.toggle("Show the route and numbered stops", "show.route");
+            self.toggle("Edge arrows to quest places", "show.edges");
+            self.toggle("Flash the border near a quest", "nearAlert");
+            self.setting_list(
+                "Alert distance",
+                "nearMeters",
+                &[
+                    ("20", "20 m"),
+                    ("30", "30 m"),
+                    ("40", "40 m"),
+                    ("60", "60 m"),
+                    ("80", "80 m"),
+                ],
+            );
+        }
+    }
+
+    fn appearance(&mut self) {
+        if self.group("Window", true) {
+            self.window_settings();
+        }
+        if self.group("Appearance", true) {
+            self.setting_list(
+                "Map style",
+                "style",
+                &[("svg", "Drawn"), ("tile", "Satellite")],
+            );
+            self.setting_list(
+                "My marker",
+                "marker",
+                &[("dot", "Dot with view cone"), ("arrow", "Arrow")],
+            );
+            self.toggle("Raid clock", "show.clock");
+        }
+        if self.group("Labels", false) {
+            self.toggle("Exit names", "show.extractLabels");
+            self.toggle("Quest names", "show.questLabels");
+            self.toggle("Place names", "show.labels");
+            self.toggle("Place names only when zoomed in", "placeZoom");
+        }
+        if self.group("Hotkeys", false) {
+            self.hotkeys();
+        }
+    }
+
+    fn window_settings(&mut self) {
+        let s = &self.state["settings"];
+        let status = &self.state["status"];
+        self.opacity();
+        self.toggle("Always on top", "alwaysOnTop");
+        self.toggle("Hide bars when locked", "compact");
+        self.toggle("Render the map on the CPU", "renderOnCpu");
+        if s["renderOnCpu"] == true {
+            if status["softwareRendering"] == false {
+                self.note("CPU rendering is unavailable. Using the GPU.", BAD);
+            } else {
+                self.note("Uses more CPU to leave GPU time for the game. Windows still composites the overlay.", MUTED);
+            }
+        } else if status["softwareRendering"] == true {
+            self.note("Hardware rendering is unavailable. Using the CPU.", MUTED);
+        }
+        self.action_row(
+            "Click-through lock",
+            "Lock now",
+            Some(Op::command("windowAction", json!(["lock"]))),
+        );
+        let lock = text(&s["hotkeys"]["lock"]);
+        if status["hotkeys"]["lock"] == "ok" && !lock.is_empty() {
+            self.note(&format!("While locked the minimap ignores the mouse. Unlock with {lock} or from the tray icon."), MUTED);
+        } else {
+            self.note("While locked the minimap ignores the mouse. Unlock from the tray icon. The lock hotkey is unavailable.", MUTED);
+        }
+    }
+
+    fn hotkeys(&mut self) {
+        let s = &self.state["settings"];
+        let status = &self.state["status"];
+        for &(name, label) in HOTKEYS {
+            let key = text(&s["hotkeys"][name]);
+            let failed = status["hotkeys"][name] == "failed";
+            let capture = self.model.hotkey == Some(name);
+            let value = if capture {
+                "Press keys…"
+            } else if key.is_empty() {
+                "Off"
+            } else {
+                key
+            };
+            let width = (self.measure(value, NORMAL) + 16.).clamp(112., 165.);
+            let r = self.labeled_field(label, width);
+            self.panel(
+                r,
+                5.,
+                RAISE,
+                if capture {
+                    ACCENT
+                } else if failed {
+                    BAD
+                } else {
+                    LINE
+                },
+            );
+            self.center(
+                r.expand(-4.),
+                value,
+                NORMAL,
+                if failed {
+                    BAD
+                } else if key.is_empty() {
+                    MUTED
+                } else {
+                    TEXT
+                },
+            );
+            self.hit(r, label, Op::Hotkey(name));
+            if failed {
+                self.tip(
+                    r,
+                    "Windows refused this combination. Another program may be using it.",
+                );
+            }
+        }
+        self.note("Click a box and press the keys you want. Backspace turns a hotkey off. Escape cancels.", MUTED);
+    }
+
+    fn advanced(&mut self) {
+        let status = &self.state["status"];
+        let paths = &status["paths"];
+        if self.group("Game logs", false) {
+            self.path_row(text(&paths["logs"]), "Game folder not found");
+            if paths["logsOk"] == true {
+                self.note(
+                    &format!("{} game sessions read", num(&status["logFolders"])),
+                    GOOD,
+                );
+            } else {
+                self.note("Folder not found", BAD);
+            }
+            self.pair(
+                ("Rescan", Op::command("rescanLogs", json!([]))),
+                ("Change folder", Op::command("chooseDir", json!(["logs"]))),
+            );
+        }
+        if self.group("Screenshots", false) {
+            self.path_row(text(&paths["screens"]), "Not set");
+            let screens_ok = paths["screensOk"] == true;
+            self.note(
+                if screens_ok {
+                    "Watching for new screenshots"
+                } else {
+                    "Folder not found"
+                },
+                if screens_ok { GOOD } else { BAD },
+            );
+            self.single_button(
+                "Change folder",
+                Op::command("chooseDir", json!(["screens"])),
+            );
+            self.screenshot_binding();
+            self.toggle(
+                "Move position screenshots to the Recycle Bin once read",
+                "trashScreenshots",
+            );
+        }
+        if self.group("Facing & movement", false) {
+            self.tracking();
+        }
+        if self.group("Local walls", false) {
+            self.toggle("Use local walls to guide my marker", "liveGeometry");
+            self.toggle(
+                "Draw the walls that stop my marker, within 16 m of my last fix",
+                "show.walls",
+            );
+            self.geometry_status();
+            self.dir_pair("geometry", "Auto");
+            self.note("Walls and other large obstacles stop your marker. It slides along them and looks for a doorway nearby. Small objects and doors are ignored. If you walk on for 6 m, it takes the way as open and follows. A fresh screenshot resets the estimate.", MUTED);
+        }
+        if self.group("Automatic screenshots", false) {
+            self.automatic_screenshots();
+        }
+        if self.group("Data", false) {
+            self.data_status();
+            self.path_row(text(&status["storage"]), "Not set");
+            self.note("Maps, exits, quests, PMC starts and boss spawns come from tarkov.dev. Updates run every six hours between raids. Saved data works offline. Boss markers show possible spawns for the selected mode. Your position comes from screenshot filenames and game logs.", MUTED);
+        }
+    }
+
+    fn tracking(&mut self) {
+        let status = &self.state["status"];
+        let controls = if status["customControls"] == true {
+            "Control.ini (custom)"
+        } else {
+            "Control.ini"
+        };
+        let path = self.paragraph(controls, NORMAL, TEXT);
+        self.tip(path, text(&status["controlsPath"]));
+        self.dir_pair("controls", "Default");
+        self.toggle(
+            "Turn my marker with the mouse between screenshots",
+            "liveFacing",
+        );
+        self.facing_status();
+        self.toggle(
+            "Move my marker with the movement keys between screenshots",
+            "liveMove",
+        );
+        self.motion_status();
+        self.corrections();
+        if self.group("How tracking works", false) {
+            self.note("Each screenshot fixes your facing. Between shots the arrow follows horizontal mouse movement. Screenshots calibrate how far each step turns you. The game turns half as far while sprinting and slightly less than half while aiming. A magnifying scope or an interrupted sprint can cause drift until the next shot.", MUTED);
+            self.note("Movement uses time spent going forward, back, left, right, sprinting, crouching, prone, walking slowly, jumping and aiming. The dashed ring uses recent errors. The actual position was inside roughly three times out of four. Corrections over 25° or outside the ring appear above with their time and likely cause.", MUTED);
+            self.note("The minimap listens for mouse movement. With the game in front, it also follows the nine movement keys, aim and the drop backpack key if enabled. No other keys are tracked for movement. In two recorded raids, waiting for drift matched the accuracy of a shot every 10 s with 11–39% fewer shots. A minute without a shot typically means a 20 m error. A quick double tap can confuse toggle sprint. Hold to sprint gives a clearer signal.", MUTED);
+        }
+    }
+
+    fn automatic_screenshots(&mut self) {
+        self.toggle("Take the screenshots for me while in a raid", "autoShot");
+        self.screenshot_status();
+        self.note("Automatic screenshots simulate the game’s screenshot key. Anti-cheat can detect simulated presses and the game’s rules forbid macros. Use at your own risk. This is the only feature that sends input to the game. It runs only in raid with the game in front, the pointer hidden and the fire button up. A picture takes 8–13 MB and may briefly interrupt play.", AMBER);
+        if self.state["settings"]["autoShot"] == true {
+            self.toggle(
+                "Only when my position or facing has become uncertain",
+                "autoShotSmart",
+            );
+            self.setting_list(
+                "At most",
+                "autoShotSeconds",
+                &[
+                    ("5", "every 5 s"),
+                    ("10", "every 10 s"),
+                    ("15", "every 15 s"),
+                    ("30", "every 30 s"),
+                    ("60", "every minute"),
+                    ("120", "every 2 minutes"),
+                ],
+            );
+            self.toggle(
+                "Move the pictures it takes to the Recycle Bin once read",
+                "autoShotTrash",
+            );
+        }
+    }
+
+    fn opacity(&mut self) {
+        let value = (num(&self.state["settings"]["opacity"]) * 100.)
+            .round()
+            .clamp(30., 100.) as u8;
+        let row = self.row(28.);
+        self.left(
+            box_at(row.x0, row.y0, 51., row.height()),
+            "Opacity",
+            NORMAL,
+            TEXT,
+        );
+        let width = (row.width() - 98.).min(135.);
+        let slider = box_at(row.x1 - 42. - width, row.y0, width, row.height());
+        let left = slider.x0 + 6.;
+        let y = slider.center().y;
+        let track = width - 12.;
+        let fill = track * (value - 30) as f64 / 70.;
+        self.block(box_at(left, y - 2., track, 4.), 2., LINE);
+        self.block(box_at(left, y - 2., fill, 4.), 2., ACCENT);
+        self.marker(Point::new(left + fill, y), 5.5, ACCENT);
+        self.hit(slider, "Opacity", Op::Opacity(value));
+        self.center(
+            box_at(row.x1 - 39., row.y0, 39., row.height()),
+            &format!("{value}%"),
+            SMALL,
+            MUTED,
+        );
+    }
+
+    fn toggle(&mut self, label: &str, key: &str) {
+        let s = &self.state["settings"];
+        let disabled = match key {
+            "show.walls" if s["liveMove"] != true || s["liveGeometry"] != true => {
+                Some("Enable movement tracking and local walls first.")
+            }
+            "follow" | "rotate" if s["autoZoom"] == false => {
+                Some("Enable auto zoom to follow your position or heading.")
+            }
+            "indoorZoom" | "outdoorZoom" if s["raidView"] != "auto" => {
+                let span = self.view.raid_span();
+                if span == 0. {
+                    Some("Choose a raid view to use building zoom.")
+                } else if span <= 120. && s["zoomOnStart"] != false {
+                    Some("Turn off zoom at raid start or choose a wider raid view.")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let on = setting(self.state, key) == true;
+        let dot = match key {
+            "show.pmc" => Some(GOOD),
+            "show.scav" => Some(AMBER),
+            "show.shared" => Some(0xff6fbcff),
+            "show.transits" => Some(0xffc9a6ff),
+            "show.spawns" => Some(0xffff5d73),
+            "show.bosses" => Some(0xffd58cff),
+            _ => None,
+        };
+        self.switch_row(label, on, disabled, dot, Op::set(key, !on));
+    }
+
+    fn switch_row(
+        &mut self,
+        label: &str,
+        on: bool,
+        disabled: Option<&str>,
+        dot: Option<Color>,
+        op: Op,
+    ) {
+        let active = disabled.is_none();
+        let x = self.x + if dot.is_some() { 16. } else { 0. };
+        let w = self.right - x - 42.;
+        let lines = self.wrap(label, w, NORMAL);
+        let h = lines.len() as f64 * LINE_H;
+        let r = self.row((h + 8.).max(28.));
+        if active && self.hovered(r) {
+            self.block(r, 4., CHROME);
+        }
+        if let Some(color) = dot {
+            let p = Point::new(r.x0 + 6., r.center().y);
+            match color {
+                0xffff5d73 | 0xffd58cff => self.diamond(p, color, color == 0xffff5d73),
+                0xffc9a6ff => self.block(Rect::at(p, 9., 9.), 2., color),
+                _ => self.marker(p, 4., color),
+            }
+        }
+        self.lines(
+            x,
+            r.center().y - h / 2.,
+            w,
+            &lines,
+            NORMAL,
+            if active { TEXT } else { MUTED },
+        );
+        self.switch(Point::new(r.x1 - 16., r.center().y), on, active);
+        if let Some(reason) = disabled {
+            self.tip(r, reason);
+        } else {
+            self.hit(r, label, op);
+        }
+    }
+
+    fn setting_list(&mut self, label: &str, key: &str, items: &[(&str, &str)]) {
+        let current = option_text(setting(self.state, key));
+        let options = items
+            .iter()
+            .map(|&(id, name)| {
+                let value = id.parse::<u32>().map_or_else(|_| json!(id), Value::from);
+                Choice::new(name, id == current, Action::Set(key.into(), value))
+            })
+            .collect();
+        self.select_row(label, options);
+    }
+
+    fn labeled_field(&mut self, label: &str, width: f64) -> Rect {
+        let w = self.width() - width - 8.;
+        if w < 86. {
+            self.paragraph(label, NORMAL, TEXT);
+            self.y += 3.;
+            let r = self.row(25.);
+            self.y += 5.;
+            return r;
+        }
+        let lines = self.wrap(label, w, NORMAL);
+        let h = lines.len() as f64 * LINE_H;
+        let r = self.row(h.max(25.) + 5.);
+        self.lines(r.x0, r.center().y - h / 2., w, &lines, NORMAL, TEXT);
+        box_at(r.x1 - width, r.center().y - 12.5, width, 25.)
+    }
+
+    pub fn action_row(&mut self, label: &str, button: &str, action: Option<Op>) {
+        let width = self.measure(button, BOLD) + 20.;
+        let r = self.labeled_field(label, width);
+        if let Some(op) = action {
+            self.button(r, button, op);
+        } else {
+            self.panel(r, 5., CHROME, LINE);
+            self.center(r, button, BOLD, MUTED);
+        }
+    }
+
+    fn dir_pair(&mut self, key: &str, reset: &str) {
+        self.pair(
+            ("Choose folder", Op::command("chooseDir", json!([key]))),
+            (
+                reset,
+                Op::command("chooseDir", json!([format!("{key}-default")])),
+            ),
+        );
+    }
+
+    fn pair(&mut self, left: (&str, Op), right: (&str, Op)) {
+        let a = self.measure(left.0, BOLD) + 17.;
+        let b = self.measure(right.0, BOLD) + 17.;
+        if a + b + 5. > self.width() {
+            self.single_button(left.0, left.1);
+            self.single_button(right.0, right.1);
+        } else {
+            self.y += 3.;
+            let r = self.row(25.);
+            self.button(box_at(r.x0, r.y0, a, r.height()), left.0, left.1);
+            self.button(box_at(r.x0 + a + 5., r.y0, b, r.height()), right.0, right.1);
+            self.y += 5.;
+        }
+    }
+
+    pub fn single_button(&mut self, label: &str, op: Op) {
+        self.y += 2.;
+        let r = self.row(25.);
+        let w = (self.measure(label, BOLD) + 20.).min(r.width());
+        self.button(box_at(r.x0, r.y0, w, r.height()), label, op);
+        self.y += 5.;
+    }
+
+    fn path_row(&mut self, path: &str, fallback: &str) {
+        let lines = self.wrap(
+            if path.is_empty() { fallback } else { path },
+            self.width() - 14.,
+            SMALL,
+        );
+        let r = self.row(lines.len() as f64 * LINE_H + 8.);
+        self.block(r, 5., RAISE);
+        self.lines(r.x0 + 7., r.y0 + 4., r.width() - 14., &lines, SMALL, MUTED);
+        if !path.is_empty() {
+            self.hit(r, "Copy path", Op::Run(Action::Copy(path.into())));
+            self.tip(r, "Copy path");
+        }
+        self.y += 3.;
+    }
+
+    fn party(&mut self) {
+        let party = &self.state["status"]["party"];
+        let label = "My name for the others";
+        let r = self.labeled_field(label, 150.);
+        self.input(
+            r,
+            label,
+            Field::Name,
+            text(&self.state["settings"]["party"]["name"]),
+            "",
+        );
+        if party["on"] == true {
+            let code = text(&party["code"]);
+            self.paragraph(code, Font::new(15., 700), QUEST);
+            self.pair(
+                ("Copy", Op::Run(Action::Copy(code.into()))),
+                ("Leave", Op::command("party", json!(["leave"]))),
+            );
+        } else {
+            self.single_button("Create invitation", Op::command("party", json!(["new"])));
+            let r = self.row(25.);
+            self.input(
+                Rect::new(r.x0, r.y0, r.x1 - 55., r.y1),
+                "Invitation code",
+                Field::Code,
+                &self.model.code,
+                "code from a friend",
+            );
+            self.button(box_at(r.x1 - 49., r.y0, 49., r.height()), "Join", Op::Join);
+            self.y += 4.;
+        }
+        self.party_status();
+    }
+}

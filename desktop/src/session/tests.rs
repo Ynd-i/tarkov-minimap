@@ -1,0 +1,387 @@
+use super::*;
+use crate::{layout::MapView, tracking::PACK_BIT};
+use std::fs;
+
+fn exercise(name: &str, run: impl FnOnce(&mut Session)) {
+    let root = std::env::temp_dir().join(format!("mm-session-{name}-{}", std::process::id()));
+    let mut profile = Profile::load(root.clone()).unwrap();
+    profile.settings["liveGeometry"] = false.into();
+    profile.settings["exitRead"] = false.into();
+    profile::write_json(
+        &root.join("mapdata/meta.json"),
+        &json!({"lang":"en","fetchedAt":1}),
+    )
+    .unwrap();
+    let map = json!({"nameId":"bigmap","normalizedName":"customs","id":"m","name":"Customs",
+        "scenePath":"maps/customs_preset.bundle","extracts":[{"id":"d","key":"Dock","faction":"pmc","name":"Dock","x":100,"y":1,"z":10}]});
+    profile::write_json(&root.join("mapdata/dataset_regular.json"),
+        &json!({"version":7,"maps":{"m":map},"tasks":[{"id":"t","name":"Test task","objectives":[]}]})).unwrap();
+    let mut app = Session::new(profile, "en", &root.join("native.exe"), true);
+    app.ui["ready"] = true.into();
+    run(&mut app);
+    drop(app);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn history() -> Vec<Value> {
+    vec![
+        json!({"kind":"mode","mode":"Regular","t":5000}),
+        json!({"kind":"scene","scene":"maps/customs_preset.bundle","t":7000}),
+        json!({"kind":"location","nameId":"bigmap","profile":"990022bb00ff11223344aacc","t":9000}),
+        json!({"kind":"start","t":10000}),
+    ]
+}
+fn photo(t: i64, x: f64) -> Photo {
+    Photo {
+        t,
+        file: format!("test-{t}.png"),
+        x,
+        y: 4.,
+        z: -40.,
+        q: [0., 0., 0., 1.],
+    }
+}
+
+fn measure_facing(s: &mut Session) {
+    s.photo(photo(1000, 0.), false, 1000);
+    s.tracker.turn(900., 2000);
+    let mut turned = photo(3000, 0.);
+    turned.q = tracking::quat_of_yaw(90.);
+    s.photo(turned, false, 3000);
+}
+
+#[test]
+fn manual_capture_shows_live_options_and_rejects_an_unbound_preference() {
+    exercise("screenshot-keys", |s| {
+        s.isolated = false;
+        let controls = Controls::from_json(&json!({"keyBindings":[
+            {"keyName":"MakeScreenshot","variants":[{"keyCode":"PrintScreen"},{"keyCode":"F12"}]},
+            {"keyName":"Console","variants":[{"keyCode":["F12"]}]}
+        ]}))
+        .unwrap();
+        s.bind_controls(Ok(controls.clone()), 1000);
+        assert_eq!(s.profile.settings["autoShot"], false);
+        assert!(!s.set("autoShotKey", "F11".into()));
+        assert!(s.set("autoShotKey", "F12".into()));
+        s.bind_controls(Ok(controls), 1500);
+        s.replay(history());
+        s.sync(false);
+        let status = &s.ui["status"]["autoShot"];
+        assert_eq!(status["state"], "off");
+        assert_eq!(status["key"], "F12");
+        assert_eq!(status["consoleConflict"], true);
+        assert_eq!(s.shot_request(45000, 45000), None);
+        s.bind_controls(Err("missing"), 50000);
+        assert!(!s.set("autoShotKey", "PrintScreen".into()));
+        assert_eq!(s.shots.info["bindingError"], "missing");
+    });
+}
+
+#[test]
+fn failed_profile_writes_retry_independently_until_success() {
+    exercise("retry", |s| {
+        let settings = s.profile.root.join("settings.json");
+        let quests = s.profile.root.join("quests.json");
+        // A directory at each destination makes atomic replacement fail on every OS.
+        fs::create_dir(&settings).unwrap();
+        fs::create_dir(&quests).unwrap();
+        assert!(s.set("rotate", true.into()));
+        assert_eq!(s.edit("quest-active", "t", &json!(true), 1000), true);
+        assert!(matches!(s.effects.as_slice(), [
+            Effect::Notice(first, _), Effect::Notice(second, _)
+        ] if first.contains("settings") && second.contains("quest history")));
+        s.effects.clear();
+        s.flush();
+        assert!(s.set("follow", false.into()));
+        fs::remove_dir(&quests).unwrap();
+        s.flush();
+        assert_eq!(profile::read_json(&quests).unwrap(), s.profile.quests);
+        // Remove each recovered file to catch any writes after a successful retry.
+        fs::remove_file(&quests).unwrap();
+        fs::remove_dir(&settings).unwrap();
+        s.flush();
+        assert_eq!(profile::read_json(&settings).unwrap(), s.profile.settings);
+        fs::remove_file(&settings).unwrap();
+        s.flush();
+        assert!(!settings.exists() && !quests.exists());
+        assert!(s.effects.is_empty());
+        fs::create_dir(&settings).unwrap();
+        s.save_settings();
+        assert!(matches!(s.effects.as_slice(), [Effect::Notice(_, _)]));
+    });
+}
+
+#[test]
+fn a_failed_flush_retries_learned_facing_without_more_input() {
+    exercise("learned-retry", |s| {
+        let settings = s.profile.root.join("settings.json");
+        fs::create_dir(&settings).unwrap();
+        measure_facing(s);
+        s.flush();
+        assert_eq!(s.profile.settings["facing"]["k"], 0.1);
+        fs::remove_dir(&settings).unwrap();
+        s.flush();
+        assert_eq!(profile::read_json(&settings).unwrap()["facing"]["k"], 0.1);
+    });
+}
+
+#[test]
+fn facing_notice_only_on_new_measurement() {
+    exercise("facing-notice", |s| {
+        s.sync(false);
+        assert_eq!(s.ui["status"]["facing"]["calibrated"], false);
+        measure_facing(s);
+        s.sync(false);
+        s.refresh_status();
+        s.effects.retain(|e| matches!(e, Effect::Notice(..)));
+        assert!(matches!(s.effects.as_slice(), [
+            Effect::Notice(message, 4000)
+        ] if message == "Facing measured: the arrow now turns with your mouse"));
+        s.flush();
+        let root = &s.profile.root;
+        let mut loaded = Session::new(
+            Profile::load(root.clone()).unwrap(),
+            "en",
+            &root.join("native.exe"),
+            true,
+        );
+        loaded.sync(false);
+        assert_eq!(loaded.ui["status"]["facing"]["calibrated"], true);
+        assert!(loaded.effects.is_empty());
+    });
+}
+
+#[test]
+fn startup_report_preserves_raid_times_without_party_invites() {
+    exercise("report", |s| {
+        s.sync(false);
+        assert!(s.startup_report()["raid"]["started"].is_null());
+        s.replay(history());
+        s.sync(false);
+        s.ui["status"]["party"] = json!({"on":true,"code":"invitation","name":"player"});
+        let report = s.startup_report();
+        assert_eq!(report["raid"]["started"], "1970-01-01T00:00:10.000Z");
+        assert_eq!(report["status"]["party"], json!({"on":true}));
+        assert_eq!(s.ui["status"]["party"]["code"], "invitation");
+    });
+}
+
+#[test]
+fn raid_start_enables_follow_through_the_next_sync_and_restart() {
+    exercise("follow", |s| {
+        s.set("follow", false.into());
+        s.replay(history());
+        let mut view = MapView::default();
+        view.resize(340., 372.);
+        s.sync(false);
+        s.sync_view(&mut view, 10100);
+        assert_eq!(s.ui["settings"]["follow"], true);
+        s.photo(photo(11500, 183.), true, 11500);
+        s.sync(false);
+        s.sync_view(&mut view, 11600);
+        assert!(view.following());
+        assert_eq!(view.camera().unwrap().center, view.player_map().unwrap());
+        assert_eq!(
+            Profile::load(s.profile.root.clone()).unwrap().settings["follow"],
+            true
+        );
+    });
+}
+
+#[test]
+fn switching_maps_before_the_zoom_save_does_not_redirect_the_update() {
+    exercise("zoom", |s| {
+        assert!(s.select(Some("customs")));
+        s.remember_zoom(1.23456);
+        assert!(s.select(Some("factory")));
+        s.save_settings();
+        let zoom = Profile::load(s.profile.root.clone()).unwrap().settings["zoom"].clone();
+        assert_eq!(zoom["customs"], 1.235);
+        assert!(zoom["factory"].is_null());
+        s.remember_zoom(2.5424);
+        s.select(Some("customs"));
+        let zoom = Profile::load(s.profile.root.clone()).unwrap().settings["zoom"].clone();
+        assert_eq!(zoom["customs"], 1.235);
+        assert_eq!(zoom["factory"], 2.542);
+    });
+}
+
+#[test]
+fn a_rescan_applies_only_the_final_sensitivity_once() {
+    exercise("sensitivity", |s| {
+        s.profile.settings["facing"] = json!({"k":0.1,"sens":null});
+        s.tracker = Tracker::new(
+            &s.profile.settings,
+            &s.profile.root,
+            &s.profile.root.join("native.exe"),
+        );
+        let events = vec![
+            json!({"kind":"sens","value":0.5}),
+            json!({"kind":"sens","value":1.0}),
+        ];
+        for _ in 0..2 {
+            s.replay(events.clone());
+            s.flush();
+            assert_eq!(s.profile.settings["facing"]["k"], 0.1);
+            assert_eq!(s.profile.settings["facing"]["sens"], 1.);
+        }
+    });
+}
+
+#[test]
+fn metadata_updates_preserve_the_scene_and_cached_data_across_language_changes() {
+    exercise("catalog", |s| {
+        s.replay(history());
+        assert!(s.sync(true));
+        let mut data = s.data.clone();
+        data.meta["fetchedAt"] = 20000.into();
+        assert!(!s.replace_data(data));
+        assert!(!s.sync(true));
+        assert_eq!(s.ui["status"]["data"]["fetchedAt"], 20000);
+        s.set("language", "es".into());
+        let root = &s.profile.root;
+        let mut retry = Session::new(
+            Profile::load(root.clone()).unwrap(),
+            "en",
+            &root.join("native.exe"),
+            true,
+        );
+        retry.sync(false);
+        assert_eq!(retry.ui["status"]["lang"], "en");
+        assert_eq!(retry.ui["status"]["requestedLang"], "es");
+        assert!(retry.data.has_data() && retry.needs_refresh(20000));
+    });
+}
+
+#[test]
+fn early_photo_and_exit_fallback_survive_a_cold_start_and_missing_listener() {
+    exercise("cold", |s| {
+        let regular = s.data.clone();
+        s.data = DataStore::load(s.profile.root.join("empty"), "en");
+        s.replay(history());
+        assert!(s.raid.started() && !s.in_raid());
+        s.photo(photo(6990, 99.), true, 70000);
+        assert!(s.ui["player"].is_null());
+        s.first_photo(&photo(12000, 17.));
+        s.photo(photo(70000, 180.), true, 70000);
+        s.replace_data(regular);
+        assert_eq!(s.raid.data["from"]["x"], 17.);
+        assert_eq!(s.raid.data["firstPos"]["t"], 12000);
+        s.profile.settings["exitRead"] = true.into();
+        s.controls.exits = Some(tracking::Binding {
+            name: "O".into(),
+            keys: vec![79],
+            double: true,
+            release: false,
+            timeout: 0.3,
+        });
+        s.set_listening("failed");
+        s.photo(photo(72000, 181.), false, 72000);
+        assert!(s.effects.iter().any(|e| matches!(
+            e,
+            Effect::InspectPhoto {
+                read_panel: true,
+                own: false,
+                ..
+            }
+        )));
+        s.refresh_status();
+        assert!(s.ui["status"]["exitRead"]["key"].is_null());
+    });
+}
+
+#[test]
+fn startup_and_live_events_rebuild_the_same_raid() {
+    exercise("replay", |s| {
+        s.replay(history());
+        s.first_photo(&photo(11000, 180.));
+        s.photo(photo(14000, 182.), true, 14500);
+        assert!(s.sync(true));
+        assert_eq!(s.ui["bundle"]["key"], "customs");
+        assert_eq!(s.ui["map"]["detectedKey"], "customs");
+        assert_eq!(s.ui["raid"]["side"], "pmc");
+        assert_eq!(s.ui["raid"]["startT"], 10000);
+        assert_eq!(s.raid.data["firstPos"]["x"], 180.);
+        assert_eq!(s.ui["player"]["x"], 182.);
+        assert!(s.in_raid());
+        let mut view = MapView::default();
+        view.resize(340., 372.);
+        view.sync(&s.ui, 14500);
+        let frame = view.frame(14500, false, None, |v, f| v.len() as f64 * f.size / 2.);
+        assert!(frame.hud.in_raid);
+        assert!(frame.camera.is_some());
+        let position = s.self_position(15000);
+        assert_eq!(position["map"], "customs");
+        assert_eq!(position["r"], 5.);
+        s.flush();
+        assert_eq!(
+            profile::read_json(&s.profile.root.join("raid-now.json")).unwrap()["startT"],
+            10000
+        );
+        s.event(json!({"kind":"end","t":16000}), 16000);
+        assert!(!s.in_raid());
+        assert_eq!(s.self_position(16001), json!({"inRaid":false}));
+        for ev in history() {
+            s.event(ev, 20000);
+        }
+        s.sync(false);
+        assert_eq!(s.ui["raid"]["side"], "pmc");
+        assert!(s.ui["player"].is_null());
+        assert!(s.in_raid());
+        assert_eq!(
+            s.self_position(20000),
+            json!({"inRaid":true,"map":"customs"})
+        );
+    });
+}
+
+#[test]
+fn unrelated_scene_does_not_inherit_player_or_wall_identity() {
+    exercise("variant", |s| {
+        s.replay(history());
+        s.photo(photo(11000, 1.), false, 11000);
+        assert!(s.ui["player"].is_object());
+        s.event(
+            json!({"kind":"scene","t":22000,"scene":"maps/unrecognized.bundle"}),
+            22000,
+        );
+        assert!(!s.in_raid());
+        assert!(s.ui["player"].is_null());
+        s.event(
+            json!({"kind":"location","t":21000,"nameId":"bigmap"}),
+            22000,
+        );
+        assert!(s.detected.is_null());
+        s.event(
+            json!({"kind":"location","t":23000,"nameId":"bigmap"}),
+            23000,
+        );
+        assert_eq!(s.detected["key"], "customs");
+        assert!(s.detected["preset"].is_null());
+        s.photo(photo(9000, 1.), false, 23000);
+        assert!(s.ui["player"].is_null());
+    });
+}
+
+#[test]
+fn delayed_photo_refines_spawn_without_overwriting_newer_fix() {
+    exercise("position", |s| {
+        s.replay(history());
+        s.event(json!({"kind":"pos","t":15000,"x":55,"y":4,"z":20}), 15000);
+        s.photo(photo(12000, 60.), false, 16000);
+        assert_eq!(s.raid.data["firstPos"]["t"], 12000);
+        assert_eq!(s.ui["player"]["x"], 55.);
+        s.keys(PACK_BIT, 16000);
+        s.keys(0, 16030);
+        s.keys(PACK_BIT, 16100);
+        assert_eq!(s.raid.pack["x"], 55.);
+        s.photo(photo(18100, 58.), false, 18100);
+        assert_eq!(s.raid.pack["pending"], false);
+        s.raid.data["hidden"] = json!(["d"]);
+        s.replay(history());
+        assert_eq!(s.raid.data["hidden"], json!(["d"]));
+        assert_eq!(s.raid.pack["key"], "customs");
+        s.set("autoShot", true.into());
+        assert_eq!(s.shot_request(45000, 45000), None);
+    });
+}
