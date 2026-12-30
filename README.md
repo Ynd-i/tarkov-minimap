@@ -733,8 +733,8 @@ them; measured from one PC the relays took about 30 ms, between two homes that w
 (Settings > Friends shows it). That is about how live it is, not how exact:
 it follows the friend's own estimate, errors included.
 
-Each friend has a local tag such as **M1** beside their name. When a friend nears the edge
-of the window or moves out of view, look for the same tag on an arrow in their colour.
+Each friend has a local tag such as **M1** beside their name. When the map follows you,
+friends near the edge or out of view have the same tag on an arrow in their colour.
 These numbers stay with connected friends as others join or leave. Other PCs can assign
 different numbers. A solid name tag means the friend is within 40 m horizontally. ▲ and ▼
 mean their reported height is more than 3 m above or below yours. Slopes and old height
@@ -818,8 +818,8 @@ Quests > All quests.
 
 - The spawn filter keeps new or renamed exits it does not recognise. The exit list and display
   settings can still hide them.
-- If you pan until your dot reaches the edge of the window or leaves it, visible friends and
-  numbered exits keep their labels. Arrows still point from your position towards each marker.
+- While you pan the map, visible friends and numbered exits keep their labels near the edge.
+  Arrows for hidden markers point from your position and move aside to keep your dot clear.
 - Arrows on the window edge never cover each other: one that would is moved along the edge to the
   nearest free place (it still points the true way). In a very small window the less important
   quest arrows are left out first; exits, friends, the backpack and the destination always stay.

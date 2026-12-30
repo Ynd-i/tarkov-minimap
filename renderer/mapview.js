@@ -461,8 +461,7 @@
     markerInView(p, w, bottom, edgeTag) {
       if (p.x < 0 || p.x > w || p.y < 0 || p.y > bottom) return false;
       if (!this.player || this.opts.show?.edges === false) return true;
-      if (edgeTag && this.frameClearance(p, w, bottom) < 0 &&
-        this.frameClearance(this.screenOf(this.player.x, this.player.z), w, bottom) > 0) return false;
+      if (edgeTag && this.opts.follow && this.frameClearance(p, w, bottom) < 0) return false;
       if (p.y < this.infoHeight && p.x > w - this.infoWidth) return false;
       const b = this.avoid;
       return !b || p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
@@ -893,21 +892,18 @@
     }
 
     placeLabels() {
-      this.drawEdges();
-      this.declutter();
+      const placed = [];
+      const from = this.player && this.screenOf(this.player.x, this.player.z);
+      if (from) placed.push({ x0: from.x - 9, x1: from.x + 9, y0: from.y - 9, y1: from.y + 9 });
+      if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
+      this.drawEdges(placed, from);
+      this.declutter(placed);
     }
 
     // Hide labels that would sit on top of a more important one.
-    declutter() {
+    declutter(placed = []) {
       const show = this.opts.show || {};
-      const placed = [];
-      if (this.player) {
-        const p = this.proj.project(this.player.x, this.player.z);
-        const sp = this.toScreen(p[0], p[1]);
-        placed.push({ x0: sp.x - 9, x1: sp.x + 9, y0: sp.y - 9, y1: sp.y + 9 });
-      }
       const W = this.w, H = this.h;
-      placed.push(...(this.edgeBoxes || []));
       const bottom = H - (this.insetBottom || 0);
       const info = this.infoWidth && { x0: W - this.infoWidth, y0: 0, x1: W, y1: this.infoHeight };
       if (info) placed.push(info);
@@ -984,19 +980,14 @@
     }
 
     // Arrows for offscreen markers and tags outside the arrow frame.
-    drawEdges() {
+    drawEdges(placed, from) {
       this.edgesEl.textContent = '';
-      const placed = this.edgeBoxes = [];
-      if (this.avoid) placed.push({ x0: this.avoid.x0 - 4, x1: this.avoid.x1 + 4, y0: this.avoid.y0 - 4, y1: this.avoid.y1 + 4 });
-      const show = this.opts.show || {};
-      if (!this.player || show.edges === false) return;
+      if (!from || this.opts.show?.edges === false) return;
       const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
       const top = EDGE_PAD + (this.infoHeight || 0), bot = bottom - EDGE_PAD;
-      const from = this.screenOf(this.player.x, this.player.z);
-      // Start the placement ray inside the frame even when panned. Keep the bearing relative to the player.
-      const inside = this.frameClearance(from, W, bottom) > 0;
-      const cx = inside ? from.x : W / 2, cy = inside ? from.y : (top + bot) / 2;
+      // When panned, place arrows from the frame centre but keep their bearings relative to the player.
+      const cx = this.opts.follow ? from.x : W / 2, cy = this.opts.follow ? from.y : (top + bot) / 2;
       const cands = [];
       for (const it of this.items) {
         if ((it.kind !== 'quest' && it.kind !== 'pack') || it.faded) continue;

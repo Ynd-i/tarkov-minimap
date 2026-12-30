@@ -350,9 +350,9 @@ test('a numbered exit clears a crowded edge instead of covering an arrow', () =>
   const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
   Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, def: {}, friends: [],
     items: [{ kind: 'extract', u: 235, v: 24, lbl, lblW: 28, ex: 2 }], toScreen: (x, y) => ({ x, y }),
-    infoWidth: 199, infoHeight: 17, edgeBoxes: [{ x0: 186, x1: 223, y0: 23, y1: 53 },
-      { x0: 180, x1: 234, y0: 59, y1: 77 }, { x0: 180, x1: 234, y0: 84, y1: 102 }] });
-  view.declutter();
+    infoWidth: 199, infoHeight: 17 });
+  view.declutter([{ x0: 186, x1: 223, y0: 23, y1: 53 },
+    { x0: 180, x1: 234, y0: 59, y1: 77 }, { x0: 180, x1: 234, y0: 84, y1: 102 }]);
   assert.equal(lbl['mm-hide'], false);
   assert.equal(lbl.style.transform, 'translateX(calc(-50% + -66px))');
   assert.equal(lbl.style.top, '-6px');
