@@ -65,9 +65,9 @@ fn refresh_and_offline_restart_keep_modes_separate() {
     assert_eq!(["Regular", "Pve", "PvpSeason"].map(data_mode), MODES);
     for (mode, rate) in [("Regular", 55), ("Pve", 75), ("PvpSeason", 30)] {
         let dataset = store.dataset(mode).unwrap();
-        assert_eq!(dataset["version"], DATASET_VERSION);
-        assert_eq!(dataset["tasks"][0]["id"], data_mode(mode));
-        assert_eq!(dataset["maps"]["m"]["spawns"], json!([[14, 22]]));
+        assert_eq!(dataset.version, DATASET_VERSION);
+        assert_eq!(dataset.tasks[0].id, data_mode(mode));
+        assert_eq!(dataset.maps["m"]["spawns"], json!([[14, 22]]));
         let bundle = store.map_bundle(GRID, mode, "");
         assert_eq!(bundle["bosses"][0]["chance"], rate);
         assert_eq!(bundle["spawns"], json!([{"x":14,"z":22,"zone":""}]));
@@ -312,8 +312,9 @@ fn svg_cache_reuses_fresh_art_and_keeps_stale_art_on_failure() {
     assert_eq!(calls.get(), 2);
     assert_eq!(store.map_bundle("customs", "Regular", "")["svg"], svg);
     let mut store = store;
-    store.map_defs[0]["key"] = "unsafe".into();
-    store.map_defs[0]["svgPath"] = "https://assets.tarkov.dev/maps/..\\evil.svg".into();
+    let defs = std::sync::Arc::make_mut(&mut store.map_defs);
+    defs[0]["key"] = "unsafe".into();
+    defs[0]["svgPath"] = "https://assets.tarkov.dev/maps/..\\evil.svg".into();
     assert!(store
         .get_svg("unsafe", &|_| panic!(
             "invalid path should never be fetched"

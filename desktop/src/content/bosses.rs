@@ -1,21 +1,17 @@
 //! Boss spawn chances belong to the whole roll. A location's conditional
 //! chance only tells us whether that location is a possible one.
 
-use super::{array, data_mode, num, number, round, tenth, text, Xz};
+use super::{array, catalog::BundledMaps, num, number, round, tenth, text, Xz};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 pub(super) fn fallback(mode: &str, name_id: &str) -> &'static Value {
-    static DATA: LazyLock<Value> = LazyLock::new(|| {
+    static DATA: LazyLock<BundledMaps> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../data/boss-spawns.json"))
             .expect("bundled boss locations")
     });
-    let group = match data_mode(mode) {
-        "regular" => "maps",
-        other => other,
-    };
-    &DATA[group][name_id.trim().to_ascii_lowercase()]
+    DATA.get(mode, name_id)
 }
 
 fn name(id: &str) -> Option<&'static str> {

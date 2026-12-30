@@ -3,7 +3,7 @@
 mod visibility;
 pub use visibility::*;
 
-use super::{array, entries, tenth, text, Xz};
+use super::{array, catalog::BundledMaps, entries, tenth, text, Xz};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -15,11 +15,11 @@ const SLACK: f64 = 12.0;
 const SPEED: f64 = 6.0;
 
 pub fn rules_for(name_id: &str) -> &'static Value {
-    static RULES: LazyLock<Value> = LazyLock::new(|| {
+    static RULES: LazyLock<BundledMaps> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../data/exit-rules.json"))
             .expect("bundled exit rules")
     });
-    &RULES["maps"][name_id.trim().to_ascii_lowercase()]
+    RULES.get("regular", name_id)
 }
 
 pub fn exit_order() -> &'static Value {

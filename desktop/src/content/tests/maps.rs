@@ -5,7 +5,7 @@ use crate::content::dataset::build_dataset;
 #[test]
 fn variant_keys_and_log_lookup_use_exact_alt_then_longest_prefix() {
     let mut store = tasks_data(json!([{"id":"task","objectives":[]}]));
-    store.map_defs.push(json!({"key":"ground"}));
+    std::sync::Arc::make_mut(&mut store.map_defs).push(json!({"key":"ground"}));
     for (name, expected) in [
         ("customs", "customs"),
         ("night-factory", "factory"),
@@ -64,7 +64,10 @@ fn filter_off_map_exits_and_inherit_factions_in_order_without_mutating_cache() {
         .collect();
     assert_eq!(factions, ["pmc", "scav", "pmc"]);
     assert_eq!(array(&chosen["transits"]).len(), 1);
-    assert_eq!(store.dataset("Regular").unwrap(), &ds);
+    assert_eq!(
+        store.dataset("Regular").unwrap(),
+        &serde_json::from_value::<Dataset>(ds).unwrap()
+    );
 }
 
 #[test]
@@ -121,6 +124,46 @@ fn quest_points_merge_duplicate_zones_and_nearby_items_but_preserve_floors() {
     assert!(data
         .map_quests("Regular", "customs", &Value::Null, None)
         .is_empty());
+}
+
+#[test]
+fn legacy_quest_fields_keep_explicit_nulls_and_omit_missing_fields() {
+    let data = tasks_data(json!([{
+        "id":"a","wiki":null,"objectives":[
+            {"id":"one","zones":[{"map":"mC","x":1,"y":null,"z":2,"top":null}]},
+            {"id":"two","locs":[{"map":"mC","pts":[[0,null,0],[4,2,8]]}]}
+        ]
+    }]));
+    let tasks = data.map_quests("Regular", "customs", &Value::Null, None);
+    assert_eq!(tasks[0].get("wiki"), Some(&Value::Null));
+    assert!(tasks[0].get("name").is_none());
+    let objectives = &tasks[0]["objectives"];
+    assert_eq!(
+        objectives[0]["points"],
+        json!([{"x":1,"y":null,"z":2,"top":null}])
+    );
+    assert_eq!(objectives[1]["points"], json!([{"x":4,"y":2,"z":8}]));
+    assert!(objectives[0].get("type").is_none());
+}
+
+#[test]
+fn bundled_map_lookups_match_all_modes_and_variants() {
+    let bosses: Value =
+        serde_json::from_str(include_str!("../../../../data/boss-spawns.json")).unwrap();
+    for (mode, group) in [
+        ("Regular", "maps"),
+        ("Pve", "pve"),
+        ("PvpSeason", "pvp-season"),
+    ] {
+        for (key, rolls) in entries(&bosses[group]) {
+            assert_eq!(fallback(mode, key), rolls);
+        }
+    }
+    let rules: Value =
+        serde_json::from_str(include_str!("../../../../data/exit-rules.json")).unwrap();
+    for (key, records) in entries(&rules["maps"]) {
+        assert_eq!(exits::rules_for(key), records);
+    }
 }
 
 #[test]

@@ -113,7 +113,7 @@ fn on_map_only(map: &mut Value, def: &Value) {
     }
 }
 
-fn fill_factions(map: &mut Value, dataset: &Value) {
+fn fill_factions(map: &mut Value, maps: &Value) {
     if array(&map["extracts"])
         .iter()
         .all(|e| !text(&e["faction"]).is_empty())
@@ -122,7 +122,7 @@ fn fill_factions(map: &mut Value, dataset: &Value) {
     }
     let key = |e: &Value| text(&e["key"]).trim().to_ascii_lowercase();
     let mut pool: HashMap<_, Vec<_>> = HashMap::new();
-    for (_, other) in entries(&dataset["maps"]).filter(|(_, m)| m["id"] != map["id"]) {
+    for (_, other) in entries(maps).filter(|(_, m)| m["id"] != map["id"]) {
         for e in array(&other["extracts"]) {
             if let Some(faction) = e["faction"].as_str().filter(|s| !s.is_empty()) {
                 pool.entry(key(e)).or_default().push(faction);
@@ -217,7 +217,7 @@ impl DataStore {
         let Some(ds) = self.dataset(mode) else {
             return vec![];
         };
-        let mut list: Vec<_> = entries(&ds["maps"])
+        let mut list: Vec<_> = entries(&ds.maps)
             .map(|(_, m)| m)
             .filter(|m| self.key_for_map(m) == Some(key))
             .collect();
@@ -234,7 +234,7 @@ impl DataStore {
         if path.is_empty() {
             return None;
         }
-        let maps = &self.dataset("regular")?["maps"];
+        let maps = &self.dataset("regular")?.maps;
         if let Some((_, hit)) =
             entries(maps).find(|(_, m)| text(&m["scenePath"]).eq_ignore_ascii_case(path))
         {
@@ -262,7 +262,7 @@ impl DataStore {
         if name_id.is_empty() {
             return None;
         }
-        let (_, hit) = entries(&self.dataset("regular")?["maps"])
+        let (_, hit) = entries(&self.dataset("regular")?.maps)
             .find(|(_, m)| text(&m["nameId"]).eq_ignore_ascii_case(name_id))?;
         self.resolved(hit)
     }
@@ -323,7 +323,7 @@ impl DataStore {
             }
         }
         let mut map = with_exits.or(first)?;
-        fill_factions(&mut map, ds);
+        fill_factions(&mut map, &ds.maps);
         Some(map)
     }
 
@@ -349,7 +349,7 @@ impl DataStore {
         let chosen = self.map_variant(key, mode, api_map_id).unwrap_or_default();
         let maps = self
             .dataset(mode)
-            .map(|ds| &ds["maps"])
+            .map(|ds| &ds.maps)
             .unwrap_or(&Value::Null);
         let variant = &maps[api_map_id];
         // A variant without exits can borrow another variant's exits while

@@ -68,8 +68,8 @@ fn owner<'a>(data: &'a DataStore, mode: &str, id: &str) -> Option<&'a str> {
     data.tasks(mode)
         .iter()
         .rev()
-        .find(|t| array(&t["objectives"]).iter().any(|o| o["id"] == id))
-        .and_then(|t| t["id"].as_str())
+        .find(|t| t.objectives.iter().any(|o| o.id.as_deref() == Some(id)))
+        .map(|t| t.id.as_str())
 }
 
 pub(super) fn done_ids(user: &Value, mode: &str) -> IndexSet<String> {
@@ -86,19 +86,11 @@ impl Quests {
         self.permanent.clear();
         self.needs.clear();
         for t in data.tasks("regular") {
-            let id = text(&t["id"]);
-            if t["restartable"] != true {
-                self.permanent.insert(id.to_owned());
+            if !t.restartable {
+                self.permanent.insert(t.id.clone());
             }
-            if !array(&t["needs"]).is_empty() {
-                self.needs.insert(
-                    id.to_owned(),
-                    array(&t["needs"])
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect(),
-                );
+            if !t.needs.is_empty() {
+                self.needs.insert(t.id.clone(), t.needs.to_vec());
             }
         }
         let mut mode = "Regular";
@@ -224,11 +216,7 @@ impl Quests {
             });
         }
         if !active.is_empty() && !data.tasks(mode).is_empty() {
-            let known: HashSet<_> = data
-                .tasks(mode)
-                .iter()
-                .filter_map(|t| t["id"].as_str())
-                .collect();
+            let known: HashSet<_> = data.tasks(mode).iter().map(|t| t.id.as_str()).collect();
             active.retain(|id| known.contains(id.as_str()));
         }
         active
@@ -240,9 +228,9 @@ impl Quests {
         };
         let mut accepted = HashMap::new();
         for task in data.tasks(mode) {
-            if let Some((Status::Active, t)) = p.status.get(text(&task["id"])) {
-                for obj in array(&task["objectives"]) {
-                    accepted.insert(text(&obj["id"]), *t);
+            if let Some((Status::Active, t)) = p.status.get(&task.id) {
+                for obj in &task.objectives {
+                    accepted.insert(obj.id.as_deref().unwrap_or_default(), *t);
                 }
             }
         }

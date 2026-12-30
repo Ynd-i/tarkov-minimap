@@ -325,7 +325,7 @@ fn rank<'a>(tasks: &'a [Value], done: &IndexSet<String>, picks: &'a Value) -> Ve
         let placed = objectives
             .iter()
             .any(|o| open(o, done) && !array(&o["points"]).is_empty());
-        let rep = standing(task);
+        let rep = standing(array(&task["rep"]));
         let value = round(1000.0 * rep + num(&task["xp"]) / 200.0) / 10.0;
         let tier = if value >= 60.0 {
             "S"

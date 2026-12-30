@@ -1,6 +1,9 @@
 //! Rank maps by the share of open work that can be done in a single raid.
 
-use super::{array, fields, num, number, round, text, DataStore};
+use super::{
+    catalog::{Objective, Task},
+    num, number, round, text, DataStore,
+};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -9,8 +12,8 @@ fn r3(n: f64) -> f64 {
     round(n * 1000.0) / 1000.0
 }
 
-pub(super) fn standing(task: &Value) -> f64 {
-    r3(array(&task["rep"])
+pub(super) fn standing(rewards: &[Value]) -> f64 {
+    r3(rewards
         .iter()
         .map(|r| num(&r["standing"]))
         .filter(|n| *n > 0.0)
@@ -28,24 +31,26 @@ fn tier(score: f64, best: f64) -> &'static str {
     "C"
 }
 
-fn on_map(objective: &Value, ids: &HashSet<&str>) -> bool {
-    array(&objective["maps"])
-        .iter()
-        .any(|id| ids.contains(text(id)))
-        || array(&objective["zones"])
+fn on_map(objective: &Objective, ids: &HashSet<&str>) -> bool {
+    objective.maps.iter().any(|id| ids.contains(id.as_str()))
+        || objective
+            .zones
             .iter()
-            .chain(array(&objective["locs"]))
-            .any(|p| ids.contains(text(&p["map"])))
+            .any(|z| ids.contains(z.map.as_deref().unwrap_or_default()))
+        || objective
+            .locs
+            .iter()
+            .any(|l| ids.contains(l.map.as_deref().unwrap_or_default()))
 }
 
 struct Part<'a> {
     key: &'a str,
-    open: Vec<&'a Value>,
+    open: Vec<&'a Objective>,
     total: usize,
 }
 
 struct Work<'a> {
-    task: &'a Value,
+    task: &'a Task,
     standing: f64,
     per_map: Vec<Part<'a>>,
     placed: usize,
@@ -81,24 +86,25 @@ impl DataStore {
                 (!ids.is_empty()).then_some((key, ids))
             })
             .collect();
-        let wanted = |trader: &Value| match &filter["trader"] {
-            Value::String(s) if !s.is_empty() => trader == s.as_str(),
-            Value::Array(names) => names.contains(trader),
+        let wanted = |trader: Option<&str>| match &filter["trader"] {
+            Value::String(s) if !s.is_empty() => trader == Some(s.as_str()),
+            Value::Array(names) => names.iter().any(|n| n.as_str() == trader),
             _ => true,
         };
         let mut work = vec![];
         for task in self.tasks(mode) {
-            if !active.contains(text(&task["id"])) {
+            if !active.contains(&task.id) {
                 continue;
             }
-            let rep = standing(task);
+            let rep = standing(&task.rep);
             if filter["onlyRep"] == true && rep <= 0.0 {
                 continue;
             }
-            if !wanted(&task["trader"])
-                && !array(&task["rep"])
+            if !wanted(task.trader.as_deref())
+                && !task
+                    .rep
                     .iter()
-                    .any(|r| num(&r["standing"]) > 0.0 && wanted(&r["trader"]))
+                    .any(|r| num(&r["standing"]) > 0.0 && wanted(r["trader"].as_str()))
             {
                 continue;
             }
@@ -107,12 +113,12 @@ impl DataStore {
             for (key, ids) in &maps {
                 let mut total = 0;
                 let mut open = vec![];
-                for obj in array(&task["objectives"]) {
-                    if obj["optional"] == true || !on_map(obj, ids) {
+                for obj in &task.objectives {
+                    if obj.optional == Some(true) || !on_map(obj, ids) {
                         continue;
                     }
                     total += 1;
-                    if !done.contains(text(&obj["id"])) {
+                    if !done.contains(obj.id.as_deref().unwrap_or_default()) {
                         open.push(obj);
                     }
                 }
@@ -142,12 +148,10 @@ impl DataStore {
     ) -> Vec<Value> {
         let work = self.open_work(mode, active, done, filter);
         // Pre-reward caches use the number of quests the map can advance.
-        let paid = work
-            .iter()
-            .any(|w| w.standing > 0.0 || num(&w.task["xp"]) > 0.0);
+        let paid = work.iter().any(|w| w.standing > 0.0 || w.task.xp > 0.0);
         let mut by: IndexMap<&str, Score> = IndexMap::new();
         for w in work {
-            let xp = num(&w.task["xp"]);
+            let xp = w.task.xp;
             for p in w.per_map {
                 let score = by.entry(p.key).or_default();
                 let share = p.open.len() as f64 / w.placed as f64;
@@ -161,12 +165,12 @@ impl DataStore {
                 score.xp += xp;
                 score.finishable += usize::from(finish);
                 score.tasks.push(json!({
-                    "id": w.task["id"], "name": w.task["name"], "trader": w.task["trader"],
-                    "level": number(num(&w.task["level"])), "kappa": w.task["kappa"] == true,
-                    "rep": number(w.standing), "repOwn": number(num(&w.task["repOwn"])),
+                    "id": w.task.id, "name": w.task.name, "trader": w.task.trader,
+                    "level": number(w.task.level.as_ref().and_then(|n| n.as_f64()).unwrap_or_default()), "kappa": w.task.kappa == Some(true),
+                    "rep": number(w.standing), "repOwn": number(w.task.rep_own),
                     "xp": number(xp), "open": p.open.len(), "total": p.total,
                     "share": number(round(share * 100.0) / 100.0), "finishHere": finish,
-                    "objectives": p.open.iter().map(|o| fields(o, &["id", "text"])).collect::<Vec<_>>()
+                    "objectives": p.open.iter().map(|o| o.label()).collect::<Vec<_>>()
                 }));
             }
         }
@@ -200,10 +204,10 @@ impl DataStore {
     ) -> Vec<Value> {
         let mut traders: IndexMap<&str, (usize, f64)> = IndexMap::new();
         for w in self.open_work(mode, active, done, &Value::Null) {
-            if let Some(trader) = w.task["trader"].as_str().filter(|s| !s.is_empty()) {
+            if let Some(trader) = w.task.trader.as_deref().filter(|s| !s.is_empty()) {
                 traders.entry(trader).or_default().0 += 1;
             }
-            for reward in array(&w.task["rep"]) {
+            for reward in &w.task.rep {
                 let (name, rep) = (text(&reward["trader"]), num(&reward["standing"]));
                 if !name.is_empty() && rep > 0.0 {
                     traders.entry(name).or_default().1 += rep;

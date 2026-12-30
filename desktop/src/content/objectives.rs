@@ -1,6 +1,9 @@
 //! Resolve API objective locations against every variant drawn by a map.
 
-use super::{array, entries, fields, num, number, round, tenth, text, DataStore, Xz};
+use super::{
+    catalog::{Objective, Task},
+    entries, num, number, round, tenth, DataStore, Xz,
+};
 use indexmap::IndexSet;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -22,12 +25,11 @@ struct ItemCluster {
 
 // A shelf or car can have several nearby spawn coordinates. Keep separate
 // floors distinct even when their plan views overlap.
-fn cluster_points(positions: &[&Value]) -> Vec<Value> {
+fn cluster_points(positions: &[&[Option<f64>; 3]]) -> Vec<Value> {
     const REACH: f64 = 1.5;
     let mut groups: Vec<ItemCluster> = vec![];
     for pos in positions {
-        let (Some(x), Some(y), Some(z)) = (pos[0].as_f64(), pos[1].as_f64(), pos[2].as_f64())
-        else {
+        let [Some(x), Some(y), Some(z)] = **pos else {
             continue;
         };
         let p = Xz { x, z };
@@ -53,45 +55,42 @@ fn cluster_points(positions: &[&Value]) -> Vec<Value> {
         .collect()
 }
 
-fn objective_for(obj: &Value, ids: &HashSet<&str>, manual_times: &Value) -> Option<Value> {
-    let zones: Vec<_> = array(&obj["zones"])
+fn objective_for(obj: &Objective, ids: &HashSet<&str>, manual_times: &Value) -> Option<Value> {
+    let zones: Vec<_> = obj
+        .zones
         .iter()
-        .filter(|z| ids.contains(text(&z["map"])))
+        .filter(|z| ids.contains(z.map.as_deref().unwrap_or_default()))
         .collect();
-    let locations: Vec<_> = array(&obj["locs"])
+    let locations: Vec<_> = obj
+        .locs
         .iter()
-        .filter(|l| ids.contains(text(&l["map"])))
-        .flat_map(|l| array(&l["pts"]))
+        .filter(|l| ids.contains(l.map.as_deref().unwrap_or_default()))
+        .flat_map(|l| &l.pts)
         .collect();
     if zones.is_empty()
         && locations.is_empty()
-        && !array(&obj["maps"]).iter().any(|id| ids.contains(text(id)))
+        && !obj.maps.iter().any(|id| ids.contains(id.as_str()))
     {
         return None;
     }
     let mut seen = HashSet::new();
     let points: Vec<_> = zones
         .iter()
-        .map(|z| fields(z, &["x", "y", "z", "outline", "top", "bottom"]))
+        .map(|z| json!(z))
         .chain(cluster_points(&locations))
         .filter(|p| seen.insert(["x", "y", "z"].map(|axis| round(num(&p[axis])) as i64)))
         .collect();
 
-    let mut out = fields(
-        obj,
-        &[
-            "id", "type", "text", "optional", "count", "bring", "qid", "item", "exit", "exitKey",
-        ],
+    let mut out = json!(obj);
+    let id = obj.id.as_deref().unwrap_or_default();
+    let timed = matches!(
+        obj.kind.as_deref(),
+        Some("mark" | "plantItem" | "plantQuestItem")
     );
-    let id = text(&obj["id"]);
-    let timed = matches!(text(&obj["type"]), "mark" | "plantItem" | "plantQuestItem");
-    let known = obj["plantTime"].as_f64().filter(|n| *n > 0.0).or_else(|| {
-        if timed {
-            plant_time(id)
-        } else {
-            None
-        }
-    });
+    let known =
+        obj.plant_time
+            .filter(|n| *n > 0.0)
+            .or_else(|| if timed { plant_time(id) } else { None });
     if timed {
         if let Some(seconds) = known.or_else(|| manual_times[id].as_f64()) {
             out["plantTime"] = number(seconds);
@@ -104,9 +103,9 @@ fn objective_for(obj: &Value, ids: &HashSet<&str>, manual_times: &Value) -> Opti
 }
 
 impl DataStore {
-    pub(super) fn tasks(&self, mode: &str) -> &[Value] {
+    pub(super) fn tasks(&self, mode: &str) -> &[Task] {
         self.dataset(mode)
-            .map(|d| array(&d["tasks"]))
+            .map(|d| d.tasks.as_ref())
             .unwrap_or_default()
     }
 
@@ -114,31 +113,30 @@ impl DataStore {
         let Some(ds) = self.dataset(mode) else {
             return json!([]);
         };
-        let by_id: HashMap<_, _> = entries(&ds["maps"])
+        let by_id: HashMap<_, _> = entries(&ds.maps)
             .filter_map(|(_, m)| Some((m["id"].as_str()?, self.key_for_map(m)?)))
             .collect();
         Value::Array(
-            self.tasks(mode)
+            ds.tasks
                 .iter()
                 .map(|t| {
-                    let ids = std::iter::once(&t["map"]).chain(
-                        array(&t["objectives"])
+                    let ids = t.map.as_deref().into_iter().chain(
+                        t.objectives
                             .iter()
-                            .flat_map(|o| array(&o["maps"])),
+                            .flat_map(|o| &o.maps)
+                            .map(String::as_str),
                     );
-                    let keys: IndexSet<_> = ids.filter_map(|id| by_id.get(text(id))).collect();
-                    let mut quest = fields(
-                        t,
-                        &[
-                            "id",
-                            "name",
-                            "trader",
-                            "level",
-                            "kappa",
-                            "lightkeeper",
-                            "faction",
-                        ],
-                    );
+                    let keys: IndexSet<_> = ids.filter_map(|id| by_id.get(id)).collect();
+                    let mut quest = t.label();
+                    if let Some(kappa) = t.kappa {
+                        quest["kappa"] = kappa.into();
+                    }
+                    if let Some(lightkeeper) = t.lightkeeper {
+                        quest["lightkeeper"] = lightkeeper.into();
+                    }
+                    if let Some(faction) = &t.faction {
+                        quest["faction"] = faction.as_ref().into();
+                    }
                     quest["maps"] = json!(keys.into_iter().collect::<Vec<_>>());
                     quest
                 })
@@ -163,19 +161,23 @@ impl DataStore {
         }
         self.tasks(mode)
             .iter()
-            .filter(|t| active.is_none_or(|a| a.contains(text(&t["id"]))))
+            .filter(|t| active.is_none_or(|a| a.contains(&t.id)))
             .filter_map(|t| {
-                let objectives: Vec<_> = array(&t["objectives"])
+                let objectives: Vec<_> = t
+                    .objectives
                     .iter()
                     .filter_map(|o| objective_for(o, &ids, manual_times))
                     .collect();
                 if objectives.is_empty() {
                     return None;
                 }
-                let mut quest = fields(t, &["id", "name", "trader", "level", "wiki"]);
-                quest["xp"] = number(num(&t["xp"]));
-                quest["rep"] = json!(array(&t["rep"]));
-                quest["repOwn"] = number(num(&t["repOwn"]));
+                let mut quest = t.label();
+                if let Some(wiki) = &t.wiki {
+                    quest["wiki"] = wiki.clone();
+                }
+                quest["xp"] = number(t.xp);
+                quest["rep"] = Value::Array(t.rep.to_vec());
+                quest["repOwn"] = number(t.rep_own);
                 quest["objectives"] = Value::Array(objectives);
                 Some(quest)
             })

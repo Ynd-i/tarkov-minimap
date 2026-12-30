@@ -358,7 +358,7 @@ fn compare_with_javascript() {
     if let Some(cache) = std::env::var_os("TARKOV_TEST_MAPDATA") {
         let mut run = Run::new("maps", Some(cache.into()));
         let ds = run.app.data.dataset("regular").expect("public map data");
-        let maps = ds["maps"].as_object().unwrap().clone();
+        let maps = ds.maps.as_object().unwrap().clone();
         let tasks = run.app.data.quest_index("regular");
         for (i, map) in maps.values().enumerate() {
             let second = i as i64;

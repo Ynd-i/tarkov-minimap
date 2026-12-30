@@ -2,9 +2,9 @@
 //! on a worker and swaps the completed store into the UI.
 
 use super::{
-    array, data_mode,
+    data_mode,
     dataset::{build_dataset, item_ids, translate},
-    maps, num, text, DATASET_OLDEST, DATASET_VERSION, MODES,
+    maps, num, text, Dataset, DATASET_OLDEST, DATASET_VERSION, MODES,
 };
 use indexmap::IndexSet;
 use regex::Regex;
@@ -31,8 +31,8 @@ pub struct DataStore {
     pub cache_dir: PathBuf,
     pub lang: String,
     pub meta: Value,
-    pub map_defs: Vec<Value>,
-    datasets: HashMap<&'static str, Arc<Value>>,
+    pub map_defs: Arc<Vec<Value>>,
+    datasets: HashMap<&'static str, Arc<Dataset>>,
     pub(super) items: Arc<Value>,
 }
 
@@ -73,19 +73,33 @@ fn fetch_mode(mode: &str, lang: &str, fetch: &Fetch<'_>) -> Result<Value, String
         raw[format!("{part}En")] = english.unwrap_or_default();
         raw[format!("{part}Lang")] = names.unwrap_or_default();
     }
-    let dataset = build_dataset(&raw);
+    Ok(build_dataset(&raw))
+}
+
+fn usable(ds: &Dataset) -> bool {
+    (DATASET_OLDEST..=DATASET_VERSION).contains(&ds.version)
+        && ds.maps.as_object().is_some_and(|m| !m.is_empty())
+        && !ds.tasks.is_empty()
+}
+
+fn load_dataset(path: &Path) -> Option<Dataset> {
+    serde_json::from_slice(&fs::read(path).ok()?)
+        .ok()
+        .filter(usable)
+}
+
+fn download_dataset(
+    mode: &str,
+    lang: &str,
+    fetch: &Fetch<'_>,
+) -> Result<(Dataset, Vec<u8>), String> {
+    let data = fetch_mode(mode, lang, fetch)?;
+    let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+    let dataset = serde_json::from_value(data).map_err(|e| e.to_string())?;
     if !usable(&dataset) {
         return Err(format!("Empty maps or quests for {mode}"));
     }
-    Ok(dataset)
-}
-
-fn usable(ds: &Value) -> bool {
-    ds["version"]
-        .as_u64()
-        .is_some_and(|v| (DATASET_OLDEST..=DATASET_VERSION).contains(&v))
-        && ds["maps"].as_object().is_some_and(|m| !m.is_empty())
-        && !array(&ds["tasks"]).is_empty()
+    Ok((dataset, bytes))
 }
 
 // Stage every file before replacing the old generation. Keep the previous
@@ -174,9 +188,7 @@ impl DataStore {
         let mut datasets = HashMap::new();
         if meta["lang"] == lang {
             for mode in MODES {
-                if let Some(ds) =
-                    read_json(&cache_dir.join(format!("dataset_{mode}.json"))).filter(usable)
-                {
+                if let Some(ds) = load_dataset(&cache_dir.join(format!("dataset_{mode}.json"))) {
                     datasets.insert(mode, Arc::new(ds));
                 }
             }
@@ -188,13 +200,13 @@ impl DataStore {
             cache_dir,
             lang: lang.into(),
             meta,
-            map_defs,
+            map_defs: Arc::new(map_defs),
             datasets,
             items: Arc::new(items),
         }
     }
 
-    pub fn dataset(&self, mode: &str) -> Option<&Value> {
+    pub fn dataset(&self, mode: &str) -> Option<&Dataset> {
         self.datasets
             .get(data_mode(mode))
             .or_else(|| self.datasets.get("regular"))
@@ -212,7 +224,7 @@ impl DataStore {
             || self
                 .datasets
                 .values()
-                .any(|ds| ds["version"].as_u64() < Some(DATASET_VERSION))
+                .any(|ds| ds.version < DATASET_VERSION)
             || now.saturating_sub(self.meta["fetchedAt"].as_i64().unwrap_or_default()) > 6 * HOUR
     }
 
@@ -236,9 +248,9 @@ impl DataStore {
         let mut season_error = None;
         for mode in MODES {
             let file = format!("dataset_{mode}.json");
-            match fetch_mode(mode, &self.lang, fetch) {
-                Ok(ds) => {
-                    files.push((file, encoded(&ds)?));
+            match download_dataset(mode, &self.lang, fetch) {
+                Ok((ds, bytes)) => {
+                    files.push((file, Some(bytes)));
                     datasets.insert(mode, Arc::new(ds));
                 }
                 Err(_) if mode == "pvp-season" => {
@@ -262,7 +274,7 @@ impl DataStore {
         files.push(("meta.json".into(), encoded(&meta)?));
         publish(&self.cache_dir, &files).map_err(|e| e.to_string())?;
         if let Some((_, defs)) = defs {
-            self.map_defs = defs;
+            self.map_defs = Arc::new(defs);
         }
         if self.items["lang"] != self.lang {
             self.items = Arc::new(json!({"lang":null,"fetchedAt":0,"items":{}}));
@@ -278,9 +290,10 @@ impl DataStore {
         let wanted: IndexSet<_> = MODES
             .iter()
             .filter_map(|m| self.datasets.get(m))
-            .flat_map(|ds| array(&ds["tasks"]))
-            .flat_map(|t| array(&t["objectives"]))
-            .flat_map(|o| item_ids(&o["bring"]))
+            .flat_map(|ds| &ds.tasks)
+            .flat_map(|t| &t.objectives)
+            .filter_map(|o| o.bring.as_deref())
+            .flat_map(item_ids)
             .collect();
         if wanted.is_empty() {
             return Ok(false);
@@ -377,7 +390,7 @@ impl DataStore {
     }
 
     pub fn prefetch_svgs(&self, fetch: &Fetch<'_>) {
-        for def in &self.map_defs {
+        for def in self.map_defs.iter() {
             if def["svgPath"].is_string() {
                 self.get_svg(text(&def["key"]), fetch);
             }

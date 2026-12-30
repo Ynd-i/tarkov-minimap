@@ -29,7 +29,7 @@ fn detect(data: &DataStore, event: &Value, previous: &Value, seen: bool) -> Opti
             return None;
         }
         preset_for(text(
-            &data.dataset("regular")?["maps"][text(&found["apiMapId"])]["scenePath"],
+            &data.dataset("regular")?.maps[text(&found["apiMapId"])]["scenePath"],
         ))
     });
     found["preset"] = json!(preset);

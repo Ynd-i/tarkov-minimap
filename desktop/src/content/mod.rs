@@ -3,6 +3,7 @@
 
 mod bosses;
 mod cache;
+mod catalog;
 mod dataset;
 pub mod exits;
 mod itinerary;
@@ -16,6 +17,7 @@ mod route;
 mod tests;
 
 pub use cache::DataStore;
+pub use catalog::Dataset;
 pub use exits::route_exits;
 pub use quests::{route_here, unpack_used, Quests, RouteContext};
 
