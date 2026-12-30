@@ -95,25 +95,6 @@ impl Atlas {
                     first.y + f64::from(r.bottom),
                 ))
             }
-            Paint::Text {
-                rect,
-                text,
-                font,
-                halo,
-                ..
-            } => {
-                let line = device.text.layout(text, *font)?;
-                let at = rect.center().offset(-line.width / 2., -line.height / 2.);
-                let overhang = line.layout.GetOverhangMetrics()?;
-                Ok(Rect::new(
-                    at.x - f64::from(overhang.left),
-                    at.y - f64::from(overhang.top),
-                    at.x + f64::from(line.layout.GetMaxWidth() + overhang.right)
-                        + if *halo { 0.6 } else { 0. },
-                    at.y + f64::from(line.layout.GetMaxHeight() + overhang.bottom)
-                        + if *halo { 0.9 } else { 0. },
-                ))
-            }
             _ => unreachable!(),
         }
     }

@@ -1,4 +1,7 @@
 use super::*;
+use std::collections::hash_map::Entry;
+
+const FORMAT_LIMIT: usize = 128;
 
 /// Layout only once per distinct label, using its intrinsic width so that both
 /// marker placement and Direct2D consume exactly the same glyph advances.
@@ -29,9 +32,15 @@ impl Text {
         if self.layouts.len() >= 512 && !self.layouts.contains_key(&key) {
             self.layouts.clear();
         }
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.layouts.entry(key.clone()) {
-            unsafe {
-                if let std::collections::hash_map::Entry::Vacant(format) = self.formats.entry(id) {
+        let line = match self.layouts.entry(key) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => unsafe {
+                // Compact map labels can take a different fractional size on
+                // every zoom frame. Existing layouts retain their own format.
+                if self.formats.len() >= FORMAT_LIMIT && !self.formats.contains_key(&id) {
+                    self.formats.clear();
+                }
+                if let Entry::Vacant(format) = self.formats.entry(id) {
                     let f = self.factory.CreateTextFormat(
                         w!("Segoe UI"),
                         None,
@@ -54,9 +63,29 @@ impl Text {
                     layout,
                     width: metrics.widthIncludingTrailingWhitespace as f64,
                     height: metrics.height as f64,
-                });
-            }
+                })
+            },
+        };
+        Ok(line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_map_zoom_keeps_font_formats_bounded() {
+        let mut text = unsafe { Text::new() }.unwrap();
+        let width = text.layout("Gate", Font::new(9., 600)).unwrap().width;
+        for i in 1..=FORMAT_LIMIT * 2 {
+            let size = 9. + i as f64 / (FORMAT_LIMIT * 2) as f64;
+            text.layout("Gate", Font::new(size, 600)).unwrap();
+            assert!(text.formats.len() <= FORMAT_LIMIT);
         }
-        Ok(&self.layouts[&key])
+        assert_eq!(
+            text.layout("Gate", Font::new(9., 600)).unwrap().width,
+            width
+        );
     }
 }

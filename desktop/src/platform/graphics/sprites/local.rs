@@ -1,6 +1,6 @@
 //! Strip only the placement from a drawing. The local paint, including all
-//! colors, widths, dashes, label style and text, identifies the cached pixels.
-use crate::layout::{Paint, Point, Rect};
+//! colors, widths and dashes, identifies the cached pixels.
+use crate::layout::{Paint, Point};
 
 // Movement estimates and animated zoom can change a dashed radius on every
 // frame. Keep those circles as vectors until a radius actually recurs.
@@ -109,21 +109,8 @@ pub(super) fn local(item: &Paint, origin: Point, scale: f64) -> Option<(Paint, P
             };
             Some((Paint::polygon(shape, *fill, *stroke), at, angle))
         }
-        Paint::Text {
-            rect,
-            text,
-            font,
-            color,
-            halo,
-        } if font.size <= 12.
-            && !text.is_empty()
-            && text.len() <= 96
-            && !text.contains(['\n', '\r']) =>
-        {
-            let (at, offset) = placement(rect.center(), origin, scale);
-            let rect = Rect::at(offset, 0., 0.);
-            Some((Paint::label(rect, text, *font, *color, *halo), at, 0.))
-        }
+        // Keep text on the window's DirectWrite target. Rasterizing a label
+        // on a transparent surface can shift hinted glyphs by a whole pixel.
         _ => None,
     }
 }
@@ -131,7 +118,7 @@ pub(super) fn local(item: &Paint, origin: Point, scale: f64) -> Option<(Paint, P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{Font, Stroke};
+    use crate::layout::{Font, Rect, Stroke};
 
     #[test]
     fn arrows_share_pixels_but_keep_their_full_bearing_and_position() {
@@ -190,49 +177,18 @@ mod tests {
     }
 
     #[test]
-    fn text_keeps_ink_and_halo_and_blits_on_device_pixels() {
-        let origin = Point::new(29.048, 37.25);
-        let at = Point::new(57.678, -6.511);
-        let line = Paint::label(
-            Rect::at(at, 97., 14.),
-            "BAŠ",
-            Font::new(10., 600),
-            0x80e0e0e0,
-            true,
-        );
-        for scale in [1., 1.25, 1.5, 1.75, 2., 3.] {
-            let (shape, base, _) = local(&line, origin, scale).unwrap();
-            let Paint::Text {
-                rect,
-                text,
-                color,
-                halo,
-                ..
-            } = shape
-            else {
-                unreachable!()
-            };
-            assert_eq!((text.as_str(), color, halo), ("BAŠ", 0x80e0e0e0, true));
-            for v in [(base.x + origin.x) * scale, (base.y + origin.y) * scale] {
-                assert!((v - v.round()).abs() < 1e-10);
-            }
-            let offset = rect.center();
-            let center = base.offset(offset.x, offset.y);
-            assert!((center.x - at.x).abs() * scale <= 0.125);
-            assert!((center.y - at.y).abs() * scale <= 0.125);
+    fn text_uses_the_original_layout_on_the_window_target() {
+        let origin = Point::new(0., 0.5);
+        for size in [9., 9.9, 10., 11., 11.5] {
+            let label = Paint::label(
+                Rect::at(Point::new(69.71, 70.49), 42., 15.),
+                "EX3",
+                Font::new(size, 600),
+                0xffe6eceb,
+                true,
+            );
+            assert!(local(&label, origin, 1.5).is_none());
         }
-    }
-
-    #[test]
-    fn text_reuses_the_same_half_pixel_phase_across_integer_offsets() {
-        let label = |x| {
-            let rect = Rect::at(Point::new(x, 6.), 12., 11.);
-            let item = Paint::label(rect, "EX1", Font::new(9., 800), 0xffffffff, true);
-            local(&item, Point::default(), 1.).unwrap().0
-        };
-        assert_eq!(label(19.49), label(41.51));
-        assert_eq!(label(-2.51), label(41.51));
-        assert_ne!(label(19.49), label(19.25));
     }
 
     #[test]
