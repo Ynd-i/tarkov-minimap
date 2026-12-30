@@ -58,7 +58,7 @@ function startAssist(geometry, x, z) {
     }
     return { x: 0, z: 0, done: true };
   }
-  return { guide, pending: true, ...(clear.lowProp && { lowProp: true }) };
+  return { guide, pending: true, ...(clear.lowProp && { lowProp: true }), ...(clear.overhead && { overhead: true }) };
 }
 
 module.exports = { wallAssist, startAssist, MAX_ADJUSTMENT };

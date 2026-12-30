@@ -8,8 +8,8 @@ friends are.
 **Windows x64** · [Latest published release](https://github.com/Ynd-i/tarkov-minimap/releases/latest)
 
 This branch builds a Windows client in Rust with Win32, Direct2D and DirectWrite.
-The portable ZIP contains the executable and this guide. The published v0.1.7
-download still runs Electron. See [Start](#start) to build the native version.
+The portable ZIP contains the executable and this guide. The native version
+is available from this branch. See [Start](#start) for build instructions.
 
 Both versions use the same local profile. Close one before opening the other.
 To try the native version without changing saved settings or progress, extract
@@ -30,7 +30,17 @@ software renderer (WARP) for Direct2D. This uses more CPU while the map moves.
 Windows still uses the GPU to compose the desktop. Turn the option off to
 prefer hardware rendering again. The change takes effect immediately.
 
-## What's new in v0.1.7
+## What's new in v0.1.8
+
+- Wall guidance can resume after you walk out from under a projecting edge.
+  The minimap waits until your full width clears the edge and keeps your
+  original position and movement unchanged.
+- The [spawn check](#check-player-starts-against-the-export) tests whether
+  a rounded foot could rest on a raised surface. It also shows when a
+  co-op formation works on another layout, or a whole Scav group checks
+  out but individual IDs cannot be matched.
+
+## Changes in v0.1.7
 
 - Wall guidance can resume when your movement takes you clear of a low
   crate or similar prop. The minimap checks the ground, the nearest side
@@ -418,6 +428,15 @@ the top of the object. Later steps use the same height as the initial fix.
 Static surfaces can be incomplete or overlap, and a camera fix can select
 a different surface from a log correction at the same X/Z.
 
+For a fix just under a projecting edge, the app checks that the underside
+meets a single exposed side. It requires a continuous floor, an unobstructed
+exit and movement almost straight out. The same 0.60 m limit and 0.30 m
+radius apply. Turning back, jumping, losing input or meeting another obstacle
+keeps guidance off. Clearing the edge never changes your position or stance.
+If a screenshot would select an unusable underside as the floor, the app
+can use the upward-facing ground below it only after the same checks.
+Both surfaces must be within the normal camera height range.
+
 ### Test the wall guide without an export
 
 Run `npm run test:guidance` for all synthetic cases. Use
@@ -479,6 +498,8 @@ These diagnostic groups cannot establish which starts the server selects.
 If event data is absent, borrowed base-map probes appear in their own group.
 Rebuild the SPT cache, scene scan and combined file for the new comparisons.
 Older caches still work. Existing geometry and indexes from 0.1.6 can be reused.
+For group comparisons, rebuild the SPT cache with 0.1.8 to retain the size
+of each group before filtering player records. The 0.1.7 scene scan still works.
 Each walk lasts two seconds at 3 m/s with 50 ms steps. A missing heading
 gets four cardinal directions. The scorer excludes overlapping and unsupported
 starts and records them for diagnosis. Floor support allows a walkable surface
@@ -498,6 +519,12 @@ checks separate from them.
   basis and source index. A simulated drop is a hypothesis about the floor.
   For archived Scav overlaps, a separate `zonePose` retry can test a
   corroborated position when IDs differ. Its limits are described below.
+  For an embedded scene marker, `capsuleSupport` tests a rounded foot on a
+  closed surface above terrain at the original X/Z and yaw. It requires
+  one walkable contact with the full 0.30 m radius, no interference and
+  open sky. The alternative height is a static hypothesis. The 2D walk
+  uses that fixed height and cannot prove that the entire route is walkable
+  in 3D. The minimap never applies this height to a live fix.
 - **Departures** compare the rest of an original walk only after both solvers
   agree on a clear, supported position. Movement before that step follows
   unadjusted input.
@@ -519,6 +546,17 @@ roles must agree. All three feeds must also agree on a clear position for
 every member. The local trigger radius is unrelated to the 0.30 m player
 radius. A `zonePose` result shows that the current pose works. It does
 not prove continuity of a changed ID or replace a live fix.
+
+Two comparisons help explain records that remain unresolved.
+
+- `archiveClusters` checks a complete group of older unnamed Scav starts
+  against a named zone. A majority of the old positions must pair uniquely,
+  and the ambiguous remainder must be closer to each other than to any
+  outsider. Every current member must pass both start checks and match all
+  three feeds. The report keeps both sets of indices without choosing an alias.
+- `layoutComparisons` looks for other complete layouts with a one-to-one
+  match of every co-op position and heading. It lists which flagged points
+  pass in those layouts. Each layout keeps its own walls, floors and score.
 
 To compare recorded fixes, create a local JSON file mapping recording folder
 names to exact export names, for example `{"test-run":"factory-night"}`.

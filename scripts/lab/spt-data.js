@@ -20,15 +20,30 @@ const maps = {
 function normalize(id, { Enabled, Scene, SpawnPointParams }) {
   if (!Array.isArray(SpawnPointParams)) throw new Error('Missing SpawnPointParams in ' + id);
   const spawns = [];
+  // Count before filtering. A core with omitted bot-only or co-op members
+  // cannot be certified complete from a Player-only dataset.
+  const coreSizes = new Map();
+  let completeCores = true;
+  for (const point of SpawnPointParams) {
+    const core = point?.CorePointId;
+    if (!Number.isSafeInteger(core) || core < 0) completeCores = false;
+    else if (core > 0) coreSizes.set(core, (coreSizes.get(core) || 0) + 1);
+  }
   for (const point of SpawnPointParams) {
     if (!Array.isArray(point?.Categories)) throw new Error('Invalid spawn categories in ' + id);
     if (!point.Categories.includes('Player')) continue;
     const { x, y, z } = point.Position || {};
     const spawn = { x, y, z, yaw: point.Rotation };
     if (validSpawnId(point.Id)) spawn.spawnId = point.Id.toLowerCase();
+    // A core groups records within one build. Its numeric ID is not a
+    // persistent identity. Retain every member, including non-Scavs.
+    if (Number.isSafeInteger(point.CorePointId) && point.CorePointId >= 0) spawn.core = point.CorePointId;
     // Keep even incomplete members of a named zone. A partial set must
     // not look like a complete match against the installed scene.
-    if (typeof point.BotZoneName === 'string' && point.BotZoneName.trim()) {
+    const named = typeof point.BotZoneName === 'string' && point.BotZoneName.trim();
+    const unnamed = point.BotZoneName === '' && point.Infiltration === '' && spawn.core > 0;
+    if (unnamed && completeCores) spawn.coreSize = coreSizes.get(spawn.core);
+    if (named || unnamed) {
       spawn.zoneName = point.BotZoneName;
       const { _parent, _props } = point.ColliderParams || {};
       const center = _props?.Center, radius = _props?.Radius, delay = point.DelayToCanSpawnSec;

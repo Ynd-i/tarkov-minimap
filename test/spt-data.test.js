@@ -97,6 +97,27 @@ test('only centered Scav spheres carry zone evidence and incomplete neighbours s
   assert.ok(spawns.slice(1).every(p => p.scav === undefined));
 });
 
+test('unnamed Scav evidence requires explicit empty fields and a positive integer core', () => {
+  const marker = { ...location('woods').SpawnPointParams[1], Sides: ['Savage'], CorePointId: 7,
+    Infiltration: '', BotZoneName: '', DelayToCanSpawnSec: 4, ColliderParams: { _parent: 'SpawnSphereParams',
+      _props: { Radius: 50, Center: { x: 0, y: 0, z: 0 } } } };
+  const cases = [{}, { Sides: ['Pmc'] }, { BotZoneName: undefined }, { Infiltration: undefined },
+    { Infiltration: 'West' }, { CorePointId: 0 }, { CorePointId: -1 }, { CorePointId: 0.5 }, { CorePointId: '7' }];
+  const { spawns } = normalize('woods', { SpawnPointParams: cases.map(v => ({ ...marker, ...v })) });
+  assert.deepEqual(spawns.map(p => p.core), [7, 7, 7, 7, 7, 0, undefined, undefined, undefined]);
+  assert.equal(spawns[0].zoneName, '');
+  assert.equal(spawns[0].coreSize, undefined);
+  const withBot = CorePointId => normalize('woods', {
+    SpawnPointParams: [marker, { CorePointId, Categories: ['Bot'] }],
+  }).spawns[0].coreSize;
+  assert.equal(withBot(7), 2);
+  assert.equal(withBot(0), 1);
+  assert.equal(withBot(undefined), undefined);
+  assert.deepEqual(spawns[0].scav, { radius: 50, delay: 4, categories: ['Bot', 'Player'] });
+  assert.ok(spawns.slice(1).every(p => p.scav === undefined));
+  assert.ok(spawns.every(p => p.x === 0 && p.y === -3 && p.z === 2 && p.yaw === 90));
+});
+
 test('explicit fetch reads a single pinned SPT revision and rejects missing files', async t => {
   const { file } = fixture(t);
   const rev = 'fe74b07c6361e2c6d1532dc21ba1c3b981d88d93';
