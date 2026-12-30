@@ -6,6 +6,7 @@ const { SHOT_LAG_MS, quatOfYaw } = require('../../src/facing');
 const { createPhotoGeometry } = require('../../src/map-geometry');
 const { startAssist, MAX_ADJUSTMENT } = require('../../src/wall-assist');
 const { step, STEP_MS } = require('./world');
+const { syntheticScene } = require('./synthetic-geometry');
 const { controls: { W, S, A, D, Shift }, tape } = require('./simulate');
 
 // Trial walls are physical boxes. Map lines are [x1, z1, x2, z2, base height].
@@ -36,19 +37,6 @@ const scenarios = [
 ];
 const trials = scenarios.flatMap(s => [1000, 10000].map(fixMs => ({ floorY: 0, floors: [0], ...s, fixMs })));
 
-function scene({ lines, floors }) {
-  const triangles = floors.flatMap(y => [[-40,y,-40, -40,y,40, 40,y,-40], [40,y,40, 40,y,-40, -40,y,40]]);
-  for (const [x, z, u, v, y] of lines) {
-    triangles.push([x,y,z, u,y,v, u,y+2,v], [x,y,z, u,y+2,v, x,y+2,z]);
-  }
-  // Match TGEO vertex precision. A rounded wall can change whether a fix
-  // on the edge of the player radius needs to clear an overlap.
-  const faces = triangles.map(vertices => new Float32Array(vertices));
-  return { query(x, z, radius, add) {
-    for (const triangle of faces) add(...triangle);
-  } };
-}
-
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const mean = (rows, key) => rows.reduce((sum, r) => sum + r[key], 0) / rows.length;
 
@@ -69,7 +57,7 @@ function summarize({ name, description, fixMs }, frames, checks) {
   };
 }
 
-function runTrial(trial, index = scene(trial)) {
+function runTrial(trial, index = syntheticScene(trial)) {
   const { name, inputs, walls, fixMs } = trial;
   const makeTracker = () => createTracker({ facing: { k: 0.1 } });
   const plain = makeTracker(), assisted = makeTracker();
