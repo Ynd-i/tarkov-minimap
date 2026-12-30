@@ -79,7 +79,10 @@ button { cursor: pointer; }
 
 /* ---- map ---- */
 .stage { position: relative; min-height: 0; overflow: hidden; background: #0a1113; }
-.map { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+.map {
+  position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none;
+  --marker-scale: 1; --glyph-scale: 1; --label-scale: 1;
+}
 .map.dragging { cursor: grabbing; }
 .mm-world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 .mm-imagery, .mm-markers, .mm-tiles { position: absolute; left: 0; top: 0; }
@@ -101,13 +104,21 @@ button { cursor: pointer; }
 
 .mk { position: absolute; width: 0; height: 0; transform: rotate(var(--unrot, 0deg)); }
 .mk-ico { position: absolute; font-style: normal; cursor: pointer; }
+/* Scale around each symbol's centre, independently of its rotation and map position. */
+.mk-ico, .mk-quest.tracked::after, .mm-player svg, .mm-friend svg, .mm-edge svg { scale: var(--marker-scale); }
+.mk-quest .mk-ico:not(:empty) { scale: var(--glyph-scale); }
+.mk-quest .mk-ico:not(:empty) ~ .mk-lbl { --marker-scale: var(--glyph-scale); }
+/* Leave room to click or hover even when the visible symbol is tiny. */
+.small-markers .mk::before { content: ""; position: absolute; inset: -5px; border-radius: 50%; cursor: pointer; }
+.small-markers .mk-quest::before, .small-markers .mk-pack::before { inset: -8px; }
+.small-markers .mk-quest.stop::before { inset: -9px; }
 .mk-lbl {
-  position: absolute; left: 0; top: 8px; transform: translateX(-50%); padding: 0 4px; white-space: nowrap;
-  font: 600 10px/14px var(--font); pointer-events: none;
+  position: absolute; left: 0; top: calc(8px * var(--marker-scale)); transform: translateX(-50%); padding: 0 calc(4px * var(--label-scale)); white-space: nowrap;
+  font: 600 calc(10px * var(--label-scale))/calc(14px * var(--label-scale)) var(--font); pointer-events: none;
   text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000, 0 1px 2px #000;
 }
 .mk-lbl.mm-hide { display: none; }
-.mk-lvl { position: absolute; left: 6px; top: -13px; font: 700 8px/10px var(--font); color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; pointer-events: none; }
+.mk-lvl { position: absolute; left: calc(6px * var(--marker-scale)); top: calc(-7px - 6px * var(--marker-scale)); font: 700 8px/10px var(--font); color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; pointer-events: none; }
 .mk.off { opacity: .6; }
 
 .mk-quest { z-index: 3; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
@@ -117,10 +128,10 @@ button { cursor: pointer; }
   font: 800 9px/15px var(--font); text-align: center; color: #241d00;
 }
 .mk-quest.optional .mk-ico { background: #cdb96a; }
-.mk-quest .mk-lbl { color: var(--quest); top: 9px; }
+.mk-quest .mk-lbl { color: var(--quest); top: calc(9px * var(--marker-scale)); }
 .mk-quest.tracked { z-index: 4; }
 .mk-quest.tracked .mk-ico { left: -10px; top: -10px; width: 20px; height: 20px; line-height: 20px; background: #fff3b8; }
-.mk-quest.tracked .mk-lbl { top: 11px; color: #fff3b8; font-size: 11px; }
+.mk-quest.tracked .mk-lbl { top: calc(11px * var(--marker-scale)); color: #fff3b8; font-size: calc(11px * var(--label-scale)); }
 .mk-quest.tracked::after {
   content: ""; position: absolute; left: -15px; top: -15px; width: 30px; height: 30px; border-radius: 50%;
   border: 1.5px solid var(--quest); opacity: .75; /* static on purpose: an overlay should not repaint every frame */
@@ -135,13 +146,13 @@ button { cursor: pointer; }
 .mk-extract.scav .mk-ico { background: var(--scav); } .mk-extract.scav .mk-lbl { color: var(--scav); }
 .mk-extract.shared .mk-ico { background: var(--shared); } .mk-extract.shared .mk-lbl { color: var(--shared); }
 .mk-transit .mk-ico { background: var(--transit); border-radius: 2px; } .mk-transit .mk-lbl { color: var(--transit); }
-.mk-extract .mk-lbl, .mk-transit .mk-lbl { top: 5px; font-weight: 600; }
+.mk-extract .mk-lbl, .mk-transit .mk-lbl { top: calc(5px * var(--marker-scale)); font-weight: 600; }
 .mk-spawn { z-index: 1; }
 .mk-spawn .mk-ico {
   left: -4px; top: -4px; width: 8px; height: 8px; transform: rotate(45deg);
   background: rgba(255, 93, 115, 0.28); border: 1.5px solid var(--spawn); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
 }
-.mk .mk-lbl.mm-up { top: -21px; }
+.mk .mk-lbl.mm-up { top: calc(-7px * var(--marker-scale) - 14px * var(--label-scale)); }
 /* a quest place that was probably dealt with: still there, out of the way */
 .mk-quest.checked { opacity: .45; filter: none; z-index: 2; }
 .mk-quest.checked .mk-ico { background: #9aa39f; color: #10201c; }
@@ -157,18 +168,18 @@ button { cursor: pointer; }
   clip-path: polygon(50% 0, 62% 36%, 100% 38%, 70% 60%, 80% 100%, 50% 76%, 20% 100%, 30% 60%, 0 38%, 38% 36%);
   filter: drop-shadow(0 0 1px #000);
 }
-.mk-boss .mk-lbl { top: 6px; color: var(--boss); font-weight: 600; }
+.mk-boss .mk-lbl { top: calc(6px * var(--marker-scale)); color: var(--boss); font-weight: 600; }
 .mk-pack { z-index: 5; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
 .mk-pack .mk-ico {
   left: -7px; top: -8px; width: 14px; height: 16px; background: var(--pack); border-radius: 4px 4px 3px 3px;
   box-shadow: inset 0 5px 0 rgba(0, 0, 0, 0.22), inset 0 -4px 0 rgba(255, 255, 255, 0.18);
 }
 .mk-pack .mk-ico::before { content: ""; position: absolute; left: 4px; top: -3px; width: 6px; height: 4px; border: 1.5px solid var(--pack); border-bottom: 0; border-radius: 3px 3px 0 0; }
-.mk-pack .mk-lbl { top: 9px; color: var(--pack); font-weight: 700; }
+.mk-pack .mk-lbl { top: calc(9px * var(--marker-scale)); color: var(--pack); font-weight: 700; }
 .mm-pack-ring { fill: rgba(255, 157, 46, 0.10); stroke: var(--pack); stroke-opacity: .7; stroke-width: 1.2; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
 .mm-edge.pack svg { fill: var(--pack); }
 .mk-place { z-index: 1; pointer-events: none; }
-.mk-place .mk-lbl { top: -7px; color: rgba(255, 255, 255, 0.78); font-weight: 600; letter-spacing: .02em; }
+.mk-place .mk-lbl { top: calc(-7px * var(--label-scale)); color: rgba(255, 255, 255, 0.78); font-weight: 600; letter-spacing: .02em; }
 
 .mm-player { position: absolute; width: 0; height: 0; z-index: 6; pointer-events: none; }
 /* position estimated from the movement keys: margin ring, and the estimated path since the last screenshot */
@@ -219,14 +230,14 @@ button { cursor: pointer; }
 .mm-ffov { fill: var(--fc, #7dff6a); opacity: .22; }
 .mm-fname {
   position: absolute; left: 0; top: 0; z-index: 1; transform-origin: 0 0; white-space: nowrap;
-  font: 700 10px/12px var(--font); color: var(--fc, #7dff6a); text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000;
+  font: 700 calc(10px * var(--label-scale))/12px var(--font); color: var(--fc, #7dff6a); text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000;
 }
 .mm-edge.friend svg { fill: var(--fc); }
 .mm-edge.friend span { color: var(--fc); }
 .mm-friend.stale .mm-fdot, .mm-edge.friend.stale svg { fill: #101b1e; stroke: var(--fc); stroke-width: 1.6; }
 .mm-friend.stale .mm-fname, .mm-edge.friend.stale span { color: #d3dddb; }
 /* close enough to be in front of the gun: the name becomes a solid tag in the friend's colour (never red: red reads as "enemy") */
-.mm-friend.close .mm-fname { font-size: 11.5px; color: #06200a; background: var(--fc, #7dff6a); border-radius: 3px; padding: 0 4px; text-shadow: none; }
+.mm-friend.close .mm-fname { font-size: calc(11.5px * var(--label-scale)); color: #06200a; background: var(--fc, #7dff6a); border-radius: 3px; padding: 0 calc(4px * var(--label-scale)); text-shadow: none; }
 .mm-friend.close .mm-fdot { stroke: #fff; stroke-width: 1.6; }
 .mm-friend-ring { fill: none; stroke-opacity: .6; stroke-width: 1.2; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
 .st-friends { flex: none; color: #7dff6a; font-weight: 600; }
@@ -456,7 +467,7 @@ output { flex: none; width: 34px; text-align: right; color: var(--muted); font-v
 .mk-quest.out { opacity: .4; }
 .mk-quest.pick { z-index: 6; }
 .mk-start .mk-ico { left: -5px; top: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--me); border: 1.5px solid #fff; }
-.mk-start .mk-lbl { top: 7px; color: var(--me); font-weight: 700; }
+.mk-start .mk-lbl { top: calc(7px * var(--marker-scale)); color: var(--me); font-weight: 700; }
 
 /* near a quest place */
 .near { position: absolute; inset: 0; z-index: 60; pointer-events: none; border: 3px solid var(--quest); }

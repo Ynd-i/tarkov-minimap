@@ -7,9 +7,10 @@
   const PPM_MAX = 16;          // closest zoom: pixels per metre
   const FOLLOW_SPAN_M = 240;   // default zoom shows about this many metres across
   const PLACE_SPAN_M = 120;    // "zoomed in": the window shows less than this many metres across
-  const EDGE_PAD = 15;         // pixels from the usable map boundary to the arrow frame
   const FONT = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif';
   const LABEL_FONT = '600 10px ' + FONT;
+  // From the centre of a full-size marker down to its name, as in style.css.
+  const LABEL_GAP = { quest: 9, extract: 5, transit: 5, boss: 6, pack: 9, start: 7 };
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -229,6 +230,26 @@
     // Zoomed in far enough for place names (when they are only wanted close up).
     // With a raid view set, that means clearly closer than the raid view (one zoom step in).
     zoomedIn() { return Math.min(this.w, this.h) / this.ppm <= (this.opts.span > 0 ? Math.min(PLACE_SPAN_M, this.opts.span * 0.76) : PLACE_SPAN_M); }
+
+    // The default window leaves 322 px of map height. In smaller views shrink the
+    // symbols by up to 40%, restoring their full size between 2 and 4 px/metre.
+    sizeMarkers() {
+      const small = clamp((320 - Math.min(this.w, this.h)) / 100, 0, 1);
+      const far = clamp((4 - this.ppm) / 2, 0, 1);
+      const scale = 1 - 0.4 * small * far;
+      if (scale === this.iconScale) return;
+      this.iconScale = scale;
+      this.glyphScale = Math.max(0.75, scale);
+      this.labelScale = Math.max(0.9, scale);
+      this.root.style.setProperty('--marker-scale', scale);
+      this.root.style.setProperty('--glyph-scale', this.glyphScale);
+      this.root.style.setProperty('--label-scale', this.labelScale);
+      this.root.classList.toggle('small-markers', scale < 1);
+    }
+
+    // Half the size of an arrow at the edge, and from the usable map boundary to the arrow frame.
+    get edgeRadius() { return Math.max(6, 9 * this.iconScale); }
+    get edgePad() { return this.edgeRadius + 6; }
 
     setPpm(ppm) {
       if (!this.proj) return;
@@ -472,7 +493,7 @@
     }
 
     frameClearance(p, w, bottom) {
-      return Math.min(p.x, w - p.x, p.y - (this.infoHeight || 0), bottom - p.y) - EDGE_PAD;
+      return Math.min(p.x, w - p.x, p.y - (this.infoHeight || 0), bottom - p.y) - this.edgePad;
     }
 
     markerInView(p, w, bottom, edgeTag) {
@@ -488,9 +509,9 @@
       for (const f of this.friends) {
         const p = f.screen;
         if (!this.markerInView(p, w, bottom, f.edge)) { f.name.hidden = true; continue; }
-        let box = MMFriends.nameBox(p, f.labelWidth, w, bottom, placed);
+        let box = MMFriends.nameBox(p, f.labelWidth * this.labelScale, w, bottom, placed);
         const label = box ? f.label : f.edge;
-        if (!box) box = MMFriends.nameBox(p, f.shortWidth, w, bottom, placed, 12, true);
+        if (!box) box = MMFriends.nameBox(p, f.shortWidth * this.labelScale, w, bottom, placed, 12, true);
         f.name.hidden = !box;
         if (!box) continue;
         placed.push(box);
@@ -866,6 +887,7 @@
     // Positions that depend on the zoom level.
     layout() {
       if (!this.proj) { this.world.style.display = 'none'; this.edgesEl.textContent = ''; return; }
+      this.sizeMarkers();
       this.world.style.display = '';
       const s = this.s;
       const sr = this.svgRect;
@@ -927,23 +949,25 @@
 
     placeLabels(placed = []) {
       const from = this.player && this.screenOf(this.player.x, this.player.z);
-      if (from) placed.push({ x0: from.x - 9, x1: from.x + 9, y0: from.y - 9, y1: from.y + 9 });
+      const me = 9 * this.iconScale;
+      if (from) placed.push({ x0: from.x - me, x1: from.x + me, y0: from.y - me, y1: from.y + me });
       for (const b of this.panels || []) placed.push({ x0: b.x0 - 4, x1: b.x1 + 4, y0: b.y0 - 4, y1: b.y1 + 4 });
 
       // Squad and numbered exit dots stay on the map even when their tags move to the frame.
-      const W = this.w, H = this.h, otherDots = [];
+      const W = this.w, H = this.h, otherDots = [], spawns = [];
       if (this.infoWidth) placed.push({ x0: W - this.infoWidth, y0: 0, x1: W, y1: this.infoHeight });
-      const reserve = (p, boxes) => {
+      const reserve = (p, boxes, scale = this.iconScale) => {
         if (p.x < -8 || p.x > W + 8 || p.y < -8 || p.y > H + 8) return;
-        const box = { x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 };
+        const r = 6 * scale;
+        const box = { x0: p.x - r, x1: p.x + r, y0: p.y - r, y1: p.y + r };
         boxes.push(box);
         return box;
       };
       for (const it of this.items) {
-        const dot = it.kind !== 'place' && (it.kind !== 'spawn' || this.def.grid);
+        const dot = it.kind !== 'place';
         if (!dot && !it.lbl) continue;
         it.screen = this.toScreen(it.u, it.v);
-        if (dot && !it.off) it.box = reserve(it.screen, it.ex ? placed : otherDots);
+        if (dot && !it.off) it.box = reserve(it.screen, it.ex ? placed : it.kind === 'spawn' && !this.def.grid ? spawns : otherDots, it.glyph ? this.glyphScale : this.iconScale);
       }
       for (const f of this.friends) {
         f.screen = this.toScreen(f.u, f.v);
@@ -951,18 +975,19 @@
       }
       this.drawEdges(placed, from);
       placed.push(...otherDots);
-      this.declutter(placed);
+      this.declutter(placed, spawns);
     }
 
-    // Hide labels that would sit on top of a more important one.
-    declutter(placed) {
+    // Hide labels that would sit on top of a more important one. They keep clear of
+    // spawns where there is room, but a name over a spawn beats no name.
+    declutter(placed, spawns) {
       const show = this.opts.show || {};
       const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
       const infoLeft = this.infoWidth ? W - this.infoWidth : Infinity;
       const fits = b => b.x0 >= 0 && b.x1 <= W && b.y0 >= 0 && b.y1 < bottom &&
         !(b.x1 > infoLeft && b.y0 < this.infoHeight);
-      const free = (b, own) => !placed.some(q => q !== own &&
+      const free = (b, own, boxes = placed) => !boxes.some(q => q !== own &&
         b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0);
       if (this.friends.length) this.placeFriendNames(placed, W, H);
       const order = this.items.filter((it) => it.lbl).sort((a, b) => a.prio - b.prio);
@@ -976,35 +1001,41 @@
         let hide = !wanted || !this.markerInView(sp, W, bottom, it.ex), up = false, dx = 0;
         let labelTop = '';
         if (!hide) {
-          const half = it.lblW / 2 + 2;
+          const tracked = it === this.target && it.kind === 'quest';
+          const half = it.lblW * this.labelScale * (tracked ? 1.1 : 1) / 2 + 2;
           // a name whose marker is in view is pushed back in from the window's edge
           if (2 * half < W - 4) {
             if (sp.x - half < 2) dx = 2 - (sp.x - half); else if (sp.x + half > W - 2) dx = W - 2 - (sp.x + half);
           }
           // under the marker, or above it when that spot is taken
           const exit = it.kind === 'extract' || it.kind === 'transit';
-          const below = exit ? 5 : it === this.target && it.kind === 'quest' ? 11 : 8;
-          const tops = it.kind === 'place' ? [sp.y - 7] : [sp.y + below, sp.y - 21];
-          if (exit && sp.x + half > infoLeft && sp.y - 21 < this.infoHeight) tops.push(sp.y + 21);
+          const line = 14 * this.labelScale, size = it.glyph ? this.glyphScale : this.iconScale;
+          const below = (tracked ? 11 : LABEL_GAP[it.kind] || 8) * size, above = 7 * size + line;
+          const tops = it.kind === 'place' ? [sp.y - line / 2] : [sp.y + below, sp.y - above];
+          if (exit && sp.x + half > infoLeft && sp.y - above < this.infoHeight) tops.push(sp.y + 21);
           // On the grid, a boss or a start can be almost on top of an exit.
           const gridLabel = this.def.grid && exit;
           if (gridLabel && sp.y >= 32) tops.push(sp.y - 31);
-          let r = null, fallback = null;
-          for (const y of tops) {
-            for (const shift of gridLabel ? [0, -12, 12, -24, 24] : [0]) {
-              const x = sp.x + dx + shift;
-              const c = { x0: x - half, x1: x + half, y0: y, y1: y + 14 };
-              if (!fits(c)) continue;
-              if (!fallback && !shift) fallback = c;
-              if (!free(c, it.box)) continue;
-              r = c;
-              dx += shift;
-              break;
+          let fallback = null;
+          const place = clear => {
+            for (const y of tops) {
+              // Slide a name into a free gap while keeping it over its own marker.
+              for (const shift of it.kind === 'place' ? [0] : [0, -12, 12, -24, 24]) {
+                const x = sp.x + dx + shift;
+                if (shift && !gridLabel && Math.abs(x - sp.x) > half - 4) continue;
+                const c = { x0: x - half, x1: x + half, y0: y, y1: y + line };
+                if (!fits(c)) continue;
+                if (!fallback && !shift) fallback = c;
+                if (!free(c, it.box) || !free(c, it.box, clear)) continue;
+                dx += shift;
+                return c;
+              }
             }
-            if (r) break;
-          }
+            return null;
+          };
+          let r = place(spawns) || (spawns.length ? place([]) : null);
           if (!r && it.ex) {
-            r = MMFriends.nameBox(sp, 2 * half, W, bottom, placed, 14, true);
+            r = MMFriends.nameBox(sp, 2 * half, W, bottom, placed, line, true);
             if (r) {
               dx = r.x0 + half - sp.x;
               labelTop = Math.round(r.y0 - sp.y) + 'px';
@@ -1012,7 +1043,7 @@
           }
           if (!r && (it.ex || it === this.target)) r = fallback;
           if (r) {
-            up = r.y0 < sp.y - 8;
+            up = it.kind !== 'place' && r.y0 < sp.y - 8 * size;
             if (gridLabel || r.y0 > sp.y + below) labelTop = Math.round(r.y0 - sp.y) + 'px';
           }
           if (r) placed.push(r); else hide = true;
@@ -1030,7 +1061,8 @@
       if (!from || this.opts.show?.edges === false) return;
       const W = this.w, H = this.h;
       const bottom = H - (this.insetBottom || 0);
-      const top = EDGE_PAD + (this.infoHeight || 0), bot = bottom - EDGE_PAD;
+      const radius = this.edgeRadius, pad = this.edgePad, sideGap = radius + 3;
+      const top = pad + (this.infoHeight || 0), bot = bottom - pad;
       // When panned, place arrows from the frame centre but keep their bearings relative to the player.
       const cx = this.opts.follow ? from.x : W / 2, cy = this.opts.follow ? from.y : (top + bot) / 2;
       const cands = [];
@@ -1064,7 +1096,7 @@
       // text (the text is always on the inner side); one that would touch another is moved along
       // the frame, round a corner if need be, to the nearest free place. It keeps pointing the true
       // way, since it is turned by the bearing and not by where it sits.
-      const fx0 = EDGE_PAD, fy0 = top, fx1 = W - EDGE_PAD, fy1 = bot, fw = fx1 - fx0, fh = fy1 - fy0;
+      const fx0 = pad, fy0 = top, fx1 = W - pad, fy1 = bot, fw = fx1 - fx0, fh = fy1 - fy0;
       if (fw < 30 || fh < 30) return;
       const per = 2 * (fw + fh);
       const at = (q) => { // a point of the frame, clockwise from its top left corner
@@ -1076,12 +1108,13 @@
       };
       const boxAt = (p, lw) => {
         if (p.edge === 'top' || p.edge === 'bottom') {
-          const half = Math.max(9, lw / 2), c = clamp(p.x, Math.min(half + 2, W / 2), Math.max(W - half - 2, W / 2)); // the text stays inside the window
-          const b = { x0: Math.min(c - half, p.x - 9), x1: Math.max(c + half, p.x + 9), lx: c - p.x };
-          if (p.edge === 'top') { b.y0 = p.y - 9; b.y1 = p.y + 21; } else { b.y0 = p.y - 21; b.y1 = p.y + 9; }
+          const half = Math.max(radius, lw / 2), c = clamp(p.x, Math.min(half + 2, W / 2), Math.max(W - half - 2, W / 2)); // the text stays inside the window
+          const b = { x0: Math.min(c - half, p.x - radius), x1: Math.max(c + half, p.x + radius), lx: c - p.x };
+          if (p.edge === 'top') { b.y0 = p.y - radius; b.y1 = p.y + radius + 12; } else { b.y0 = p.y - radius - 12; b.y1 = p.y + radius; }
           return b;
         }
-        return p.edge === 'left' ? { x0: p.x - 9, x1: p.x + 12 + lw, y0: p.y - 9, y1: p.y + 9 } : { x0: p.x - 12 - lw, x1: p.x + 9, y0: p.y - 9, y1: p.y + 9 };
+        return p.edge === 'left' ? { x0: p.x - radius, x1: p.x + sideGap + lw, y0: p.y - radius, y1: p.y + radius }
+          : { x0: p.x - sideGap - lw, x1: p.x + radius, y0: p.y - radius, y1: p.y + radius };
       };
       const free = (b) => !placed.some((q) => b.x0 < q.x1 + 3 && b.x1 > q.x0 - 3 && b.y0 < q.y1 + 2 && b.y1 > q.y0 - 2);
       if (!this.edgeCtx) { this.edgeCtx = document.createElement('canvas').getContext('2d'); this.edgeCtx.font = '700 9px ' + FONT; }
@@ -1111,10 +1144,10 @@
           }
         }
         if (!spot && isExit) {
-          const b = MMFriends.nameBox({ x, y }, 21 + lw, W, bottom, placed, 18, true);
+          const b = MMFriends.nameBox({ x, y }, radius + sideGap + lw, W, bottom, placed, 2 * radius, true);
           if (b) {
             const left = b.x0 + b.x1 < W;
-            const p = { x: left ? b.x0 + 9 : b.x1 - 9, y: b.y0 + 9, edge: left ? 'left' : 'right' };
+            const p = { x: left ? b.x0 + radius : b.x1 - radius, y: b.y0 + radius, edge: left ? 'left' : 'right' };
             spot = { p, b };
           }
         }
@@ -1137,9 +1170,9 @@
         // the text: the game's number for an exit, and the metres, on the inner side of the arrow
         const dist = el('span', null, isExit ? '' : text);
         if (isExit) { dist.appendChild(el('b', null, 'EX' + c.it.ex)); dist.append(' ' + metres); }
-        dist.style.transform = p.edge === 'top' ? 'translate(calc(-50% + ' + Math.round(spot.b.lx) + 'px), 9px)'
-          : p.edge === 'bottom' ? 'translate(calc(-50% + ' + Math.round(spot.b.lx) + 'px), -20px)'
-          : p.edge === 'left' ? 'translate(12px, -50%)' : 'translate(calc(-100% - 12px), -50%)';
+        dist.style.transform = p.edge === 'top' ? 'translate(calc(-50% + ' + Math.round(spot.b.lx) + 'px), ' + radius + 'px)'
+          : p.edge === 'bottom' ? 'translate(calc(-50% + ' + Math.round(spot.b.lx) + 'px), -' + (radius + 11) + 'px)'
+          : p.edge === 'left' ? 'translate(' + sideGap + 'px, -50%)' : 'translate(calc(-100% - ' + sideGap + 'px), -50%)';
         e.append(arrow, dist);
         this.edgesEl.appendChild(e);
       }
@@ -1194,6 +1227,9 @@
       root.addEventListener('mouseleave', () => { if (this.hooks.onHover) this.hooks.onHover(null); });
     }
   }
+
+  // Full size, as in style.css, until sizeMarkers() finds a small view.
+  Object.assign(MapView.prototype, { iconScale: 1, glyphScale: 1, labelScale: 1 });
 
   window.MMMapView = MapView;
 })();

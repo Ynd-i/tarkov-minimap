@@ -861,6 +861,8 @@ to update your position. The reminder works even if you hide the raid clock.
 
 The mouse wheel zooms only when the pointer was really moved over the window, never while the game
 has the mouse (otherwise wheel turns meant for the game zoom the map out).
+In a small window, markers and edge arrows shrink automatically so you can see more of the map.
+Zooming in restores their usual size. Names and route numbers shrink less to stay readable.
 Yellow diamonds are quest places, green dots your exits as a PMC, orange Scav exits, blue co-op
 exits, violet squares transits; a hollow dot is an exit that needs something. Arrows on the window edge point to quest places outside the view, with the
 distance in metres. A small triangle next to a marker means it is on a floor above or below you.
