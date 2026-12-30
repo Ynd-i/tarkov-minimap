@@ -360,13 +360,15 @@ test('a numbered exit clears a crowded edge instead of covering an arrow', () =>
 
 function edgeElement() {
   return {
-    textContent: '', style: { setProperty() {} }, classList: { add() {}, toggle() {} }, setAttribute() {},
-    appendChild(child) { this.append(child); },
-    append(...parts) { for (const part of parts) this.textContent += part.textContent ?? part; },
+    children: [], style: { setProperty() {} }, classList: { add() {}, toggle() {} }, setAttribute() {},
+    get textContent() { return this.children.map(child => child.textContent ?? child).join(''); },
+    set textContent(text) { this.children = text ? [text] : []; },
+    appendChild(child) { this.children.push(child); },
+    append(...parts) { this.children.push(...parts); },
   };
 }
 
-test('squad tags and numbered exits switch to arrows outside the inset frame', () => {
+function edgeView() {
   const view = Object.create(window.MMMapView.prototype);
   const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
   const gate = { kind: 'extract', ex: 2, lbl, lblW: 28 };
@@ -383,6 +385,11 @@ test('squad tags and numbered exits switch to arrows outside the inset frame', (
     if (arrows) assert.match(view.edgesEl.textContent, /^K4 56s agoEX2 \d+$/);
     else assert.equal(view.edgesEl.textContent, '');
   }
+  return { view, gate, lbl, check };
+}
+
+test('squad tags and numbered exits switch to arrows outside the inset frame', () => {
+  const { view, gate, lbl, check } = edgeView();
   check(4.9, 3.3, 235, 24, true);
   check(15, 32, 225, 209, false);
   check(14, 120, 226, 120, true);
@@ -402,6 +409,32 @@ test('squad tags and numbered exits switch to arrows outside the inset frame', (
     assert.equal(view.edgesEl.textContent, '', kind);
     assert.equal(lbl['mm-hide'], false, kind);
   }
+});
+
+test('panning the player to the edge keeps visible squad tags and exit numbers on the map', () => {
+  const { view, check } = edgeView();
+  view.player = { x: 7, z: 198 };
+  check(11, 45, 9, 135, false);
+  view.player = { x: 15, z: 120 };
+  check(13, 120, 9, 135, false);
+  view.player = { x: 120, z: 120 };
+  check(13, 120, 9, 135, true);
+});
+
+test('panned arrows point from the player to an offscreen friend and an exit under the clock', () => {
+  const { view, check } = edgeView();
+  view.player = { x: -34, z: 10 };
+  check(-14, 10, 90, 10, true);
+  const [friend, exit] = view.edgesEl.children;
+  assert.equal(friend.children[0].style.transform, 'rotate(0deg)');
+  assert.equal(exit.children[0].style.transform, 'rotate(0deg)');
+  assert.equal(friend.style.left, '15px');
+  assert.ok(parseFloat(friend.style.top) > 32, 'the arrow clears the corner where the player would be clamped');
+
+  view.avoid = { x0: 5, x1: 142, y0: 103, y1: 210 };
+  view.player = { x: -34, z: 120.5 };
+  check(120, 120.5, 90, 10, true); // the exit panel covers a friend at the centre of the frame
+  assert.equal(view.edgesEl.children[0].children[0].style.transform, 'rotate(0deg)');
 });
 
 test('a solo pan reveals an exit and moves an obscured number to the edge only once', () => {
