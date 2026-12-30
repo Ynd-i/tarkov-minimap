@@ -215,11 +215,11 @@ $repo = (Resolve-Path .).Path
 
 The test checks hidden startup, opacity, click-through, shortcut registration,
 single-instance restore, keyboard handling and placement after a monitor
-disappears. The walkthrough saves 32 client images and corresponding JSON
+disappears. The walkthrough saves 33 client images and corresponding JSON
 snapshots in its temporary folder. It checks both graphics adapters, canceled
 drags, queued input, map and quest controls, squad markers, and the alert
 border over both full-height panels. It also verifies keyboard access to all
-four settings tabs, manual screenshot selection, whole-map fitting and the
+four settings tabs, zoom while a panel is open, manual screenshot selection, whole-map fitting and the
 size of the player at two zoom levels in a 240 × 240 window.
 
 From the repository root, `cargo test --locked --manifest-path desktop/Cargo.toml`

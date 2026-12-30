@@ -591,6 +591,94 @@ fn screenshot_controls_show_live_keys_conflicts_and_manual_or_automatic_state() 
 }
 
 #[test]
+fn live_key_changes_cannot_activate_recycling_or_automatic_input_by_index() {
+    let mut s = data();
+    s["settings"]["autoShot"] = false.into();
+    s["settings"]["trashScreenshots"] = false.into();
+    s["status"]["autoShot"] =
+        json!({"on":false, "key":"F12", "keys":["F12","Print"], "state":"off"});
+    let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Advanced");
+    click(&mut m, &s, "Screenshots");
+    click(&mut m, &s, "Automatic screenshots");
+    frame(&mut m, &s, ROOM);
+    let before = m.focus.unwrap();
+
+    // Removing the selector shifts the automatic input toggle onto the
+    // former index of its heading. Enter must still collapse the group.
+    s["status"]["autoShot"]["keys"] = json!(["F12"]);
+    frame(&mut m, &s, ROOM);
+    assert_eq!(m.focus, Some(before - 1));
+    assert!(matches!(m.controls[before].op, Op::Run(Action::Set(ref k, _)) if k == "autoShot"));
+    assert!(key(&mut m, "Enter").is_empty());
+    assert!(!m.toggled_groups.contains("Automatic screenshots"));
+
+    for refresh_before_dismiss in [true, false] {
+        s["status"]["autoShot"]["keys"] = json!(["F12", "Print"]);
+        click(&mut m, &s, "Screenshot key");
+        frame(&mut m, &s, ROOM);
+        assert!(key(&mut m, "Escape").is_empty());
+        if refresh_before_dismiss {
+            frame(&mut m, &s, ROOM);
+            assert!(matches!(m.controls[m.focus.unwrap()].op, Op::Select(_)));
+        }
+        // The chooser is closed. Losing a key before or after focus is
+        // restored must never transfer it to the Recycle Bin switch.
+        s["status"]["autoShot"]["keys"] = json!(["F12"]);
+        frame(&mut m, &s, ROOM);
+        assert!(m.focus.is_none());
+        assert!(key(&mut m, "Enter").is_empty());
+    }
+}
+
+#[test]
+fn a_shifted_open_dropdown_returns_to_the_same_control() {
+    let mut s = data();
+    s["settings"]["autoShot"] = true.into();
+    s["status"]["autoShot"] = json!({"on":true,"key":"F12","keys":["F12"],"state":"waiting"});
+    let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Advanced");
+    click(&mut m, &s, "Screenshots");
+    click(&mut m, &s, "Automatic screenshots");
+    click(&mut m, &s, "At most");
+    frame(&mut m, &s, ROOM);
+    s["status"]["autoShot"]["keys"] = json!(["F12", "Print"]);
+    frame(&mut m, &s, ROOM);
+    assert!(m.dropdown.is_some());
+    assert!(key(&mut m, "Escape").is_empty());
+    frame(&mut m, &s, ROOM);
+    assert!(matches!(&m.controls[m.focus.unwrap()].op, Op::Select(list)
+        if matches!(&list[0].action, Action::Set(k, _) if k == "autoShotSeconds")));
+}
+
+#[test]
+fn map_shortcuts_leave_text_editors_shortcut_recorders_and_pickers_alone() {
+    let s = data();
+    let mut m = panel(Panel::Settings);
+    frame(&mut m, &s, ROOM);
+    assert!(m.allows_map_zoom());
+    click(&mut m, &s, "Raid view");
+    assert!(!m.allows_map_zoom());
+    key(&mut m, "Escape");
+    frame(&mut m, &s, ROOM);
+    assert!(!m.allows_map_zoom());
+    click(&mut m, &s, "Friends");
+    assert!(m.allows_map_zoom());
+    click(&mut m, &s, "My name for the others");
+    assert!(!m.allows_map_zoom());
+    click(&mut m, &s, "UI");
+    click(&mut m, &s, "Hotkeys");
+    click(&mut m, &s, "Zoom in");
+    assert!(!m.allows_map_zoom());
+    assert_eq!(
+        key(&mut m, "NumpadAdd"),
+        vec![Action::Set("hotkeys.zoomIn".into(), json!("numadd"))]
+    );
+    m.close();
+    assert!(m.allows_map_zoom());
+}
+
+#[test]
 fn friends_explain_why_positions_are_missing_even_when_browsing_another_map() {
     let mut s = data();
     let mut m = panel(Panel::Settings);
@@ -956,11 +1044,17 @@ fn hotkeys_require_modifiers_except_function_keys_and_numpad() {
     click(&mut m, &s, "Hotkeys");
     click(&mut m, &s, "Lock / unlock");
     assert!(key(&mut m, "Tab").is_empty());
-    assert!(m.hotkey.is_none());
+    assert_eq!(m.hotkey, Some("zoomIn"));
     assert!(matches!(
         m.controls[m.focus.unwrap()].op,
         Op::Hotkey("zoomIn")
     ));
+    assert_eq!(
+        key(&mut m, "F12"),
+        vec![Action::Set("hotkeys.zoomIn".into(), json!("F12"))]
+    );
+    assert!(m.key("Tab", false, false, true).is_empty());
+    assert_eq!(m.hotkey, Some("lock"));
     click(&mut m, &s, "Lock / unlock");
     assert!(key(&mut m, "KeyA").is_empty());
     assert!(key(&mut m, "Digit5").is_empty());

@@ -22,6 +22,9 @@ $steps=@'
   {"type":"capture","name":"preferences"},
   {"type":"click","x":310,"y":116},
   {"type":"capture","name":"overview"},
+  {"type":"key","vk":187},
+  {"type":"capture","name":"panelZoom"},
+  {"type":"key","vk":189},
   {"type":"click","x":43,"y":186},
   {"type":"key","vk":187},
   {"type":"capture","name":"manual"},
@@ -119,6 +122,7 @@ if ($states.opening.items -ne 56 -or $states.opening.exits.Count -ne 13 -or $sta
 if ($states.menu.panel -ne 'Map' -or $states.menu.panelHits.title -notcontains 'Factory') {throw 'Missing map menu'}
 if ($states.preferences.panelHits.title -notcontains 'Auto zoom' -or $states.overview.panelHits.title -notcontains 'Fit map now') {throw 'Missing automatic zoom controls'}
 if (!$states.overview.hud.overview -or $states.overview.following -or $states.overview.camera.theta -ne 0) {throw 'Auto zoom off did not switch to a stationary map'}
+if ($states.panelZoom.camera.scale -le $states.overview.camera.scale -or $states.panelZoom.panel -ne 'Settings') {throw 'Settings swallowed keyboard zoom'}
 if ($states.manual.panel -or $states.manual.camera.scale -le $states.overview.camera.scale -or $states.fitted.panel -or
     [math]::Abs($states.fitted.camera.scale - $states.overview.camera.scale) -gt 0.000001) {throw 'Manual zoom or refit failed'}
 if (!$states.mapOptions.following -or $states.mapOptions.panel -ne 'Settings' -or $states.mapOptions.hud.overview) {throw 'Returning to settings lost focus or zoom preference'}

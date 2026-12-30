@@ -118,7 +118,7 @@ impl SettingsTab {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Choice {
     label: String,
     on: bool,
@@ -138,11 +138,7 @@ impl Choice {
 #[derive(Debug)]
 enum Dropdown {
     Map,
-    Choices {
-        choices: Vec<Choice>,
-        anchor: Rect,
-        source: usize,
-    },
+    Choices(Vec<Choice>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +149,7 @@ enum Field {
     Seconds { mode: String, id: String },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Op {
     Run(Action),
     Tab(Tab),
@@ -176,6 +172,24 @@ enum Op {
 }
 
 impl Op {
+    // A setting's value can change while the same control retains focus.
+    // Distinguish the target from its value, including the selected option.
+    fn same_control(&self, next: &Self) -> bool {
+        match (self, next) {
+            (
+                Self::Run(Action::Set(a, Value::Bool(_))),
+                Self::Run(Action::Set(b, Value::Bool(_))),
+            ) => a == b,
+            (Self::Input(a, _), Self::Input(b, _)) => a == b,
+            (Self::QuestActive(a, _), Self::QuestActive(b, _)) => a == b,
+            (Self::Opacity(_), Self::Opacity(_)) => true,
+            (Self::Select(a), Self::Select(b)) => {
+                a.iter().map(|c| &c.action).eq(b.iter().map(|c| &c.action))
+            }
+            _ => self == next,
+        }
+    }
+
     fn command(name: &'static str, args: Value) -> Self {
         Self::Run(Action::Command(name, args))
     }
@@ -209,6 +223,8 @@ pub struct Panels {
     editor: Option<Editor>,
     hotkey: Option<&'static str>,
     dropdown: Option<Dropdown>,
+    // Until the frame after a menu closes, its underlying controls are absent.
+    restore_focus: Option<Op>,
     focus: Option<usize>,
     drag: Option<Drag>,
     scroll: [f64; 5],
@@ -266,6 +282,7 @@ impl Panels {
 
     fn reset_focus(&mut self) {
         self.focus = None;
+        self.restore_focus = None;
         self.controls.clear();
         self.drag = None;
         self.scrollbar = Scrollbar::default();
@@ -302,6 +319,35 @@ impl Panels {
         }
     }
 
+    fn reconcile_focus(&mut self, controls: &[Control]) {
+        if let Some(edit) = &self.editor {
+            self.focus = controls
+                .iter()
+                .position(|c| matches!(&c.op, Op::Input(field, _) if *field == edit.field));
+            if self.focus.is_none() {
+                // Progress can remove an objective, or a log event can switch
+                // to another character with the same objective.
+                self.editor = None;
+            }
+        } else if let Some(target) = self
+            .restore_focus
+            .as_ref()
+            .or_else(|| self.focus.and_then(|i| self.controls.get(i)).map(|c| &c.op))
+        {
+            let same = |c: &Control| c.op.same_control(target);
+            self.focus = self
+                .focus
+                .filter(|&i| controls.get(i).is_some_and(same))
+                .or_else(|| controls.iter().position(same));
+        } else {
+            self.focus = self.focus.filter(|&i| i < controls.len());
+        }
+        self.restore_focus = None;
+        if self.focus.is_none() {
+            self.hotkey = None;
+        }
+    }
+
     /// Supply the same state as MapView, plus index (all quests), plan
     /// (ranked maps) and planRoute if route_key() differs from map.key.
     pub fn frame(
@@ -330,53 +376,30 @@ impl Panels {
         if state["status"]["party"]["on"] == true {
             self.code.clear();
         }
-        // Control.ini can change while the chooser is open. Never offer an
-        // old key after the game has removed it from the screenshot action.
-        if let Some(Dropdown::Choices { choices, .. }) = &self.dropdown {
-            if matches!(choices.first().map(|c| &c.action), Some(Action::Set(key, _)) if key == "autoShotKey")
-            {
-                let keys = array(&state["status"]["autoShot"]["keys"]);
-                if !choices
-                    .iter()
-                    .map(|c| c.label.as_str())
-                    .eq(keys.iter().map(text))
-                {
-                    self.dropdown = None;
-                    self.menu_scroll = 0.;
-                    self.reset_focus();
-                }
-            }
-        }
         if hover != self.hover {
             self.hover_since = now;
             self.hover = hover;
         }
-        // A shorter list or a larger window can put a saved offset beyond
-        // the end. Reflow once in that case, before publishing any hits.
+        // A live update can insert or remove rows. Keep focus on the same
+        // action, then paint its new highlight before publishing any hits.
         let mut wraps = std::mem::take(&mut self.wraps);
         let mut page = Ui::render(self, state, view, size, now, &mut measure, &mut wraps);
-        if *self.offset() != page.scrollbar.offset {
+        let previous = self.focus;
+        if page.stale_choices {
+            self.dropdown = None;
+            self.menu_scroll = 0.;
+            self.reset_focus();
+        } else {
+            self.reconcile_focus(&page.controls);
+        }
+        if page.stale_choices || previous != self.focus || *self.offset() != page.scrollbar.offset {
             *self.offset() = page.scrollbar.offset;
             page = Ui::render(self, state, view, size, now, &mut measure, &mut wraps);
         }
         self.wraps = wraps;
         self.controls = page.controls;
-        if let Some(edit) = &self.editor {
-            self.focus = self
-                .controls
-                .iter()
-                .position(|c| matches!(&c.op, Op::Input(field, _) if *field == edit.field));
-            if self.focus.is_none() {
-                // Progress can remove an objective, or a log event can switch
-                // to another character with the same objective.
-                self.editor = None;
-            }
-        }
         self.scrollbar = page.scrollbar;
         self.bounds = page.bounds;
-        if self.focus.is_some_and(|i| i >= self.controls.len()) {
-            self.focus = None;
-        }
         page.frame
     }
 }

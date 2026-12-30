@@ -162,6 +162,17 @@ impl Panels {
         self.editor.is_some()
     }
 
+    /// Text entry, shortcut recording and pickers own any + or - key.
+    pub fn allows_map_zoom(&self) -> bool {
+        self.editor.is_none()
+            && self.hotkey.is_none()
+            && self.dropdown.is_none()
+            && !matches!(
+                self.focus.and_then(|i| self.controls.get(i)).map(|c| &c.op),
+                Some(Op::Input(..) | Op::Select(_))
+            )
+    }
+
     pub(crate) fn blur(&mut self) -> Vec<Action> {
         self.hotkey = None;
         let Some(editor) = self.editor.take() else {
@@ -185,8 +196,8 @@ impl Panels {
     fn dismiss_dropdown(&mut self) {
         if let Some(menu) = self.dropdown.take() {
             self.reset_focus();
-            if let Dropdown::Choices { source, .. } = menu {
-                self.focus = Some(source);
+            if let Dropdown::Choices(choices) = menu {
+                self.restore_focus = Some(Op::Select(choices));
             }
             self.menu_scroll = 0.;
         }
@@ -264,11 +275,7 @@ impl Panels {
             Op::Close => effects.extend(self.close()),
             Op::Select(choices) => {
                 let selected = choices.iter().position(|c| c.on);
-                self.dropdown = Some(Dropdown::Choices {
-                    choices,
-                    anchor: rect,
-                    source: index,
-                });
+                self.dropdown = Some(Dropdown::Choices(choices));
                 self.reset_focus();
                 self.focus = selected;
                 self.menu_scroll = 0.;
@@ -411,7 +418,7 @@ impl Panels {
             return vec![];
         };
         self.focus = Some(i);
-        let edit = tab && matches!(c.op, Op::Input(..));
+        let edit = tab && matches!(c.op, Op::Input(..) | Op::Hotkey(_));
         if c.body {
             let viewport = self.scrollbar.viewport;
             let dy = if c.rect.y0 < viewport.y0 || c.rect.height() > viewport.height() {
@@ -473,7 +480,7 @@ impl Panels {
             if self.editor.take().is_some() {
                 return vec![];
             }
-            if matches!(self.dropdown, Some(Dropdown::Choices { .. })) {
+            if matches!(self.dropdown, Some(Dropdown::Choices(_))) {
                 self.dismiss_dropdown();
                 return vec![];
             }

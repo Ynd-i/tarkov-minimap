@@ -54,6 +54,7 @@ pub(super) struct Scrollbar {
 pub(super) struct Page {
     pub frame: PanelFrame,
     pub controls: Vec<Control>,
+    pub stale_choices: bool,
     pub scrollbar: Scrollbar,
     pub bounds: Rect,
 }
@@ -143,15 +144,27 @@ impl<'a> Ui<'a> {
                 }
                 ui.finish_body();
                 if let Some(menu) = &model.dropdown {
+                    // Control.ini or the raid can change the available choices
+                    // while the list is open. Resolve its current anchor too.
+                    let anchor = match menu {
+                        Dropdown::Map => None,
+                        Dropdown::Choices(choices) => {
+                            let Some(source) = ui.page.controls.iter().find(
+                                |c| matches!(&c.op, Op::Select(current) if current == choices),
+                            ) else {
+                                ui.page.stale_choices = true;
+                                return ui.page;
+                            };
+                            Some(source.rect)
+                        }
+                    };
                     ui.overlay = true;
                     ui.page.controls.clear();
                     ui.page.frame.hits.clear();
                     ui.tip = None;
                     match menu {
                         Dropdown::Map => ui.map_menu(),
-                        Dropdown::Choices {
-                            choices, anchor, ..
-                        } => ui.choices(choices, Some(*anchor), ""),
+                        Dropdown::Choices(choices) => ui.choices(choices, anchor, ""),
                     }
                 }
             }

@@ -499,7 +499,9 @@ impl App<'_> {
                 self.redraw = true;
             }
             Event::Key(vk, ctrl, alt, shift) => {
-                if self.panels.open().is_some() {
+                if self.panels.open().is_some()
+                    && !(matches!(vk, 187 | 107 | 189 | 109) && self.panels.allows_map_zoom())
+                {
                     let actions = self.panels.key(&keys::code(vk), ctrl, alt, shift);
                     self.actions(actions);
                 } else {
