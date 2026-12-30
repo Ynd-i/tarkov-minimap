@@ -373,7 +373,7 @@ function edgeView() {
   const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
   const gate = { kind: 'extract', ex: 2, lbl, lblW: 28 };
   const friend = { name: { style: {} }, label: 'K4 Kai 56s ago', labelWidth: 75, edge: 'K4 56s ago', shortWidth: 45 };
-  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: { show: {} }, def: {},
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: { follow: true, show: {} }, def: {},
     player: { x: 120, z: 120 }, friends: [friend], items: [gate], proj: { project: (x, z) => [x, z] },
     toScreen: (x, y) => ({ x, y }), edgesEl: edgeElement(), edgeCtx: { measureText: () => ({ width: 45 }) } });
   view.infoHeight = 17; view.infoWidth = 199; view.insetBottom = 16;
@@ -413,16 +413,43 @@ test('squad tags and numbered exits switch to arrows outside the inset frame', (
 
 test('panning the player to the edge keeps visible squad tags and exit numbers on the map', () => {
   const { view, check } = edgeView();
+  view.opts.follow = false;
   view.player = { x: 7, z: 198 };
   check(11, 45, 9, 135, false);
   view.player = { x: 15, z: 120 };
   check(13, 120, 9, 135, false);
+  view.opts.follow = true;
   view.player = { x: 120, z: 120 };
   check(13, 120, 9, 135, true);
 });
 
+test('panning one pixel inside the frame keeps the visible name and exit number beside their dots', () => {
+  const { view, check } = edgeView();
+  view.opts.follow = false;
+  view.player = { x: 16, z: 190 };
+  check(2, 133, 1, 45, false);
+  assert.equal(view.friends[0].name.textContent, 'K4 Kai 56s ago');
+});
+
+test('panned offscreen arrows clear the player and stay near their markers', () => {
+  const { view, check } = edgeView();
+  view.opts.follow = false;
+  view.player = { x: 16, z: 120.5 };
+  check(-22, 120.5, -22, 35, true);
+  const [friend, exit] = view.edgesEl.children;
+  assert.equal(friend.children[0].style.transform, 'rotate(180deg)');
+  assert.equal(friend.style.left, '15px');
+  assert.ok(Math.abs(parseFloat(friend.style.top) - 120.5) >= 18, 'the arrow overlaps the player');
+  const y = parseFloat(exit.style.top);
+  assert.ok(Math.abs(y - 35) < Math.abs(y - 120.5), 'the exit arrow belongs closer to the exit than the player');
+  view.player = { x: 120, z: 120.5 };
+  check(-22, 120.5, -22, 35, true);
+  assert.equal(view.edgesEl.children[0].style.top, '120.5px');
+});
+
 test('panned arrows point from the player to an offscreen friend and an exit under the clock', () => {
   const { view, check } = edgeView();
+  view.opts.follow = false;
   view.player = { x: -34, z: 10 };
   check(-14, 10, 90, 10, true);
   const [friend, exit] = view.edgesEl.children;
