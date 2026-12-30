@@ -243,7 +243,7 @@ function inspect(dir, measured = false) {
   assert.equal(trial.samplerExit, 0);
   // The original 0.1.7 kit predates recording the reference revision.
   const reference = trial.reference ?? 'b1d1b54';
-  assert(['b1d1b54', 'b11eb99'].includes(reference), 'Unexpected reference revision');
+  assert(['b1d1b54', 'b11eb99', 'c93187d'].includes(reference), 'Unexpected reference revision');
   const timeline = readEvents(dir);
   checkSchedule(timeline, measured);
   const engine = checkApplication(dir, platform, timeline);

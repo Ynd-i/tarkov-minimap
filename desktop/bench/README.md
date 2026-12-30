@@ -1,6 +1,25 @@
 # Windows desktop comparison
 
-This offline test compares the 0.1.8 Rust client with the packaged Electron 45.8.2 client from `b11eb99`. Both run as x64 applications on the same Windows 11 ARM desktop. Use the original Parallels configuration with six virtual processors, 6,144 MiB RAM, 100% display scaling, Direct3D 11 hardware support and the Windows Process V2 and GPU Engine counters. Keep the desktop signed in and the top-right corner unobscured. The test needs neither Tarkov nor a personal profile.
+This offline test compares the 0.1.8 Rust client with the packaged Electron 45.8.2 client from `c93187d`. Both run as x64 applications on the same Windows 11 ARM desktop. Use the original Parallels configuration with six virtual processors, 6,144 MiB RAM, 100% display scaling, Direct3D 11 hardware support and the Windows Process V2 and GPU Engine counters. Keep the desktop signed in and the top-right corner unobscured. The test needs neither Tarkov nor a personal profile.
+
+## Version 0.1.8 before the additional zoom controls
+
+Rust `ba98a1b` and Electron `b11eb99` completed three Rust-first and three
+Electron-first pairs. Each included the overhang guidance change. The
+independent check reproduced all 48 phase summaries. These are medians,
+with RAM measured across the app's private resident pages and CPU measured
+across the six virtual processors. GPU is the app's busiest engine.
+
+| Phase | Rust MiB | Electron MiB | Rust CPU | Electron CPU | Rust GPU | Electron GPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Tray after movement | 19.7 | 177.4 | 0.07% | 0.83% | No context | 0.10% |
+| Visible, stationary | 26.7 | 151.3 | 0.09% | 0.26% | 0.00% | 0.00% |
+| Moving, fixed zoom | 26.9 | 173.3 | 0.95% | 6.89% | 1.91% | 0.76% |
+| Moving, indoor zoom | 29.7 | 212.2 | 0.98% | 7.74% | 1.77% | 1.73% |
+
+Moving at fixed zoom cost more GPU in all six native trials. With indoor
+zoom each app used less GPU in three pairs. Electron's GPU readings ranged
+from 0.97% to 3.66%, so the small median difference is inconclusive.
 
 ## Version 0.1.7 results from December 30, 2026
 
@@ -108,10 +127,11 @@ The kit contains the client, the independent sampler, the harness, public map da
 
 ## Run on Windows
 
-Copy `desktop-kit.zip` and `Tarkov-Minimap-0.1.8-win-x64-b11eb99.zip` into a transfer folder. Run PowerShell there. Verify the kit hash against the host output. The launcher requires a space-free path directly under `TEMP`. It refuses to overwrite an existing trial. Only the disposable Electron copy has its package entry changed. The driver loads the original main process after the launcher checks the package version and the hashes of the main process, renderer, map view and four geometry sources.
+Copy `desktop-kit.zip` and `Tarkov-Minimap-0.1.8-win-x64-c93187d.zip` into a transfer folder. Run PowerShell there. Verify the kit hash against the host output. The launcher requires a space-free path directly under `TEMP`. It refuses to overwrite an existing trial. Only the disposable Electron copy has its package entry changed. The driver loads the original main process after the launcher checks the package version and the hashes of the main process, renderer, zoom, screenshot, motion, settings and geometry sources.
 
 The reference was built with `scripts/package.js` on Windows from the shipping
-files at `b11eb99`. Electron 45.8.2 x64 from the 0.1.7 comparison ran the
+files at `c93187d` from `feat/zoom-markers-capture`. The version is still
+0.1.8. Electron 45.8.2 x64 from the 0.1.7 comparison ran the
 script in Node mode and supplied the runtime. The script compiled the three
 C# helpers from source. For a fresh reproduction, keep a separate copy of
 the ZIP, record its SHA-256 and use that value in the check below. Rebuilding
@@ -120,9 +140,9 @@ can change ZIP timestamps.
 ```powershell
 $ErrorActionPreference = 'Stop'
 $kit = (Resolve-Path '.\desktop-kit.zip').Path
-$release = (Resolve-Path '.\Tarkov-Minimap-0.1.8-win-x64-b11eb99.zip').Path
+$release = (Resolve-Path '.\Tarkov-Minimap-0.1.8-win-x64-c93187d.zip').Path
 (Get-FileHash -LiteralPath $kit).Hash
-if ((Get-FileHash -LiteralPath $release).Hash -ne '43449e58b679f0129832e0043bb5627f926bde78aaddeff7de50afa3bb6d5041') {
+if ((Get-FileHash -LiteralPath $release).Hash -ne '19201d7850a256bc58870bcc3b7a2383fc99657700d88383184e3186ab1dfa36') {
     throw 'Unexpected Electron ZIP'
 }
 $dir = Join-Path $env:TEMP ('MM-Rust-D2D-' + [Guid]::NewGuid().ToString('N'))
@@ -195,16 +215,20 @@ $repo = (Resolve-Path .).Path
 
 The test checks hidden startup, opacity, click-through, shortcut registration,
 single-instance restore, keyboard handling and placement after a monitor
-disappears. The walkthrough saves 25 client images and corresponding JSON
+disappears. The walkthrough saves 32 client images and corresponding JSON
 snapshots in its temporary folder. It checks both graphics adapters, canceled
 drags, queued input, map and quest controls, squad markers, and the alert
-border over both full-height panels.
+border over both full-height panels. It also verifies keyboard access to all
+four settings tabs, manual screenshot selection, whole-map fitting and the
+size of the player at two zoom levels in a 240 × 240 window.
 
 From the repository root, `cargo test --locked --manifest-path desktop/Cargo.toml`
 runs the portable tests plus platform tests on Windows. The separate
 `cargo test --locked --manifest-path desktop/Cargo.toml --test compatibility -- --ignored`
 uses Node.js to replay the same session through the original Electron handlers.
 Set `TARKOV_TEST_MAPDATA` to the clean public map cache to include map variants.
+For a separate Electron revision, set `TARKOV_TEST_ELECTRON_ROOT` to a trusted
+local checkout of that revision before running the compatibility test.
 Run `cargo test --locked --manifest-path desktop/Cargo.toml --lib compare_overhead_with_javascript -- --ignored`
 to check 864 combinations of camera height, ledge shape, edge continuity and
 orientation against the 0.1.8 JavaScript tracking functions.

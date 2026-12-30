@@ -91,7 +91,7 @@ async function run(win) {
   }
   await motion('pan');
   await wait(500);
-  await exec('(async()=>{const {S,onEvent}=window.__mm;await onEvent({type:"player",player:'+JSON.stringify(init.debug.player)+',trail:[]});await onEvent({type:"settings",settings:{...S.settings,indoorZoom:true}});return true;})()');
+  await exec('(async()=>{const {S,onEvent}=window.__mm;await onEvent({type:"player",player:'+JSON.stringify(init.debug.player)+',trail:[]});await onEvent({type:"settings",settings:{...S.settings,indoorZoom:true,outdoorZoom:true}});return true;})()');
   await wait(1200);
   await motion('move');
   assert.equal(blocked,0);

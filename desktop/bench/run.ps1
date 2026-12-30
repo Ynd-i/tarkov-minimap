@@ -41,18 +41,24 @@ function New-TestFolder([string]$Folder) {
 }
 function Get-TestTime([datetime]$When) { $When.ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture) }
 function Prepare-Electron {
-    if((Get-FileHash -LiteralPath "$app\main.js").Hash -ne 'D03339FE670A4AD9D85D3A68232397B0D4AEB27F9A2590C89C8EDB0457CD3316'){throw 'unexpected Electron source'}
-    if((Get-FileHash -LiteralPath "$app\renderer\mapview.js").Hash -ne '5F3CB013EA727622336078461B33DF166B20772E22A8990EF02E10FB5EEF50FD'){throw 'unexpected renderer'}
-    if((Get-FileHash -LiteralPath "$app\renderer\app.js").Hash -ne '469300722E5DFF858461C276BE36E472BFE3C9544D8D5C309FC70235DB96665E'){throw 'unexpected window logic'}
-    $geometry=@{
+    $sources=@{
+        'main.js'='86748ecab6d9fbd18bfaab776f0d53fdacafc27aebae070b9e9b8c0be258ea5f'
+        'renderer\mapview.js'='e3247b35dac012723880235c968b94d55b1e170901179b77e991648d05ecd78a'
+        'renderer\app.js'='f19102a056ca95ffe34b8f8b6cb7109ef9dcb0bff2046d1b1991e807ffd88c7f'
+        'renderer\zoom.js'='0717e82d7d776b5a166b41c15f0e19147b0a0dac7df75f019c732126c4726510'
+        'renderer\index.html'='ec1602a9fe6474405ba721025caa074d934cf6eada3dda21abde4de37269b9a0'
+        'renderer\style.css'='ca260dd017bbc8f0a9b4b64ff4ef87a8189924ee43646baddf5973a6f73c2594'
+        'src\controls.js'='afc9a754c745e9debbb62e27b4bd0ce91791ce198233c9191fa0a5b4d8467884'
+        'src\motion.js'='3318988baff2eeeec90ddc69471551cd1eb075b966bb616d55424199fc17dba9'
+        'src\settings.js'='b49367e6f2213fdb7d1844c2bd7830b3a6d71f7754d0ebb1bde7d89137bf2123'
         'src\low-prop.js'='1eda0c8216807225e08c6b3298108acb7567be21fa0c96f63ba02b7fee4a08e4'
         'src\map-geometry.js'='404d2b8a3f301d4404087864eb7061f153eabbcaedd1db95790dc49396a86352'
         'src\overhead.js'='7aea863ed7f19f83740cb955a987399208bbf5e2c89960a473b8f146a52c13d1'
         'src\wall-assist.js'='487b9f4155b2b0d01737344e4887a63b597614f4cdf46bd822e643b72899f6bc'
     }
-    foreach ($source in $geometry.Keys) {
-        if((Get-FileHash -LiteralPath (Join-Path $app $source)).Hash -ne $geometry[$source]) {
-            throw "Unexpected 0.1.8 geometry source $source"
+    foreach ($source in $sources.Keys) {
+        if((Get-FileHash -LiteralPath (Join-Path $app $source)).Hash -ne $sources[$source]) {
+            throw "Unexpected 0.1.8 source $source"
         }
     }
     $pkg=Get-Content -LiteralPath "$app\package.json" -Raw | ConvertFrom-Json
@@ -123,7 +129,7 @@ function Invoke-MapTrial([string]$variant,[int]$n) {
     $events=Get-Content -LiteralPath "$dir\events.tsv"
     if($events[-1] -notmatch '\sdone\sok'){throw "Unfinished run: $id"}
     $trial=[ordered]@{
-        name=$id; mode=$Mode; appExit=$code; samplerExit=$meterCode; reference='b11eb99'
+        name=$id; mode=$Mode; appExit=$code; samplerExit=$meterCode; reference='c93187d'
         kit=(Get-FileHash -LiteralPath "$root\fingerprints.txt").Hash
     }
     Write-FixtureText "$dir\trial.json" ($trial | ConvertTo-Json)
