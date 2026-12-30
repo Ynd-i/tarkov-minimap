@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const scenario = $('scenario'), fields = $('fields'), time = $('time'), map = $('map');
-const model = $('model');
+const model = $('model'), closeup = $('closeup');
 const area = $('area');
 const selected = frame => model.value === 'baseline' ? { ...frame, ...frame.baseline } : frame;
 const colors = getComputedStyle(document.documentElement);
@@ -39,14 +39,11 @@ function redraw() {
   if (frames.length) drawMap(selected(frames[time.valueAsNumber]));
 }
 
-function drawMap(f) {
-  const w = map.clientWidth, h = map.clientHeight;
-  if (w <= 84 || h <= 104) return;
-  const scale = devicePixelRatio;
-  map.width = Math.round(w * scale);
-  map.height = Math.round(h * scale);
-  const c = map.getContext('2d');
-  c.scale(scale, scale);
+function viewPoints() {
+  if (closeup.checked) {
+    const frame = frames[time.valueAsNumber];
+    return [frame.actual, frame.estimate, frame.baseline.estimate];
+  }
 
   // Fit the whole take so the same grid stays in place during replay.
   const points = frames.flatMap(f => [f.actual, f.estimate, f.friend, f.marker, f.landing, f.prediction,
@@ -56,9 +53,23 @@ function drawMap(f) {
     points.push({ x: cx - 16, z: cz - 16 }, { x: cx + 16, z: cz + 16 });
   }
   for (const wall of [...walls, ...differentWalls]) points.push({ x: wall.x1, z: wall.z1 }, { x: wall.x2, z: wall.z2 });
+  return points;
+}
+
+function drawMap(f) {
+  const w = map.clientWidth, h = map.clientHeight;
+  if (w <= 84 || h <= 104) return;
+  const scale = devicePixelRatio;
+  map.width = Math.round(w * scale);
+  map.height = Math.round(h * scale);
+  const c = map.getContext('2d');
+  c.scale(scale, scale);
+
+  const points = viewPoints();
   const xs = points.map(p => p.x), zs = points.map(p => p.z);
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.max(...zs), bottom = Math.min(...zs);
-  const m = Math.min((w - 84) / Math.max(12, right - left), (h - 104) / Math.max(12, top - bottom));
+  const span = length => closeup.checked ? Math.max(5, length + 2) : Math.max(12, length);
+  const m = Math.min((w - 84) / span(right - left), (h - 104) / span(top - bottom));
   const X = x => w / 2 + (x - (left + right) / 2) * m;
   const Y = z => h / 2 - (z - (top + bottom) / 2) * m;
 
@@ -86,6 +97,12 @@ function drawMap(f) {
   c.fillText('↑ +Z', w - 16, 25);
   c.fillText(grid + ' m', w - 16, h - 24);
   c.fillRect(w - 16 - size, h - 17, size, 2);
+  if (model.value === 'mapped' && differentWalls.length) {
+    c.strokeStyle = color('estimate');
+    c.setLineDash([5, 3]);
+    for (const wall of differentWalls) c.strokeRect(X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m);
+    c.setLineDash([]);
+  }
   for (const wall of walls) {
     const rect = [X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m];
     c.fillStyle = layer ? '#e6d9ac' : '#334448';
@@ -103,12 +120,6 @@ function drawMap(f) {
     c.strokeStyle = '#e6d9ac';
     c.setLineDash([6, 5]);
     c.strokeRect(x - 16 * m, y - 16 * m, 32 * m, 32 * m);
-    c.setLineDash([]);
-  }
-  if (model.value === 'mapped' && differentWalls.length) {
-    c.strokeStyle = color('estimate');
-    c.setLineDash([5, 3]);
-    for (const wall of differentWalls) c.strokeRect(X(wall.x1), Y(wall.z2), (wall.x2 - wall.x1) * m, (wall.z2 - wall.z1) * m);
     c.setLineDash([]);
   }
 
@@ -281,6 +292,7 @@ function applyDefaults() {
 function describeScenario() {
   showTrackerSettings();
   scene = scenarios.find(s => s.id === scenario.value);
+  closeup.checked = scene.id === 'door';
   $('description').textContent = scene.description;
   layer = scene.map ? scene : null;
   drawing = null;
@@ -348,6 +360,7 @@ async function update(seek, file) {
 }
 
 time.oninput = () => { stop(); show(time.valueAsNumber); };
+closeup.onchange = redraw;
 $('drawing').onchange = redraw;
 area.onchange = $('scripted').onclick = () => {
   stop();

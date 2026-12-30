@@ -31,6 +31,7 @@ header, .row, #legend, #transport { display: flex; align-items: center; gap: 12p
 header { margin-bottom: 16px; }
 header svg { color: var(--actual); }
 header :is(h1, svg) { flex-shrink: 0; }
+header label { white-space: nowrap; cursor: pointer; }
 select { margin-left: 12px; max-width: 100%; }
 #error { margin-bottom: 12px; }
 #error, .blocked { color: var(--blocked); }
@@ -83,7 +84,7 @@ canvas { display: block; width: 100%; }
 #mapTools label:last-child { margin-left: auto; }
 #mapTools select, #mapTools button { width: auto; margin: 0; padding: 4px 7px; }
 #coords { font: 12px ui-monospace, monospace; }
-#drawing { accent-color: var(--actual); }
+#drawing, #closeup { accent-color: var(--actual); }
 aside { padding: 14px; }
 aside p + p { margin-top: 8px; }
 .row { justify-content: space-between; }
@@ -112,6 +113,7 @@ input[type=number] { width: 90px; padding: 4px 6px; text-align: right; }
 @media (max-width: 580px) {
   dl { grid-template-columns: 1fr 1fr; row-gap: 10px; }
   select { margin: 0; width: 100%; }
+  #model { flex: 1; }
   #transport { flex-wrap: wrap; gap: 8px; }
   #clock { font-size: 11px; }
   #transport button { font-size: 12px; padding: 6px 8px; min-width: 0; }

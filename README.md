@@ -177,6 +177,9 @@ Press **Play** to watch the **Bounded guide** release the marker. Change
 **Wall response** to **Hard stops** and replay the walk to see the marker stay
 at the wall.
 
+**Open door** starts in **Close-up**. Turn it off to see the full route if a
+distant friend or impact leaves the view.
+
 You can change **Wall response** on manual recordings and map candidates too.
 Saved runs use `options.guidance` set to `1` for the bounded guide or `0` for
 hard stops. Older runs keep hard stops. The guide uses the same correction as
