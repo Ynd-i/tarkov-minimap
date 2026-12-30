@@ -134,6 +134,7 @@ try {
     if (![MinimapTest]::GetLayeredWindowAttributes($hwnd,[ref]$key,[ref]$alpha,[ref]$flags)) {throw 'Missing window alpha'}
     if ([Math]::Abs($alpha-255*$Opacity) -gt 1) {throw 'Wrong window alpha'}
     if (((Get-Style) -band 0x08000028) -ne 0x08000028) {throw 'Expected locked topmost window'}
+    if (((Get-Style) -band 0x40080) -ne 0x80) {throw 'Locked overlay should be a tool window'}
     if ([MinimapTest]::Hit($hwnd,$center) -ne -1) {throw 'Locked hit should pass through'}
     if ([MinimapTest]::WindowFromPoint($center) -ne $backdrop.Handle) {throw 'Window beneath does not receive locked hit'}
     $expected=@(31,195,245) | ForEach-Object {[Math]::Round($_*$alpha/255)}
@@ -147,6 +148,7 @@ try {
     Wait-Until { [MinimapTest]::IsWindowVisible($hwnd) -and (Test-Swatch) } 'restored GPU resources'
     Send-Action 2
     Wait-Until { ((Get-Style) -band 0x08000020) -eq 0 } 'unlock'
+    Wait-Until { [MinimapTest]::IsWindowVisible($hwnd) -and ((Get-Style) -band 0x40080) -eq 0x40000 } 'taskbar access while unlocked'
     if ([MinimapTest]::Hit($hwnd,$center) -ne 1 -or [MinimapTest]::WindowFromPoint($center) -ne $hwnd) {throw 'Unlocked hit failed'}
     Wait-Until { (Get-FooterHit 12 10) -eq 2 } 'draggable footer'
     if ((Get-FooterHit 50 10) -ne 1) {throw 'Spawn side must be clickable'}
@@ -168,6 +170,8 @@ try {
     $hotkeys=@($savedStatus.status.hotkeys.PSObject.Properties | Where-Object Value -EQ 'ok').Count
     if ($hotkeys -lt 6) {throw "Missing global shortcuts. $hotkeys of 6 registered"}
     if ($savedStatus.map.detectedKey -ne 'customs') {throw 'Map not detected'}
+    if ([DateTimeOffset]::Parse($savedStatus.raid.started).ToUnixTimeMilliseconds() -ne $savedStatus.raid.startT) {throw 'Missing raid time in startup diagnostics'}
+    if ($savedStatus.status.party.PSObject.Properties['code']) {throw 'Invitation in startup diagnostics'}
     Write-Output 'Restore, second instance, unlock, resize, position save and six global registrations passed'
 } finally {
     if ($owned -and !$program.HasExited) {

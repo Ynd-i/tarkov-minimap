@@ -526,7 +526,7 @@ impl Window {
                 m.taskbar = taskbar;
             });
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+                WS_EX_LAYERED | WS_EX_APPWINDOW,
                 CLASS,
                 TITLE,
                 WS_POPUP | WS_THICKFRAME,
@@ -606,17 +606,18 @@ impl Window {
             (settings["opacity"].as_f64().unwrap_or(1.).clamp(0.25, 1.) * 255.).round() as u8;
         MESSAGES.with_borrow_mut(|m| m.locked = locked);
         unsafe {
-            let flags = (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE).0 as isize;
+            let overlay = (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 as isize;
+            let app = WS_EX_APPWINDOW.0 as isize;
             let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                self.hwnd,
-                GWL_EXSTYLE,
-                if locked {
-                    style | flags
-                } else {
-                    style & !flags
-                },
-            );
+            let next = (style & !(overlay | app)) | if locked { overlay } else { app };
+            // The shell only rebuilds the taskbar button when a window is shown.
+            let reshow = style != next && self.visible();
+            if reshow {
+                self.hide();
+            }
+            if style != next {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+            }
             let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
             let top = if settings["alwaysOnTop"] == true {
                 HWND_TOPMOST
@@ -632,6 +633,9 @@ impl Window {
                 0,
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
             );
+            if reshow {
+                self.show(false);
+            }
         }
     }
 
