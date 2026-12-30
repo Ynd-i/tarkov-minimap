@@ -620,7 +620,7 @@ changed the view. A fresh screenshot anchors both position and heading.
   in-game screenshot key (PrtScn by default) whenever you want the true position. Now and then the
   game also writes your position into its own log (when the server corrects your movement); those
   lines are picked up too. Optionally the minimap presses the screenshot key for you while a raid
-  runs (see "Automatic screenshots" below; off unless you switch it on).
+  runs. This is off unless you switch it on. See [Automatic screenshots](#automatic-screenshots) for the risks.
 - **Your facing between screenshots**: a small helper (`bin\mousewatch.exe`, source in
   `native\mousewatch.cs`) reports how far the mouse moves sideways while you look around in raid,
   and the arrow turns by that much. How far one mouse step turns you is measured, not configured:
@@ -711,10 +711,15 @@ can be switched off under Settings.
 
 **Settings > Advanced > Automatic screenshots** lets the minimap press the
 game's screenshot key, at most every 5 seconds to 2 minutes (your choice, a minute by default).
-Under **Advanced > Facing & movement**, hover over Control.ini to check its path. Choose the folder containing the game's
-Control.ini if it differs. The detected key appears when automatic screenshots are enabled. The app checks Control.ini every five seconds and before
-each press. If no position arrives within five seconds, check the Screenshots folder and take a
-manual screenshot during the raid to resume. Pictures stay local. Friends receive coordinates.
+This is off unless you switch it on. Pictures stay local. Friends receive coordinates.
+
+**Settings > Advanced > Screenshots** shows your **Screenshot key** even with automatic screenshots
+off. If two single keys are bound, the first is used by default. Select the other one here to
+use it instead. This leaves Tarkov's controls unchanged. The app checks Control.ini every five
+seconds and before each press, and only uses keys currently bound to Screenshot in Tarkov. Under
+**Advanced > Facing & movement**, hover over Control.ini to check its path or choose the folder
+containing it. If no position arrives within five seconds, check the Screenshots folder and take
+a manual screenshot during the raid to resume.
 For closer tracking with friends, try a 10-second interval. With a friend active on this map,
 smart capture also triggers after 5 m of travel, 4 m of uncertainty or 8 degrees of facing doubt,
 always respecting the selected interval for periodic shots.
@@ -760,6 +765,14 @@ The game must run in **Borderless** mode for a window to sit on top of it.
 5. Automatic screenshots are **off** unless you switch them on (see above for what that means).
 
 ### Friends
+
+**If a friend is missing**, open **Settings > Preferences > Friends** on both PCs. If a friend is
+online and waiting for a position, have them check their key under **Settings > Advanced >
+Screenshots**. For example, if it shows F12, they press F12 once in Tarkov after spawning. The game
+must save a PNG with coordinates in its filename in the folder shown there. A screenshot saved by
+another app won't work. If the minimap shows no raid during play, check **Settings > Advanced >
+Game logs**. If both players see their own markers, check the invitation code, connection and
+displayed map on both PCs.
 
 Under **Settings > Preferences > Friends**, one person presses "Create invitation" and gives the 12-character code to the
 others, who enter it under "Join". From then on every minimap in the group sends its own position

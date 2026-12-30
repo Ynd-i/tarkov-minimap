@@ -57,6 +57,7 @@ const DEFAULTS = {
   liveGeometry: true,   // use indexed local geometry when a matching scene and floor are available
   geometryDir: null,    // null = look for the local import automatically
   autoShot: false,      // press the game's screenshot key by itself while in a raid (sends input: off unless asked for)
+  autoShotKey: '',      // preferred key when Tarkov has two plain screenshot bindings
   autoShotSeconds: 60,  // how often at most
   autoShotSmart: true,  // only when the estimate has drifted (false: always at that interval)
   autoShotTrash: true,  // move the pictures it took itself to the Recycle Bin once read

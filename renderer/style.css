@@ -368,6 +368,7 @@ button { cursor: pointer; }
 .row > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row .btns { display: flex; gap: 5px; flex: none; }
 #s-party-off, #s-party-on { flex-wrap: wrap; row-gap: 6px; }
+#s-party-positions { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; }
 #s-party-off > .btns:first-child, #s-party-on > .party-code { flex-basis: auto; }
 #s-body label:has(.sw:enabled) { cursor: pointer; }
 #s-body label:has(:disabled) { color: var(--muted); }

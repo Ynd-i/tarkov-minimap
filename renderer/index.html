@@ -146,6 +146,7 @@
           <div class="row" id="s-party-off"><span class="btns"><button class="btn" id="s-party-new">Create invitation</button></span><span class="btns"><input type="text" class="txt" id="s-party-code" aria-label="Invitation code" placeholder="Invitation code" spellcheck="false" autocomplete="off"><button class="btn" id="s-party-join">Join</button></span></div>
           <div class="row" id="s-party-on" hidden><span class="party-code" id="s-party-show"></span><span class="btns"><button class="btn" id="s-party-copy">Copy</button><button class="btn" id="s-party-leave">Leave</button></span></div>
           <div class="row"><span class="state" id="s-party-state"></span></div>
+          <div class="state" id="s-party-positions" hidden></div>
           <p class="note">Match each friend’s tag, such as M1, to the arrow at the edge of your map. Numbers and colours are local to this PC. ▲ and ▼ show a height difference of more than 3 m.</p>
           <p class="note">A hollow marker shows the last reported position and its age. It appears after 2 seconds without an update for a moving friend, or 12 seconds if stopped or speed is unknown.</p>
           <p class="note">To see each other on the map, everyone in the group runs the minimap and enters the same code. Each minimap sends only its own position, as it works it out from its own screenshots and keys (so it is exact to a few metres, not to the step: look before you shoot), and only while in a raid. It travels through three public relay servers (broker.emqx.io, broker.hivemq.com, test.mosquitto.org), encrypted with the code, so only people who have the code can read it; the relays see that this PC is connected (its internet address), not what is sent. Nothing is read from the game, and nothing is sent until you create or join an invitation. Leave ends it.</p>
@@ -241,6 +242,7 @@
           <summary>Screenshots</summary>
           <div class="path" id="s-screens"></div>
           <div class="row"><span class="state" id="s-screens-state"></span><button class="btn" data-dir="screens">Change folder</button></div>
+          <label class="row"><span id="s-shot-binding"></span><select id="s-shot-key" aria-label="Screenshot key" hidden></select></label>
           <label class="row"><span>Move position screenshots to the Recycle Bin once read</span><input type="checkbox" class="sw" data-set="trashScreenshots"></label>
         </details>
 
@@ -269,12 +271,14 @@
         <details class="s-group">
           <summary>Automatic screenshots</summary>
           <label class="row"><span>Take the screenshots for me while in a raid</span><input type="checkbox" class="sw" data-set="autoShot"></label>
-          <p class="note warn">Taking the screenshots for you means pressing the game's screenshot key with simulated key presses. Anti-cheat can see that a key press was simulated and the game's rules forbid macros: this is at your own risk, and it is the only part of the minimap that sends anything to the game. It presses only in a raid, with the game in front, the pointer hidden and the fire button up. Each picture is 8-13 MB and can make the game hitch for a moment.</p>
-          <label class="row"><span>Only when my position or facing has become uncertain</span><input type="checkbox" class="sw" data-set="autoShotSmart"></label>
-          <label class="row"><span>At most</span>
-            <select data-set="autoShotSeconds"><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="15">every 15 s</option><option value="30">every 30 s</option><option value="60">every minute</option><option value="120">every 2 minutes</option></select></label>
-          <label class="row"><span>Move the pictures it takes to the Recycle Bin once read</span><input type="checkbox" class="sw" data-set="autoShotTrash"></label>
           <div class="row"><span class="state" id="s-auto-state"></span></div>
+          <p class="note warn">Taking the screenshots for you means pressing the game's screenshot key with simulated key presses. Anti-cheat can see that a key press was simulated and the game's rules forbid macros: this is at your own risk, and it is the only part of the minimap that sends anything to the game. It presses only in a raid, with the game in front, the pointer hidden and the fire button up. Each picture is 8-13 MB and can make the game hitch for a moment.</p>
+          <div id="s-auto-options" hidden>
+            <label class="row"><span>Only when my position or facing has become uncertain</span><input type="checkbox" class="sw" data-set="autoShotSmart"></label>
+            <label class="row"><span>At most</span>
+              <select data-set="autoShotSeconds"><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="15">every 15 s</option><option value="30">every 30 s</option><option value="60">every minute</option><option value="120">every 2 minutes</option></select></label>
+            <label class="row"><span>Move the pictures it takes to the Recycle Bin once read</span><input type="checkbox" class="sw" data-set="autoShotTrash"></label>
+          </div>
         </details>
 
         <details class="s-group">

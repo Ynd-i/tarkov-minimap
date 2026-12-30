@@ -8,19 +8,50 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { readControls, syncBinding } = require('../src/controls.js');
 const { shotKeyOf } = require('../src/motion.js');
+const { ScreenshotWatcher } = require('../src/screens.js');
+const { DEFAULTS, JsonFile } = require('../src/settings.js');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-controls-'));
 const file = path.join(dir, 'Control.ini');
 const write = (key, encoding = 'utf8') => fs.writeFileSync(file, '\uFEFF' + JSON.stringify({
   KeyBindings: [{ KeyName: 'MakeScreenshot', Variants: [{ KeyCode: key }] }],
 }), encoding);
+const writeSlots = (first, second) => fs.writeFileSync(file, JSON.stringify({
+  keyBindings: [
+    { keyName: 'Console', variants: [{ keyCode: ['F12'] }, { keyCode: [] }], pressType: 'Press' },
+    { keyName: 'MakeScreenshot', variants: [{ keyCode: first }, { keyCode: second }], pressType: 'Press' },
+  ],
+}));
 
 try {
+  const settings = path.join(dir, 'settings.json');
+  const store = new JsonFile(settings, DEFAULTS);
+  assert.equal(store.data.autoShot, false, 'simulated key presses are opt-in on a new install');
+  try {
+    fs.writeFileSync(settings, JSON.stringify({ autoShot: true }));
+    assert.equal(new JsonFile(settings, DEFAULTS).data.autoShot, true, 'keep a saved opt-in');
+    fs.writeFileSync(settings, JSON.stringify({ autoShotSeconds: 10 }));
+    assert.equal(new JsonFile(settings, DEFAULTS).data.autoShot, false, 'stay off when the setting is absent');
+  } finally {
+    if (fs.existsSync(settings)) fs.unlinkSync(settings);
+  }
   assert.equal(readControls(file).error, 'missing');
   write('PrintScreen', 'utf16le');
   assert.equal(readControls(file).key.vk, 44);
   write(['LeftControl', 'P']);
   assert.equal(readControls(file).key, null);
+  writeSlots(['Pause'], []);
+  assert.deepEqual(readControls(file, 'F12').key, { name: 'Pause', vk: 19 }); // F12 is console only
+  assert.equal(readControls(file).consoleConflict, false);
+  writeSlots([], ['F12']);
+  assert.equal(readControls(file).consoleConflict, true);
+  assert.deepEqual(readControls(file).key, { name: 'F12', vk: 123 });
+  writeSlots(['Print'], ['F12']);
+  assert.deepEqual(readControls(file).keys, ['Print', 'F12']);
+  assert.equal(readControls(file).key.name, 'Print');
+  assert.equal(readControls(file, 'F12').key.vk, 123);
+  writeSlots(['LeftControl', 'F12'], ['Mouse1']);
+  assert.equal(readControls(file, 'F12').key, null);
   write(['F12']);
   assert.equal(readControls(file).key.vk, 123);
   const binding = { keyName: 'Screenshot', variants: [{ keyCode: ['P'] }] };
@@ -53,7 +84,7 @@ try {
   const section = source.slice(source.indexOf('const auto = { timer:'), source.indexOf('function setupFacing()'));
   let now = 100000, tick, friends = [], calls = [];
   const state = { raid: { startT: 90000 }, detected: { key: 'woods' }, player: {} };
-  const store = { data: { autoShot: true, autoShotSeconds: 10, liveMove: true } };
+  Object.assign(store.data, { autoShot: true, autoShotSeconds: 10 });
   const ctx = {
     readControls, syncBinding, state, store, TEST: false, __dirname,
     Date: { now: () => now }, controlFile: () => file,
@@ -121,7 +152,72 @@ try {
     store.data.autoShot = false;
     await ctx.startAutoShot();
     assert.equal(ctx.capture.key, null);
-    console.log('ok  control formats, live rebinding, smart capture, confirmation, recovery and raid guards');
+    assert.equal(ctx.capture.info.key, 'F9');
+    assert.equal(ctx.capture.info.state, 'off');
+    writeSlots(['Print'], ['F12']);
+    store.data.autoShotKey = 'F12';
+    ctx.refreshBinding();
+    assert.equal(ctx.capture.info.key, 'F12');
+    assert.equal(ctx.capture.key, null);
+    state.raid.endT = null;
+    ctx.pressShot();
+    assert.equal(calls.length, 3);
+
+    // A changed key must not inherit the previous key's timeout.
+    store.data.autoShot = true;
+    await ctx.startAutoShot();
+    tick();
+    assert.equal(calls[3], '--vk=123');
+    writeSlots(['Pause'], []);
+    now += 5000;
+    tick();
+    assert.equal(ctx.capture.info.key, 'Pause');
+    assert.notEqual(ctx.capture.info.state, 'unconfirmed');
+    now += 5000;
+    tick();
+    assert.equal(calls[4], '--vk=19');
+    ctx.shotLag(now + 100);
+
+    // A real filename can arrive before shotkey exits. Check the first position is shareable
+    // and the scheduler does not pause five seconds later. No keyboard or network is used.
+    const self = source.slice(source.indexOf('function partySelf()'), source.indexOf('let partyTimer'));
+    const screens = source.slice(source.indexOf('function startScreens()'), source.indexOf('async function startLogs('));
+    Object.assign(ctx, {
+      ScreenshotWatcher, path, shots: null, dirOk: () => true, keysWatched: () => false,
+      correctPose: () => ({}), recordCheck() {}, truePosition() {}, noteStart() {}, settleSpawnSide() {},
+      wantsExitRead: () => false, yawOf: () => 0,
+    });
+    vm.runInNewContext(self + screens, ctx);
+    store.data.screenshotsDir = dir;
+    store.data.autoShotTrash = false;
+    state.player = null;
+    now = Date.now();
+    state.raid.startT = now - 1000;
+    writeSlots(['Print'], ['F12']);
+    const picture = path.join(dir, '2026-06-03[23-04]_10.04, 1.26, -20.50_0.0, 0.0, 0.0, 1.0_0.00 (0).png');
+    ctx.startScreens();
+    try {
+      assert.deepEqual({ ...ctx.partySelf() }, { inRaid: true, map: 'woods' });
+      ctx.execFile = (_, args, opts, callback) => {
+        assert.equal(args[0], '--vk=123');
+        fs.writeFileSync(picture, '');
+        ctx.shots.scan();
+        callback(null, 'ok ' + now);
+      };
+      tick();
+      const peer = ctx.partySelf();
+      assert.deepEqual([peer.inRaid, peer.map, peer.x, peer.z], [true, 'woods', 10.04, -20.5]);
+      assert.equal(ctx.capture.info.taken, 2);
+      now += 5000;
+      tick();
+      assert.equal(ctx.capture.info.state, 'confirmed');
+      state.raid.endT = now;
+      assert.deepEqual({ ...ctx.partySelf() }, { inRaid: false });
+    } finally {
+      ctx.shots.stop();
+      if (fs.existsSync(picture)) fs.unlinkSync(picture);
+    }
+    console.log('ok  control formats, F12 selection, live rebinding, capture, recovery and first shared position');
   }
   check().finally(() => { fs.unlinkSync(file); fs.rmdirSync(dir); });
 } catch (e) {

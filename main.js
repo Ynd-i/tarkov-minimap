@@ -227,6 +227,7 @@ async function recheckFolders() {
   if (!state.ready || recheckBusy || TEST && !args['test-recheck']) return;
   recheckBusy = true;
   try {
+    if (!TEST && !store.data.autoShot) refreshBinding(); // keep the displayed key current in manual mode too
     if (!state.paths.screensOk && dirOk(store.data.screenshotsDir || detectScreensDir())) { startScreens(); send('status', { status: statusInfo() }); }
     if (!state.paths.logsOk) {
       const dir = store.data.logsDir || (await detectLogsDir());
@@ -408,7 +409,9 @@ function truePosition(x, y, z, t, look) {
 // What this minimap tells the others: where it takes the character to be, and only in a raid.
 function partySelf() {
   const p = state.player;
-  if (!inRaid() || !p) return { map: null, x: null, y: null, z: null, yaw: null, r: null, inRaid: false };
+  if (!inRaid()) return { inRaid: false };
+  // The log can identify the raid before the first position arrives. Peers can show why there's no dot.
+  if (!p) return { inRaid: true, map: state.detected.key };
   const live = keysWatched() && p.r != null;
   // without the keys the position is as old as the last screenshot: say how far off that can be
   const r = live ? p.r : Math.min(150, 2 + 3 * Math.max(0, (Date.now() - p.t) / 1000));
@@ -1381,7 +1384,7 @@ function onHotkey(name) {
 const ZOOM_SWITCHES = new Set(['autoZoom', 'zoomOnStart', 'indoorZoom', 'outdoorZoom', 'zoomOnEnd']);
 const SETTABLE = new Set([
   'opacity', 'alwaysOnTop', 'locked', 'autoMap', 'modeOverride', 'follow', 'rotate', 'style', 'language', 'trashScreenshots',
-  'myExits', 'liveFacing', 'liveMove', 'liveGeometry', 'autoShot', 'autoShotSeconds', 'autoShotTrash', 'autoShotSmart', 'marker', 'packMark', 'exitRead', 'autoQuests',
+  'myExits', 'liveFacing', 'liveMove', 'liveGeometry', 'autoShot', 'autoShotKey', 'autoShotSeconds', 'autoShotTrash', 'autoShotSmart', 'marker', 'packMark', 'exitRead', 'autoQuests',
   'placeZoom', 'spawnSeconds', 'raidShow', 'startWithWindows', 'compact', 'raidView', ...ZOOM_SWITCHES, 'exitList', 'questFilter.trader', 'questFilter.loyalty',
   'show.pmc', 'show.scav', 'show.shared', 'show.exitsExtra', 'show.exitsUnlisted', 'show.clock', 'show.transits', 'show.spawns', 'show.bosses', 'show.labels', 'show.questLabels', 'show.extractLabels', 'show.trail', 'show.edges', 'show.route', 'nearAlert', 'nearMeters',
   'show.walls', 'hotkeys.toggle', 'hotkeys.lock', 'hotkeys.zoomIn', 'hotkeys.zoomOut', 'hotkeys.nextTarget', 'hotkeys.side',
@@ -1392,6 +1395,7 @@ function applySetting(key, value) {
   if ((ZOOM_SWITCHES.has(key) || key === 'liveGeometry' || key === 'show.walls') && typeof value !== 'boolean') return false;
   if (key === 'opacity') value = Math.min(1, Math.max(0.25, +value || 1));
   if (key === 'autoShotSeconds') value = Math.min(120, Math.max(5, Math.round(+value) || 10));
+  if (key === 'autoShotKey' && !auto.info.keys?.includes(value)) return false;
   if (key === 'style') value = value === 'tile' ? 'tile' : 'svg';
   if (key === 'marker') value = value === 'arrow' ? 'arrow' : 'dot';
   if (key === 'nearMeters') value = Math.min(150, Math.max(10, Math.round(+value) || 40));
@@ -1415,6 +1419,7 @@ function applySetting(key, value) {
   else if (key === 'autoMap') send('map', { map: mapInfo() });
   else if (key === 'liveFacing' || key === 'liveMove' || key === 'packMark' || key === 'exitRead') { if (key === 'packMark' && !value) clearPack(); startFacing(); }
   else if (key === 'autoShot') startAutoShot();
+  else if (key === 'autoShotKey') refreshBinding();
   else if (key === 'startWithWindows') applyLoginItem();
 
   send('settings', { settings: store.data });
@@ -1504,7 +1509,7 @@ function keyArg() {
 }
 
 // ---- automatic screenshots ------------------------------------------------------------------------
-// Off unless switched on: the one place where the minimap sends input. bin\shotkey.exe presses the
+// Off unless switched on. Only bin\shotkey.exe sends input. It presses the
 // game's screenshot key once (only with the game in front, its pointer hidden and the fire button
 // up); here it is decided when: every so many seconds, while the game's log says a raid is running.
 
@@ -1566,27 +1571,34 @@ function shotDue(now) {
   return since >= max * 1000 && (est.moved > SMART.idle || doubt > SMART.idleDoubt);
 }
 
-// One press of the game's screenshot key (the helper itself refuses unless the game is in front,
-// its pointer hidden and the fire button up). done(true) when the key was pressed.
 function refreshBinding() {
   auto.checked = Date.now();
-  if (syncBinding(auto, readControls(controlFile()))) send('status', { status: statusInfo() });
+  const controls = readControls(controlFile(), store.data.autoShotKey);
+  if (syncBinding(auto, controls, store.data.autoShot)) send('status', { status: statusInfo() });
   return auto.key;
 }
+// One press of the game's screenshot key (the helper itself refuses unless the game is in front,
+// its pointer hidden and the fire button up). done(true) when the key was pressed.
 function pressShot(done) {
   const generation = auto.generation;
   if (!store.data.autoShot || TEST || auto.busy || !auto.exe || !inRaid() ||
       Date.now() - state.raid.startT > 75 * 60000 || !refreshBinding() ||
       auto.info.state === 'unconfirmed' || (auto.press && !auto.press.used)) { if (done) done(false); return; }
   auto.busy = true;
-  execFile(auto.exe, ['--vk=' + auto.key.vk], { windowsHide: true, timeout: 4000 }, (err, out) => {
+  const vk = auto.key.vk, previous = auto.lastAt;
+  execFile(auto.exe, ['--vk=' + vk], { windowsHide: true, timeout: 4000 }, (err, out) => {
     auto.busy = false;
-    if (generation !== auto.generation || !store.data.autoShot) return;
+    if (generation !== auto.generation || !store.data.autoShot || vk !== auto.key?.vk) return;
     const said = String(out || '').trim();
     const m = /^ok (\d+)/.exec(said);
     const before = auto.info.state;
-    if (m) { auto.lastAt = Date.now(); auto.press = { t: +m[1], used: false }; auto.info.state = 'pressing'; }
-    else auto.info.state = said.startsWith('skip ') ? said.slice(5) : 'failed'; // not now: the next tick tries again
+    if (m) {
+      auto.press = { t: +m[1], used: false, vk };
+      auto.info.state = 'pressing';
+      // On a fast machine the file watcher can run before the helper exits.
+      if (auto.lastAt > previous && auto.lastAt >= auto.press.t) shotLag(auto.lastAt);
+      auto.lastAt = Date.now();
+    } else auto.info.state = said.startsWith('skip ') ? said.slice(5) : 'failed'; // not now: the next tick tries again
     if (auto.info.state !== before) send('status', { status: statusInfo() });
     if (done) done(!!m);
   });
@@ -1597,8 +1609,9 @@ function autoShotTick() {
   if (now - auto.checked >= 5000) refreshBinding();
   if (auto.press && !auto.press.used && !state.paths.screensOk && dirOk(state.paths.screens)) startScreens();
   if (auto.press && !auto.press.used && now - auto.press.t >= 5000) {
+    const vk = auto.press.vk;
     auto.press = null;
-    if (auto.key) {
+    if (vk === auto.key?.vk) {
       auto.info.state = 'unconfirmed';
       send('status', { status: statusInfo() });
     }
@@ -1618,10 +1631,10 @@ async function startAutoShot() {
     const exe = await ensureHelper(__dirname, 'shotkey');
     if (generation !== auto.generation || !store.data.autoShot) return;
     auto.exe = exe;
-    refreshBinding();
     if (exe) auto.timer = setInterval(autoShotTick, 1000);
   }
-  send('status', { status: statusInfo() });
+  if (TEST) send('status', { status: statusInfo() });
+  else refreshBinding();
 }
 
 function setupFacing() {
@@ -2081,7 +2094,7 @@ async function boot() {
   if (state.pack) send('pack', { pack: state.pack });
   if (inRaid()) raidWindow(true); // started in the middle of a raid: the same view as if it had been there from the start
   startFacing();
-  startAutoShot();
+  await startAutoShot();
   if (!TEST || args['test-offline-save']) offlineJob = saveTileMapsForOffline().catch(() => null);
 
   if (data.hasData() && data.isStale() && !args['no-refresh']) refreshData();

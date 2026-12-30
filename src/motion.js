@@ -594,21 +594,24 @@ const DEFAULT_KEYS = [[87], [83], [65], [68], [160], [], [], [], []]; // W, S, A
 const KEY_NAMES = { Sprint: 4, Duck: 5, Prone: 6, Walk: 7, Jump: 8 };
 const PRESS_TYPES = { Press: 'press', Release: 'release', Continuous: 'hold' };
 
-// The key the game takes a screenshot with: { vk, name }, or null when it is not one plain key.
-function shotKeyOf(control) {
-  try {
-    const key = (control.keyBindings || []).find((k) => k && /^(make|take)?screenshot$/i.test(k.keyName));
-    if (!key || /double/i.test(key.pressType)) return null;
-    for (const v of (key && key.variants) || []) {
-      if (!v) continue;
+// Both slots in Tarkov's controls are valid. Keep their order, ignoring chords and mouse buttons.
+function shotKeysOf(control) {
+  const keys = [];
+  if (!Array.isArray(control?.keyBindings)) return keys;
+  for (const key of control.keyBindings) {
+    if (!/^(make|take)?screenshot$/i.test(key?.keyName) || /double/i.test(key.pressType) || !Array.isArray(key.variants)) continue;
+    for (const v of key.variants) {
+      if (!v || v.isAxis) continue;
       const codes = Array.isArray(v.keyCode) ? v.keyCode : [v.keyCode];
-      if (codes.length !== 1 || typeof codes[0] !== 'string' || v.isAxis || /^Mouse/.test(codes[0])) continue;
-      const vk = vkOf(codes[0]);
-      if (vk) return { vk, name: codes[0] };
+      if (codes.length !== 1 || typeof codes[0] !== 'string' || /^Mouse/.test(codes[0])) continue;
+      const name = /^f\d+$/i.test(codes[0]) ? codes[0].toUpperCase() : codes[0];
+      const vk = vkOf(name);
+      if (vk && !keys.some(k => k.vk === vk)) keys.push({ vk, name });
     }
-  } catch (e) { /* unknown */ }
-  return null;
+  }
+  return keys;
 }
+function shotKeyOf(control) { return shotKeysOf(control)[0] || null; }
 
 // How the game's movement keys behave, for MotionModel: tap or hold, acting on the way down or up.
 function controlsOf(control) {
@@ -692,4 +695,4 @@ function tapKeyOf(control, keyName) {
   return null;
 }
 
-module.exports = { MotionModel, moveKeys, aimKeysOf, controlsOf, shotKeyOf, packKeyOf, exitsKeyOf, sprintIsToggle, vkOf, KEY, DEFAULTS, SHARE, RING, MARGIN, BREATH_S, PACE, SPRINT_SIDE };
+module.exports = { MotionModel, moveKeys, aimKeysOf, controlsOf, shotKeysOf, shotKeyOf, packKeyOf, exitsKeyOf, sprintIsToggle, vkOf, KEY, DEFAULTS, SHARE, RING, MARGIN, BREATH_S, PACE, SPRINT_SIDE };

@@ -157,6 +157,9 @@
     const r = raidHere();
     return !!(r && r.startT && !r.endT);
   }
+  function raidDetected() {
+    return !!(S.map.detectedKey && S.raid?.startT && !S.raid.endT);
+  }
   function playerHere() {
     return S.player && S.map.key && S.map.key === S.map.detectedKey ? S.player : null;
   }
@@ -361,6 +364,22 @@
 
   // The others in the group, on the map when they are in a raid on it.
   const squad = new window.MMFriends.Squad();
+  function friendStatus(f) {
+    if (!f.inRaid) return f.name + ' · no raid detected';
+    const where = f.map === S.map.key ? 'on this map' : mapName(f.map) || 'in raid';
+    return f.name + ' · ' + where + (f.x == null ? ' · waiting for position' : '');
+  }
+  function updatePartyPositions() {
+    if ($('panel-settings').hidden) return;
+    const box = $('s-party-positions');
+    box.hidden = !S.status?.party?.open;
+    if (box.hidden) return;
+    const own = !raidDetected() ? 'No raid detected. If in raid, check Game logs.'
+      : S.player ? 'Sharing your position on ' + mapName(S.map.detectedKey)
+      : 'Waiting for your position. ' + screenshotAction() + ' in raid.';
+    const text = [own, ...(S.friends.length ? S.friends.map(friendStatus) : ['No friends online yet'])].join('\n');
+    if (box.textContent !== text) box.textContent = text;
+  }
   function updateFriends() {
     const all = (S.friends || []).slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
     const here = squad.markers(all, S.bundle && S.map.key, playerHere(), Date.now());
@@ -368,8 +387,8 @@
     const party = (S.status || {}).party;
     const el2 = $('st-friends');
     el2.textContent = party && party.on ? (all.length ? all.length + (all.length === 1 ? ' friend' : ' friends') : 'no friend online') : '';
-    el2.title = all.map(f => here.find(m => m.id === f.id)?.label ||
-      f.name + (!f.inRaid ? ' · not in a raid' : f.map !== S.map.key ? ' · in another raid' : ' · waiting for position')).join('\n');
+    el2.title = all.map(f => here.find(m => m.id === f.id)?.label || friendStatus(f)).join('\n');
+    updatePartyPositions();
   }
 
   // This raid's exits, nearest first, in the corner of the map.
@@ -501,16 +520,21 @@
     'no key': 'Bind Screenshot to one keyboard key in Tarkov.',
     failed: 'Could not run the screenshot helper.',
     key: 'Could not press the screenshot key.',
-    unconfirmed: 'No position received. Check the Screenshots folder and take one manual screenshot in raid to resume.',
+    unconfirmed: 'No position received. Check the Screenshots folder and take a Tarkov screenshot in raid to resume.',
   };
   function autoShots() {
     const a = (S.status || {}).autoShot;
     return !!(a && a.on && !shotErrors[a.state]);
   }
+  function screenshotAction() {
+    const a = S.status?.autoShot;
+    return a?.key && !a.consoleConflict ? 'Press ' + a.key : 'Take a Tarkov screenshot';
+  }
 
   // ---- status line, hints ----
   function updateStatus() {
     const st = S.status || {};
+    updatePartyPositions();
     $('st-mode').textContent = MODE_NAMES[st.mode] || st.mode || '';
     const p = playerHere();
     const r = raidHere();
@@ -563,15 +587,16 @@
     } else if (S.bundle && S.map.detectedKey && S.map.key !== S.map.detectedKey) {
       text = 'Browsing ' + S.bundle.name + '. Your position shows on ' + mapName(S.map.detectedKey) + '.';
     } else if (st.autoShot && st.autoShot.on && shotErrors[st.autoShot.state]) {
-      text = shotErrors[st.autoShot.state];
+      text = (st.autoShot.key ? st.autoShot.key + ' · ' : '') + shotErrors[st.autoShot.state];
       bad = true;
     } else if (autoShots()) {
       text = ''; // the first screenshot is taken as soon as the raid starts, the rest follow by themselves
     } else if (S.bundle && !playerHere()) {
       const r = raidHere();
+      const action = screenshotAction();
       text = r && r.zones > 1 && !r.zone && !r.transit && r.side === 'pmc' && S.settings.myExits !== false
-        ? 'Take a screenshot at spawn to locate yourself and narrow down your exits'
-        : 'Take a screenshot in raid to show where you are';
+        ? action + ' at spawn to locate yourself and narrow down your exits'
+        : action + ' in raid to show where you are';
     } else if (S.bundle && st.facing && st.facing.on && st.facing.helper === 'listening' && !st.facing.calibrated) {
       text = 'Live facing: turn a quarter turn, then take a second screenshot';
     }
@@ -956,6 +981,20 @@
     else if (!zoom.buildings) note = 'Already close indoors. Turn off zoom at raid start to see the whole map outside.';
     $('s-zoom-note').textContent = note;
   }
+  function updateCaptureStatus() {
+    const a = S.status?.autoShot;
+    if (!a || $('panel-settings').hidden) return;
+    $('s-auto-options').hidden = !S.settings.autoShot;
+    const why = { waiting: raidDetected() ? 'Ready' : 'Waiting for a raid in the game logs',
+      pressing: 'Waiting for a screenshot', confirmed: 'Position received',
+      front: 'Paused while Tarkov is in the background', pointer: 'Paused while a menu is open', firing: 'Paused while firing' };
+    const manual = 'Automatic screenshots off. ' + screenshotAction() + ' in raid to update your position.';
+    const status = !S.settings.autoShot ? manual : !a.on || a.state === 'off' ? 'Starting…'
+      : a.bindingError ? 'Automatic screenshots paused'
+      : (a.key ? a.key + ' · ' : '') + (shotErrors[a.state] || why[a.state] || a.state) + (a.taken ? ' · ' + a.taken + ' taken' : '');
+    const last = raidDetected() && S.player?.file ? ' · Last screenshot ' + new Date(S.player.t).toLocaleTimeString() : '';
+    setState($('s-auto-state'), a.on && shotErrors[a.state] ? false : null, status + last);
+  }
 
   function syncSettings() {
     const s = S.settings, st = S.status || {};
@@ -1058,12 +1097,12 @@
       $('s-party-on').hidden = !pt.on;
       $('s-party-show').textContent = pt.code || '';
       if (document.activeElement !== $('s-party-name')) $('s-party-name').value = (s.party && s.party.name) || '';
-      const n = (S.friends || []).length;
       setState($('s-party-state'), pt.on ? (pt.open > 0 ? true : null) : null,
         !pt.on ? (pt.available === false ? 'Not available in this build' : 'Not in a group')
-          : pt.open > 0 ? 'Connected (' + pt.open + ' of ' + pt.relays + ' relays' + (pt.delay != null ? ', ' + pt.delay + ' ms' : '') + ') \u00b7 ' + (n ? n + (n === 1 ? ' friend online: ' : ' friends online: ') + S.friends.map((f) => f.name).join(', ') : 'nobody else online yet') +
+          : pt.open > 0 ? 'Connected (' + pt.open + ' of ' + pt.relays + ' relays' + (pt.delay != null ? ', ' + pt.delay + ' ms' : '') + ')' +
             (pt.clock ? ' \u00b7 a friend\'s PC clock is far off: their position is not shown' : '')
           : 'Connecting\u2026');
+      updatePartyPositions();
     }
     if (st.pack) {
       setState($('s-pack-state'), null, !st.pack.on ? 'Off' : !st.pack.key ? 'The game\'s "drop backpack" key must be one plain key'
@@ -1074,10 +1113,17 @@
       $('s-controls-path').textContent = 'Control.ini' + (st.customControls ? ' (custom)' : '');
       $('s-controls-path').title = st.controlsPath || '';
       const a = st.autoShot;
-      const why = { waiting: 'Ready for a raid', pressing: 'Waiting for a screenshot', confirmed: 'Position received',
-        front: 'Paused: the game is not in front', pointer: 'Paused: inventory or menu open', firing: 'Paused: firing' };
-      setState($('s-auto-state'), a.on && shotErrors[a.state] ? false : null,
-        !a.on ? 'Off' : (a.key ? a.key + ' - ' : '') + (shotErrors[a.state] || why[a.state] || a.state) + (a.taken ? ' \u00b7 ' + a.taken + ' taken' : ''));
+      const select = $('s-shot-key'), keys = a.keys || [];
+      select.hidden = keys.length < 2;
+      if (select.dataset.keys !== keys.join()) {
+        select.replaceChildren(...keys.map(k => new Option(k, k)));
+        select.dataset.keys = keys.join();
+      }
+      select.value = a.key || '';
+      const binding = a.consoleConflict ? a.key + ' also opens the Tarkov console. Check your controls.'
+        : a.key ? 'Screenshot key' + (select.hidden ? ' · ' + a.key : '') : shotErrors[a.bindingError] || 'Reading screenshot key…';
+      setState($('s-shot-binding'), a.bindingError || a.consoleConflict ? false : null, binding);
+      updateCaptureStatus();
     }
     if (st.data) {
       $('s-version').textContent = st.version ? '· v' + st.version : '';
@@ -1156,6 +1202,7 @@
       c.addEventListener('change', () => setSetting(c.dataset.set, c.type === 'checkbox' ? c.checked : c.value));
     });
     $('s-automap').addEventListener('change', (e) => mm.selectMap(e.target.checked ? null : S.map.key));
+    $('s-shot-key').addEventListener('change', e => setSetting('autoShotKey', e.target.value));
     $('s-lock').addEventListener('click', () => { closePanels(); mm.windowAction('lock'); });
     document.querySelectorAll('#s-body [data-dir]').forEach((b) => b.addEventListener('click', async () => {
       const result = await mm.chooseDir(b.dataset.dir);
@@ -1297,6 +1344,7 @@
         break;
       case 'player':
         S.player = msg.player;
+        updateCaptureStatus();
         S.trail = msg.trail || [];
         S.live = [];
         view.setPlayer(playerHere(), playerHere() ? S.trail : [], S.live);
@@ -1325,6 +1373,7 @@
         break;
       case 'raid': {
         S.raid = msg.raid;
+        updateCaptureStatus();
         raidViewCheck();
         rebuildItems();
         updateStatus();
