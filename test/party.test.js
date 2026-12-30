@@ -211,6 +211,11 @@ test('two players with the same code see each other; nobody sees themselves', ()
   // connected, not in a raid yet: there, without a position
   assert.deepStrictEqual(b.peers().map((p) => [p.name, p.x, p.inRaid]), [['Ann', null, false]]);
   assert.deepStrictEqual(a.peers().map((p) => p.name), ['Bob the very lon']);
+  // The log says the raid started, but Ann has not taken a screenshot. No dot at (0, 0).
+  clock.t += SEND_MIN_MS;
+  a.update({ map: 'woods', inRaid: true });
+  net.flush();
+  assert.deepStrictEqual(b.peers().map(p => [p.map, p.inRaid, p.x, p.z]), [['woods', true, null, null]]);
   clock.t += SEND_MIN_MS;
   a.update(HERE);
   net.flush();

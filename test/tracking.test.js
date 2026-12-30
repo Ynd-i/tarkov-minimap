@@ -616,3 +616,107 @@ test('local walls use the map projection once and disappear across floors or out
   assert.equal(d, null);
   assert.equal(calls, 4);
 });
+
+test('markers fit the shorter side of each map view and recover at close zoom', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const style = { '--marker-scale': 1, '--glyph-scale': 1, '--label-scale': 1, setProperty(key, value) { this[key] = value; } };
+  view.root = { style, classList: { toggle() {} } };
+  view.proj = geo.createProjection({ transform: [0.25, 0, 0.25, 0] });
+  function resize(w, h, ppm) {
+    view.root.clientWidth = w;
+    view.root.clientHeight = h;
+    view.s = ppm / view.proj.unitsPerMeter;
+    view.sizeMarkers();
+    assert.equal(view.ppm, ppm);
+    assert.ok(style['--glyph-scale'] >= 0.75 && style['--glyph-scale'] <= 1);
+    assert.ok(style['--label-scale'] >= 0.9 && style['--label-scale'] <= 1);
+    return style['--marker-scale'];
+  }
+  assert.equal(resize(340, 322, 1), 1); // default window, toolbar and status visible
+  const locked = resize(240, 240, 1);
+  assert.ok(locked < 0.75 && locked > 0.6);
+  assert.equal(resize(500, 240, 1), locked);
+  assert.equal(resize(240, 500, 1), locked);
+  assert.equal(resize(240, 190, 1), 0.6); // minimum window, unlocked
+  assert.equal(resize(240, 110, 0.25), 0.6); // route preview
+  const closer = resize(240, 240, 3);
+  assert.ok(closer > locked && closer < 1);
+  assert.equal(resize(240, 240, 4), 1);
+  assert.equal(resize(240, 240, 1), locked);
+  assert.equal(resize(800, 600, 0.25), 1);
+});
+
+function smallView(items, height = 240) {
+  const view = Object.create(window.MMMapView.prototype);
+  for (const it of items) {
+    if (it.lblW) it.lbl = { style: {}, classList: { toggle(cls, on) { it.lbl[cls] = on; } } };
+  }
+  return Object.assign(view, { root: { clientWidth: 240, clientHeight: height }, opts: { show: {} }, def: {}, friends: [],
+    proj: {}, edgesEl: {}, items, toScreen: (x, y) => ({ x, y }), iconScale: 0.6, glyphScale: 0.75, labelScale: 0.9 });
+}
+
+test('small map labels slide clear of spawns and edge arrows without losing the destination', () => {
+  const quest = { kind: 'quest', u: 120, v: 120, lblW: 60 };
+  const view = smallView([quest]);
+  const at = () => [quest.lbl['mm-hide'], quest.lbl['mm-up'], quest.lbl.style.transform];
+  view.placeLabels();
+  assert.deepEqual(at(), [false, false, '']);
+  const spawn = { kind: 'spawn', u: 145, v: 130 };
+  view.items.push(spawn);
+  view.placeLabels();
+  assert.deepEqual(at(), [false, false, 'translateX(calc(-50% + -12px))']);
+  spawn.u = 120;
+  view.placeLabels();
+  assert.deepEqual(at(), [false, true, '']);
+  const arrow = { x0: 90, x1: 150, y0: 100, y1: 114 };
+  view.placeLabels([arrow]);
+  assert.deepEqual(at(), [false, false, ''], 'a name over a spawn beats no name');
+  arrow.y1 = 150;
+  view.placeLabels([arrow]);
+  assert.equal(quest.lbl['mm-hide'], true);
+  view.target = quest;
+  view.placeLabels([arrow]);
+  assert.equal(quest.lbl['mm-hide'], false);
+  quest.u = -5;
+  view.placeLabels();
+  assert.equal(quest.lbl['mm-hide'], true);
+});
+
+test('small markers leave names closer to their dots and the space around them', () => {
+  const boxes = scale => {
+    const view = smallView([{ kind: 'extract', u: 120, v: 120, lblW: 40 }]);
+    Object.assign(view, { iconScale: scale, labelScale: Math.max(0.9, scale) });
+    const placed = [];
+    view.placeLabels(placed);
+    return placed;
+  };
+  const [[dot, name], [smallDot, smallName]] = [boxes(1), boxes(0.6)];
+  assert.deepEqual({ ...dot }, { x0: 114, x1: 126, y0: 114, y1: 126 });
+  assert.deepEqual({ ...name }, { x0: 98, x1: 142, y0: 125, y1: 139 });
+  assert.ok(smallDot.x1 - smallDot.x0 < 8);
+  assert.ok(smallName.y0 < name.y0 && smallName.y0 > 120);
+  assert.ok(smallName.x1 - smallName.x0 < name.x1 - name.x0);
+});
+
+test('a crowded exit at the right edge of a short map keeps its number inside', () => {
+  const exit = { kind: 'extract', u: 235, v: 90, ex: 1, lblW: 26 };
+  const view = smallView([exit], 190);
+  const placed = [{ x0: 210, x1: 240, y0: 68, y1: 85 }, { x0: 210, x1: 240, y0: 95, y1: 112 }];
+  view.placeLabels(placed);
+  assert.equal(exit.lbl['mm-hide'], false);
+  const name = placed.at(-1);
+  assert.ok(name.x0 >= 0 && name.x1 <= 240 && name.y0 >= 0 && name.y1 <= 190);
+  for (const b of placed.slice(0, 2)) assert.ok(name.x1 <= b.x0 || name.x0 >= b.x1 || name.y1 <= b.y0 || name.y0 >= b.y1);
+});
+
+test('edge arrows on a small map shrink with the markers and stay inside it', () => {
+  const { view, gate } = edgeView();
+  view.friends = [];
+  Object.assign(gate, { x: 420, u: 420, z: 120, v: 120 });
+  view.placeLabels();
+  assert.equal(view.edgesEl.children[0].style.left, '225px');
+  Object.assign(view, { iconScale: 0.6, labelScale: 0.9 });
+  view.placeLabels();
+  assert.equal(view.edgesEl.children[0].style.left, '228px');
+  assert.match(view.edgesEl.children[0].children[1].style.transform, /-100% - 9px/);
+});
