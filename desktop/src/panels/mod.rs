@@ -128,7 +128,7 @@ enum Field {
     Search,
     Name,
     Code,
-    Seconds(String),
+    Seconds { mode: String, id: String },
 }
 
 #[derive(Clone, Debug)]
@@ -320,8 +320,8 @@ impl Panels {
                 .iter()
                 .position(|c| matches!(&c.op, Op::Input(field, _) if *field == edit.field));
             if self.focus.is_none() {
-                // A server-side progress change can remove a placement input.
-                // Never commit a stale draft to the next visible objective.
+                // Progress can remove an objective, or a log event can switch
+                // to another character with the same objective.
                 self.editor = None;
             }
         }

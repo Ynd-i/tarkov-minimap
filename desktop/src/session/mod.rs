@@ -65,6 +65,8 @@ pub struct Session {
     exits_tap: DoubleTap,
     keys: u32,
     gate_at: i64,
+    settings_dirty: bool,
+    quests_dirty: bool,
     saved_raid: Option<Value>,
     bundle_id: Option<(String, String, String)>,
 }
@@ -105,6 +107,8 @@ impl Session {
             exits_tap: DoubleTap::new(None),
             keys: 0,
             gate_at: 0,
+            settings_dirty: false,
+            quests_dirty: false,
             saved_raid: None,
             bundle_id: None,
         }
@@ -202,20 +206,34 @@ impl Session {
     }
 
     pub fn save_settings(&mut self) {
-        if let Err(e) = self.profile.save_settings() {
-            self.notice(format!("Could not save settings. {e}"), 6000);
+        match self.profile.save_settings() {
+            Ok(()) => self.settings_dirty = false,
+            Err(e) if !self.settings_dirty => {
+                self.settings_dirty = true;
+                self.notice(format!("Could not save settings. {e}"), 6000);
+            }
+            Err(_) => {}
         }
     }
 
     pub fn save_quests(&mut self) {
-        if let Err(e) = self.profile.save_quests() {
-            self.notice(format!("Could not save quest history. {e}"), 6000);
+        match self.profile.save_quests() {
+            Ok(()) => self.quests_dirty = false,
+            Err(e) if !self.quests_dirty => {
+                self.quests_dirty = true;
+                self.notice(format!("Could not save quest history. {e}"), 6000);
+            }
+            Err(_) => {}
         }
     }
 
     pub fn flush(&mut self) {
-        if self.tracker.save_into(&mut self.profile.settings) {
+        // Always collect new measurements before retrying an earlier write.
+        if self.tracker.save_into(&mut self.profile.settings) || self.settings_dirty {
             self.save_settings();
+        }
+        if self.quests_dirty {
+            self.save_quests();
         }
         if let Some(next) = self.raid.snapshot() {
             if self.saved_raid.as_ref() != Some(&next)
@@ -250,9 +268,17 @@ impl Session {
     }
 
     pub fn refresh_status(&mut self) {
+        let mut tracking = self.tracker.status();
+        if self.ui["status"]["facing"]["calibrated"] == false
+            && tracking["facing"]["calibrated"] == true
+        {
+            self.notice(
+                "Facing measured: the arrow now turns with your mouse".into(),
+                4000,
+            );
+        }
         let s = &self.profile.settings;
         let mode = self.mode().to_owned();
-        let mut tracking = self.tracker.status();
         let helper = self.ui["status"]["facing"]["helper"].take();
         let look = self.ui["look"].clone();
         let ready = self.ui["ready"].clone();

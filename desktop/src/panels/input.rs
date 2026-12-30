@@ -31,7 +31,7 @@ impl Editor {
     }
 
     pub fn valid(&self) -> bool {
-        !matches!(self.field, Field::Seconds(_))
+        !matches!(self.field, Field::Seconds { .. })
             || self.value.is_empty()
             || self
                 .value
@@ -49,14 +49,14 @@ impl Editor {
             Field::Name => 16, // HTML maxlength counts UTF-16 code units.
             Field::Code => 128,
             Field::Search => 512,
-            Field::Seconds(_) => 16,
+            Field::Seconds { .. } => 16,
         };
         let used =
             self.value.encode_utf16().count() - self.value[range.clone()].encode_utf16().count();
         let mut available = limit.saturating_sub(used);
         let mut replacement = String::new();
         for ch in s.chars().filter(|c| !c.is_control()) {
-            if matches!(self.field, Field::Seconds(_)) && !ch.is_ascii_digit() {
+            if matches!(self.field, Field::Seconds { .. }) && !ch.is_ascii_digit() {
                 return;
             }
             if ch.len_utf16() > available {
@@ -132,7 +132,7 @@ impl Editor {
                 }
                 self.insert("");
             }
-            "ArrowUp" | "ArrowDown" if matches!(self.field, Field::Seconds(_)) => {
+            "ArrowUp" | "ArrowDown" if matches!(self.field, Field::Seconds { .. }) => {
                 let current = self.value.parse::<i32>().unwrap_or(0).clamp(0, 600);
                 self.value = (current + if code == "ArrowUp" { 1 } else { -1 })
                     .clamp(1, 600)
@@ -174,9 +174,9 @@ impl Panels {
             Field::Search => self.search = editor.value,
             Field::Code => self.code = editor.value,
             Field::Name => return vec![Action::Command("party", json!(["name", editor.value]))],
-            Field::Seconds(id) => {
+            Field::Seconds { mode, id } => {
                 let seconds = editor.value.parse::<u16>().unwrap_or(0);
-                return vec![Action::Command("plantTime", json!([id, seconds]))];
+                return vec![Action::Command("plantTime", json!([id, seconds, mode]))];
             }
         }
         Vec::new()

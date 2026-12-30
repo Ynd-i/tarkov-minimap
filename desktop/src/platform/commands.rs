@@ -238,7 +238,8 @@ impl App<'_> {
                 let action = match name {
                     "questActive" => "quest-active",
                     "objectiveDone" => "objective-done",
-                    "plantTime" => "plant-time",
+                    // Enter or blur may arrive before the first frame in a new mode.
+                    "plantTime" if args[2] == self.session.mode() => "plant-time",
                     "exitCharacter" => "exit-character",
                     "exitNumber" => "exit-number",
                     "packed" => "packed",

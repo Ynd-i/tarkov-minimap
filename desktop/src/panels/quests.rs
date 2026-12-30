@@ -379,7 +379,10 @@ impl Ui<'_> {
             self.input(
                 field,
                 &format!("Placement time in seconds for {title}"),
-                Field::Seconds(id.into()),
+                Field::Seconds {
+                    mode: text(&self.state["status"]["mode"]).into(),
+                    id: id.into(),
+                },
                 &value,
                 "sec",
             );

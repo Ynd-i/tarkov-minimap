@@ -303,10 +303,36 @@ fn planting_fields_reject_invalid_values_and_commit_on_blur() {
         let actions = click(&mut m, &s, "All quests");
         assert_eq!(
             actions,
-            expected.map_or_else(Vec::new, |n| command("plantTime", json!(["near-leg", n])))
+            expected.map_or_else(Vec::new, |n| command(
+                "plantTime",
+                json!(["near-leg", n, "Regular"])
+            ))
         );
         click(&mut m, &s, "This map");
     }
+}
+
+#[test]
+fn switching_mode_discards_a_placement_draft_for_the_same_objective() {
+    let mut s = data();
+    let mut m = panel(Panel::Quests);
+    let label = "Placement time in seconds for Plant the marker";
+    click(&mut m, &s, label);
+    m.key("KeyA", true, false, false);
+    m.input("45");
+    frame(&mut m, &s, ROOM);
+    assert!(m.editing());
+    s["status"]["mode"] = json!("Pve");
+    frame(&mut m, &s, ROOM);
+    assert!(!m.editing());
+    assert!(key(&mut m, "Enter").is_empty());
+    click(&mut m, &s, label);
+    m.key("KeyA", true, false, false);
+    m.input("12");
+    assert_eq!(
+        key(&mut m, "Enter"),
+        command("plantTime", json!(["near-leg", 12, "Pve"]))
+    );
 }
 
 #[test]

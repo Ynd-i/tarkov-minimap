@@ -42,6 +42,88 @@ fn photo(t: i64, x: f64) -> Photo {
     }
 }
 
+fn measure_facing(s: &mut Session) {
+    s.photo(photo(1000, 0.), false, 1000);
+    s.tracker.turn(900., 2000);
+    let mut turned = photo(3000, 0.);
+    turned.q = tracking::quat_of_yaw(90.);
+    s.photo(turned, false, 3000);
+}
+
+#[test]
+fn failed_profile_writes_retry_independently_until_success() {
+    exercise("retry", |s| {
+        let settings = s.profile.root.join("settings.json");
+        let quests = s.profile.root.join("quests.json");
+        // A directory at each destination makes atomic replacement fail on every OS.
+        fs::create_dir(&settings).unwrap();
+        fs::create_dir(&quests).unwrap();
+        assert!(s.set("rotate", true.into()));
+        assert_eq!(s.edit("quest-active", "t", &json!(true), 1000), true);
+        assert!(matches!(s.effects.as_slice(), [
+            Effect::Notice(first, _), Effect::Notice(second, _)
+        ] if first.contains("settings") && second.contains("quest history")));
+        s.effects.clear();
+        s.flush();
+        assert!(s.set("follow", false.into()));
+        fs::remove_dir(&quests).unwrap();
+        s.flush();
+        assert_eq!(profile::read_json(&quests).unwrap(), s.profile.quests);
+        // Remove each recovered file to catch any writes after a successful retry.
+        fs::remove_file(&quests).unwrap();
+        fs::remove_dir(&settings).unwrap();
+        s.flush();
+        assert_eq!(profile::read_json(&settings).unwrap(), s.profile.settings);
+        fs::remove_file(&settings).unwrap();
+        s.flush();
+        assert!(!settings.exists() && !quests.exists());
+        assert!(s.effects.is_empty());
+        fs::create_dir(&settings).unwrap();
+        s.save_settings();
+        assert!(matches!(s.effects.as_slice(), [Effect::Notice(_, _)]));
+    });
+}
+
+#[test]
+fn a_failed_flush_retries_learned_facing_without_more_input() {
+    exercise("learned-retry", |s| {
+        let settings = s.profile.root.join("settings.json");
+        fs::create_dir(&settings).unwrap();
+        measure_facing(s);
+        s.flush();
+        assert_eq!(s.profile.settings["facing"]["k"], 0.1);
+        fs::remove_dir(&settings).unwrap();
+        s.flush();
+        assert_eq!(profile::read_json(&settings).unwrap()["facing"]["k"], 0.1);
+    });
+}
+
+#[test]
+fn facing_notice_only_on_new_measurement() {
+    exercise("facing-notice", |s| {
+        s.sync(false);
+        assert_eq!(s.ui["status"]["facing"]["calibrated"], false);
+        measure_facing(s);
+        s.sync(false);
+        s.refresh_status();
+        s.effects.retain(|e| matches!(e, Effect::Notice(..)));
+        assert!(matches!(s.effects.as_slice(), [
+            Effect::Notice(message, 4000)
+        ] if message == "Facing measured: the arrow now turns with your mouse"));
+        s.flush();
+        let root = &s.profile.root;
+        let mut loaded = Session::new(
+            Profile::load(root.clone()).unwrap(),
+            "en",
+            &root.join("native.exe"),
+            true,
+        );
+        loaded.sync(false);
+        assert_eq!(loaded.ui["status"]["facing"]["calibrated"], true);
+        assert!(loaded.effects.is_empty());
+    });
+}
+
 #[test]
 fn startup_report_preserves_raid_times_without_party_invites() {
     exercise("report", |s| {
