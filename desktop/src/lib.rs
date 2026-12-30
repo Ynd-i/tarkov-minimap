@@ -4,6 +4,7 @@ pub mod content;
 pub mod imagery;
 pub mod ingest;
 pub mod layout;
+pub mod ocr;
 #[cfg(windows)]
 pub mod platform;
 pub mod profile;
