@@ -88,6 +88,23 @@ fn duplicate_messages_dailies_and_restarts_do_not_wipe_other_quests() {
 }
 
 #[test]
+fn fractional_screenshot_marks_are_compared_to_the_wipe_time() {
+    let store = store();
+    let mut q = Quests::default();
+    q.rebuild(
+        &store,
+        &[event("a", "finished", 10), event("a", "started", 20)],
+    );
+    let mut user = json!({"checked":{"Regular":{"old":{"t":19.99,"keys":["x"]},"new":{"t":20.01,"keys":["y"]}}},
+        "auto":{"Regular":{"old":{"t":19.5},"new":{"t":20.25}}}});
+    q.payload(&store, &mut user, "Regular", "customs");
+    for k in ["auto", "checked"] {
+        assert!(user[k]["Regular"]["old"].is_null());
+        assert!(user[k]["Regular"]["new"].is_object());
+    }
+}
+
+#[test]
 fn manual_status_yields_to_newer_game_events_and_ticks_expire_on_reacceptance() {
     let store = store();
     let mut q = Quests::default();

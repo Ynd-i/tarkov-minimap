@@ -114,6 +114,15 @@ fn scans_are_scoped_and_hand_edits_replace_duplicate_numbers() {
 }
 
 #[test]
+fn electron_first_fix_may_have_fractional_milliseconds() {
+    let mut r = raid();
+    r.restore(&json!({"startT":10000,"firstPos":{"x":4,"z":0,"t":11500.625}}));
+    assert_eq!(r.data["firstPos"]["t"], 11500);
+    assert!(r.settle(&Value::Null));
+    assert_eq!(r.data["zone"], "West");
+}
+
+#[test]
 fn corrections_last_one_raid_and_survive_restart() {
     let mut r = raid();
     let mut user = json!({});

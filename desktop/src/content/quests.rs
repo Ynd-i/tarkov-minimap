@@ -203,7 +203,7 @@ impl Quests {
             .collect();
         if user["manual"][mode].is_object() {
             bucket(user, "manual", mode).retain(|id, m| {
-                let t = m["t"].as_i64().unwrap_or_default();
+                let t = m["t"].as_f64().unwrap_or_default() as i64;
                 if t < p.wipe_at || p.status.get(id).is_some_and(|(_, time)| *time > t) {
                     return false;
                 }
@@ -239,8 +239,10 @@ impl Quests {
                 continue;
             }
             bucket(user, name, mode).retain(|id, v| {
-                let t = v.as_i64().or_else(|| v["t"].as_i64()).unwrap_or_default();
-                t == 0 || (t >= p.wipe_at && accepted.get(id.as_str()).is_none_or(|&new| t >= new))
+                let t = v.as_f64().or_else(|| v["t"].as_f64()).unwrap_or_default();
+                t == 0.
+                    || (t >= p.wipe_at as f64
+                        && accepted.get(id.as_str()).is_none_or(|&new| t >= new as f64))
             });
         }
     }

@@ -15,7 +15,7 @@ fn array(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 fn time(v: &Value) -> i64 {
-    v.as_i64().unwrap_or_default()
+    v.as_f64().unwrap_or_default() as i64
 }
 fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
@@ -173,7 +173,7 @@ impl Raid {
     pub fn note_spawn(&mut self, pos: &Value) -> bool {
         let r = &mut self.data;
         let (scene, start) = (time(&r["sceneT"]), time(&r["startT"]));
-        let Some(t) = pos["t"].as_i64() else {
+        let Some(t) = pos["t"].as_f64().map(|ms| ms as i64) else {
             return false;
         };
         if scene == 0 && start == 0
