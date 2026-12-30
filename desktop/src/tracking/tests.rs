@@ -1,0 +1,505 @@
+use super::tgeo::tests::Fixture;
+use super::*;
+use std::fs;
+
+const FORWARD: u32 = 1;
+const BACK: u32 = 2;
+const LEFT: u32 = 4;
+const RIGHT: u32 = 8;
+const SHIFT: u32 = 16;
+const DUCK: u32 = 32;
+const PRONE: u32 = 64;
+const SLOW: u32 = 128;
+const JUMP: u32 = 256;
+const AIM: u32 = 2048;
+const RUN: u32 = FORWARD | SHIFT;
+
+fn fix(t: i64, x: f64, z: f64) -> Fix {
+    Fix { x, y: 0.0, z, t }
+}
+fn shot(m: &mut Tracker, at: i64, yaw: f64, x: f64, z: f64, lag: i64) -> Correction {
+    m.screenshot(
+        fix(at + lag, x, z),
+        quat_of_yaw(yaw),
+        lag,
+        false,
+        true,
+        at + lag,
+    )
+}
+
+fn controls(toggle: bool) -> Controls {
+    Controls::from_json(&json!({
+        "MouseSensitivity":0.7,"MouseAimingSensitivity":0.5,
+        "keyBindings":[
+            {"keyName":"Sprint","pressType":if toggle {"Press"} else {"Continuous"}},
+            {"keyName":"Duck","pressType":"Release"},{"keyName":"Prone","pressType":"Release"},
+            {"keyName":"Walk","pressType":"Press"},{"keyName":"Aim","pressType":"Press"},
+            {"keyName":"Jump","pressType":"Release"}
+        ]
+    }))
+    .unwrap()
+}
+
+fn tracker(saved: &Value, toggle: bool) -> Tracker {
+    let dir = Fixture::new();
+    let mut m = Tracker::new(saved, &dir.0, &dir.0.join("client.exe"));
+    m.set_controls(&controls(toggle));
+    m
+}
+
+fn setup(toggle: bool) -> Tracker {
+    let mut m = tracker(
+        &json!({"facing":{"k":0.1},"motion":{"walk":3,"sprint":6}}),
+        toggle,
+    );
+    shot(&mut m, 0, 0.0, 0.0, 0.0, 0);
+    m
+}
+
+fn manual(toggle: bool, wall: f64) -> Tracker {
+    let dir = Fixture::new();
+    let bounds = json!({"maps":{"test":[{"x1":-2,"x2":2,"y1":0,"y2":2,"z1":wall,"z2":wall+0.1}]}});
+    fs::write(dir.0.join("collisions.json"), bounds.to_string()).unwrap();
+    let mut m = Tracker::new(
+        &json!({"facing":{"k":0.1}}),
+        &dir.0,
+        &dir.0.join("client.exe"),
+    );
+    m.set_controls(&controls(toggle));
+    m.set_map("test", None);
+    shot(&mut m, 0, 0.0, 0.0, 0.0, 0);
+    m
+}
+
+fn height_shot(m: &mut Tracker, at: i64, z: f64, lag: i64, ground: bool) -> Correction {
+    let p = Fix {
+        y: if ground { 0.0 } else { 4.0 },
+        ..fix(at + lag, 0.0, z)
+    };
+    m.screenshot(p, quat_of_yaw(0.0), lag, false, true, p.t)
+}
+
+#[test]
+fn partial_steps_and_late_turns_restore_capture_time() {
+    let mut m = setup(false);
+    m.keys(FORWARD, 0, false);
+    m.tick(800);
+    let c = shot(&mut m, 250, 90.0, 0.0, 0.75, 550);
+    let check = c.check.unwrap();
+    near(check.err.unwrap(), 0.0);
+    near(check.moved, 0.75);
+    near(check.parts.speed, 0.75 * 0.07);
+    near(c.estimate.unwrap().x, 1.65);
+    near(c.estimate.unwrap().z, 0.75);
+    let c = shot(&mut m, 500, 90.0, 0.75, 0.75, 400);
+    near(c.check.unwrap().err.unwrap(), 0.0);
+    near(c.estimate.unwrap().x, 1.65);
+
+    let mut m = setup(false);
+    m.keys(FORWARD, 0, false);
+    m.turn(900.0, 600);
+    m.tick(900);
+    let c = shot(&mut m, 300, 90.0, 0.0, 0.9, 600);
+    near(c.turn.unwrap().off, 90.0);
+    near(c.check.unwrap().err.unwrap(), 0.0);
+    near(c.estimate.unwrap().x, 0.9);
+    near(c.estimate.unwrap().z, 0.0);
+    near(m.yaw().unwrap(), -180.0);
+}
+
+#[test]
+fn first_photo_recovers_blind_steps_and_history_gaps_increase_doubt() {
+    let mut m = tracker(&json!({}), false);
+    m.keys(FORWARD, 0, false);
+    assert!(m.tick(500).is_none());
+    let c = shot(&mut m, 200, 90.0, 1.0, 2.0, 300);
+    near(c.estimate.unwrap().x, 1.9);
+    near(c.estimate.unwrap().parts.blind, 0.0);
+    m.turn(500.0, 600);
+    assert_eq!(m.heading(), None);
+    near(m.doubt(), 180.0);
+    let e = m.tick(1000).unwrap();
+    near(e.parts.blind, 1.2);
+    let e = m.tick(61000).unwrap();
+    near(e.parts.blind, 181.2);
+    assert!(m
+        .game_position(fix(500, 1.0, 1.0), "Run", None, true, 61000)
+        .is_none());
+    assert!(m.estimate().unwrap().r > 100.0);
+}
+
+#[test]
+fn log_confirmation_replays_only_the_later_part_and_honors_a_newer_tap() {
+    let mut m = setup(true);
+    m.keys(FORWARD, 0, false);
+    m.tick(1000);
+    let c = m
+        .game_position(fix(400, 0.0, 1.2), "Sprint", Some(7.0), true, 1000)
+        .unwrap();
+    near(c.check.unwrap().err.unwrap(), 0.0);
+    near(c.estimate.unwrap().z, 1.2 + 0.6 * 6.0);
+    m.keys(RUN, 1100, false);
+    m.keys(FORWARD, 1200, false);
+    m.game_position(fix(900, 0.0, 4.2), "Sprint", Some(7.0), true, 1200)
+        .unwrap();
+    near(m.velocity()[1], 3.0);
+    m.game_position(fix(1300, 0.0, 5.0), "ProneIdle", None, true, 1300)
+        .unwrap();
+    near(m.velocity()[1], 0.17 * 3.0);
+    m.game_position(fix(1400, 0.0, 5.1), "Run", Some(4.0), true, 1400)
+        .unwrap();
+    near(m.velocity()[1], 3.0);
+}
+
+#[test]
+fn sprint_delay_diagonal_velocity_and_flick_rate_agree() {
+    for toggle in [true, false] {
+        for (key, sign) in [(LEFT, -1.0), (RIGHT, 1.0)] {
+            let mut m = setup(toggle);
+            m.keys(RUN | key, 0, false);
+            let [vx, vz] = m.velocity();
+            near(vx.hypot(vz), 3.0);
+            m.tick(150);
+            let [x, z] = m.velocity();
+            near(x.hypot(z), 6.0);
+            near(x / z, sign * 0.4);
+            let e = m.tick(1150).unwrap();
+            near(e.x, x + vx * 0.15);
+            near(e.z, z + vz * 0.15);
+        }
+        let mut m = setup(toggle);
+        m.keys(RUN, 1000, false);
+        near(m.turn(500.0, 1100).unwrap(), 50.0);
+        m.keys(RUN | LEFT, 1200, false);
+        near(m.turn(500.0, 1220).unwrap(), 75.0);
+        near(m.turn(1500.0, 1500).unwrap(), 117.0);
+        m.keys(0, 1510, false);
+        near(m.turn(-500.0, 1520).unwrap(), 67.0);
+    }
+}
+
+#[test]
+fn stuck_tap_requires_walk_distance_and_replays_a_later_flick() {
+    for (toggle, distance, ended) in [
+        (true, 15.0, true),
+        (false, 15.0, false),
+        (true, 27.0, false),
+        (true, 1.0, false),
+    ] {
+        let mut m = setup(toggle);
+        m.keys(RUN, 0, false);
+        if toggle {
+            m.keys(FORWARD, 100, false);
+        }
+        for t in (500..=5500).step_by(500) {
+            m.tick(t);
+        }
+        let c = shot(&mut m, 5000, 0.0, 0.0, distance, 500);
+        let check = c.check.unwrap();
+        assert_eq!(check.sprint_ended, ended);
+        near(check.said, 0.15 * 3.0 + 4.85 * 6.0);
+        near(c.estimate.unwrap().z, distance + 0.5 * m.velocity()[1]);
+        near(m.turn(100.0, 5500).unwrap(), if ended { 10.0 } else { 5.0 });
+    }
+    let mut m = setup(true);
+    m.keys(RUN, 0, false);
+    for t in (500..=5000).step_by(500) {
+        m.tick(t);
+    }
+    near(m.turn(900.0, 5200).unwrap(), 42.0);
+    m.tick(5500);
+    let c = shot(&mut m, 5000, 0.0, 0.0, 15.0, 500);
+    assert!(c.check.unwrap().sprint_ended);
+    near(c.estimate.unwrap().z, 15.6);
+    near(c.estimate.unwrap().x, 0.9);
+    near(m.yaw().unwrap(), 90.0);
+    near(
+        shot(&mut m, 6000, 90.0, 2.4, 15.6, 0).turn.unwrap().off,
+        0.0,
+    );
+}
+
+#[test]
+fn stance_walk_aim_quiet_keys_and_jump_signals_follow_bindings() {
+    let mut m = setup(true);
+    let mut t = 0;
+    let tap = |m: &mut Tracker, bit: u32, t: &mut i64| {
+        *t += 100;
+        m.keys(FORWARD | bit, *t, false);
+        *t += 100;
+        m.keys(FORWARD, *t, false);
+    };
+    tap(&mut m, DUCK, &mut t);
+    near(m.velocity()[1], 3.0 * 0.55);
+    tap(&mut m, PRONE, &mut t);
+    near(m.velocity()[1], 3.0 * 0.17);
+    tap(&mut m, DUCK, &mut t);
+    near(m.velocity()[1], 3.0 * 0.55);
+    tap(&mut m, SLOW, &mut t);
+    near(m.velocity()[1], 3.0 * 0.55 * 0.3);
+    tap(&mut m, SHIFT, &mut t);
+    m.tick(t + 50);
+    near(m.velocity()[1], 6.0);
+    assert!(m.take_unsure().is_none());
+    tap(&mut m, SHIFT, &mut t);
+    near(m.velocity()[1], 3.0);
+    assert_eq!(m.take_unsure(), Some(("sprint", t - 100)));
+    tap(&mut m, JUMP, &mut t);
+    assert_eq!(m.take_unsure(), Some(("jump", t)));
+    tap(&mut m, AIM, &mut t);
+    near(m.velocity()[1], 3.0 * 0.59);
+    m.lower(t);
+    m.keys(FORWARD | AIM, t + 100, true);
+    m.keys(FORWARD, t + 200, true);
+    near(m.velocity()[1], 3.0);
+    m.keys(FORWARD | BACK, t + 300, false);
+    assert_eq!(m.velocity(), [0.0, 0.0]);
+}
+
+#[test]
+fn release_or_second_tap_rearms_sprint_after_manual_wall_contact() {
+    let mut m = manual(true, 1.0);
+    m.keys(RUN, 0, false);
+    m.keys(FORWARD, 100, false);
+    let e = m.tick(300).unwrap();
+    near(e.z, 0.7);
+    assert!(e.blocked);
+    assert_eq!(m.velocity(), [0.0, 0.0]);
+    m.keys(FORWARD | RIGHT, 300, false);
+    let [x, z] = m.velocity();
+    near(x, 3.0 / std::f64::consts::SQRT_2);
+    near(z, 0.0);
+    near(m.turn(1800.0, 400).unwrap(), -180.0);
+    m.keys(RUN, 400, false);
+    near(m.tick(800).unwrap().z, 0.7 - 0.45 - 0.25 * 6.5);
+    m.reset();
+    m.set_map("other", None);
+    shot(&mut m, 800, 0.0, 0.0, 0.0, 0);
+    m.keys(FORWARD, 800, false);
+    near(m.tick(1800).unwrap().z, 3.0);
+}
+
+#[test]
+fn clipped_steps_split_on_the_old_floor_then_replay_on_the_new_one() {
+    let mut m = manual(false, 1.0);
+    m.keys(FORWARD, 0, false);
+    m.tick(1000);
+    let before = height_shot(&mut m, 100, 0.3, 900, true);
+    let check = before.check.unwrap();
+    near(check.err.unwrap(), 0.0);
+    near(check.moved, 0.3);
+    assert!(!check.collided);
+    near(before.estimate.unwrap().z, 0.7);
+    let after = height_shot(&mut m, 600, 0.8, 400, false);
+    let check = after.check.unwrap();
+    near(check.err.unwrap(), 0.1);
+    near(check.moved, 0.4);
+    assert!(check.collided);
+    near(after.estimate.unwrap().z, 2.0);
+    assert!(height_shot(&mut m, 500, 0.0, 0, true).check.is_none());
+    near(m.tick(1500).unwrap().z, 3.5);
+}
+
+#[test]
+fn delayed_contact_changes_do_not_reclassify_another_sprint() {
+    fn route(first_ground: bool, delay: i64) -> [f64; 3] {
+        let mut m = manual(false, 1.0);
+        height_shot(&mut m, 1, 0.0, 0, first_ground);
+        m.keys(RUN, 1, false);
+        for t in (50..=500).step_by(50) {
+            if t == 300 || t == 450 {
+                m.turn(100.0, t);
+            } else {
+                m.tick(t);
+            }
+            if t == 400 {
+                m.keys(FORWARD, t, false);
+            }
+            if t == 100 + delay {
+                height_shot(&mut m, 100, 0.3, delay, !first_ground);
+            }
+        }
+        let e = m.estimate().unwrap();
+        [e.x, e.z, m.yaw().unwrap()]
+    }
+    for from in [true, false] {
+        let now = route(from, 0);
+        let late = route(from, 400);
+        for (a, b) in now.into_iter().zip(late) {
+            near(a, b);
+        }
+    }
+}
+
+#[test]
+fn collisions_and_winded_runs_cannot_train_speed() {
+    let mut m = manual(false, 12.3);
+    m.keys(FORWARD, 0, false);
+    for t in (500..=6000).step_by(500) {
+        m.tick(t);
+    }
+    let check = shot(&mut m, 6000, 0.0, 0.0, 12.0, 0).check.unwrap();
+    near(check.err.unwrap(), 0.0);
+    near(check.moved, 12.0);
+    assert!(check.collided);
+    assert!(m.status()["motion"]["speeds"]["walk"].is_null());
+    let mut m = tracker(&json!({"facing":{"k":0.1}}), false);
+    shot(&mut m, 0, 0.0, 0.0, 0.0, 0);
+    m.keys(RUN, 0, false);
+    for t in (500..=20000).step_by(500) {
+        m.tick(t);
+    }
+    assert!(m.estimate().unwrap().parts.breath > 0.0);
+    shot(&mut m, 20000, 0.0, 0.0, 125.0, 0);
+    assert!(m.status()["motion"]["speeds"]["sprint"].is_null());
+}
+
+#[test]
+fn low_speed_needs_confirmation_and_calibration_survives_restart() {
+    let mut settings =
+        json!({"motion":{"walk":1.5},"facing":{"k":0.1,"sens":0.7},"other":"unchanged"});
+    let mut m = tracker(&settings, false);
+    shot(&mut m, 0, 0.0, 0.0, 0.0, 0);
+    m.keys(FORWARD, 0, false);
+    for i in 1..=16 {
+        m.tick(i * 1000);
+        if i % 8 == 0 {
+            shot(&mut m, i * 1000, 0.0, 0.0, 1.5 * i as f64, 0);
+        }
+        near(m.velocity()[1], if i < 16 { 3.0 } else { 1.5 });
+    }
+    m.turn(600.0, 16500);
+    m.set_sensitivity(0.35);
+    near(m.yaw().unwrap(), 60.0);
+    near(m.turn(600.0, 16600).unwrap(), 90.0);
+    assert!(m.save_into(&mut settings));
+    assert!(!m.save_into(&mut settings));
+    assert_eq!(settings["other"], "unchanged");
+    assert_eq!(settings["motion"]["walkConfirmed"], true);
+    near(settings["facing"]["k"].as_f64().unwrap(), 0.05);
+    let mut fresh = tracker(&settings, false);
+    near(
+        fresh.status()["motion"]["speeds"]["walk"].as_f64().unwrap(),
+        1.5,
+    );
+    fresh.clear_calibration();
+    fresh.save_into(&mut settings);
+    assert_eq!(settings["facing"], json!({"k":null,"sens":null}));
+}
+
+#[test]
+fn manual_contacts_override_log_pace_and_rounded_fixes_stay_blocked() {
+    let mut m = manual(true, 1.0);
+    m.keys(FORWARD, 0, false);
+    m.tick(100);
+    m.game_position(fix(100, 0.0, 0.3), "Sprint", Some(7.0), true, 100);
+    near(m.turn(100.0, 200).unwrap(), 10.0);
+    near(m.estimate().unwrap().z, 0.7);
+    let mut m = manual(false, 1.2);
+    shot(&mut m, 100, 0.0, 0.0, 0.9, 0);
+    m.keys(FORWARD, 100, false);
+    let e = m.tick(600).unwrap();
+    near(e.z, 0.9);
+    near(m.velocity()[1], 0.0);
+    assert!(e.r > 0.0);
+}
+
+#[test]
+fn indexed_contacts_have_bounded_offset_and_do_not_stop_a_sprint() {
+    let f = Fixture::new();
+    f.factory();
+    let mut m = Tracker::new(
+        &json!({"facing":{"k":0.1},"geometryDir":f.0}),
+        &f.0,
+        &f.0.join("app.exe"),
+    );
+    m.set_map("factory", Some("factory"));
+    let p = Fix {
+        y: 1.55,
+        ..Fix::default()
+    };
+    m.screenshot(p, quat_of_yaw(0.0), 0, false, true, 0);
+    m.keys(RUN, 0, false);
+    for t in (50..=1500).step_by(50) {
+        let e = m.tick(t).unwrap();
+        assert!((e.z - e.moved).abs() <= 1.5);
+        if t == 250 {
+            near(e.z, 0.7);
+            near(e.moved, 1.1);
+            near(m.velocity()[1], 0.0);
+        }
+        if t == 1500 {
+            near(e.z, e.moved);
+            near(m.velocity()[1], 6.5);
+        }
+    }
+    let before = m
+        .game_position(fix(300, 0.0, 0.7), "Run", None, true, 1500)
+        .unwrap();
+    let check = before.check.unwrap();
+    assert!(check.assisted && !check.collided);
+    near(check.err.unwrap(), 0.0);
+}
+
+#[test]
+fn pending_departure_survives_duplicate_fixes_and_rewinds() {
+    let f = Fixture::new();
+    f.factory();
+    let mut m = Tracker::new(
+        &json!({"facing":{"k":0.1},"geometryDir":f.0}),
+        &f.0,
+        &f.0.join("app.exe"),
+    );
+    m.set_map("factory", Some("factory"));
+    let p = Fix {
+        y: 1.5,
+        ..fix(1000, 0.0, 0.96)
+    };
+    m.screenshot(p, quat_of_yaw(180.0), 0, false, true, 1000);
+    assert_eq!(m.status()["geometry"]["state"], "uncertain");
+    m.keys(FORWARD, 1000, false);
+    m.set_map("factory", Some("factory-night"));
+    assert!(m
+        .game_position(p, "Run", None, true, 1001)
+        .unwrap()
+        .check
+        .is_none());
+    assert_eq!(m.status()["geometry"]["preset"], "factory");
+    near(m.tick(1050).unwrap().z, 0.81);
+    near(m.tick(1100).unwrap().z, 0.66);
+    assert_eq!(m.status()["geometry"]["state"], "active");
+    m.set_map("factory", Some("factory"));
+    let c = m
+        .game_position(fix(1050, 0.0, 0.81), "Run", None, true, 1100)
+        .unwrap();
+    assert_eq!(c.check.unwrap().departed, Some(false));
+    near(c.check.unwrap().err.unwrap(), 0.0);
+    assert_eq!(m.status()["geometry"]["state"], "active");
+}
+
+#[test]
+fn records_only_meaningful_checks_and_preserves_learned_state_across_reset() {
+    let mut m = setup(false);
+    assert!(shot(&mut m, 200, 0.0, 0.0, 0.0, 0).record.is_none());
+    m.keys(FORWARD, 200, false);
+    for i in 1..=5 {
+        m.tick(200 + 1000 * i);
+    }
+    let c = m.screenshot(fix(5450, 0.0, 2.0), quat_of_yaw(0.0), 250, true, true, 5460);
+    let record = c.record.unwrap();
+    assert_eq!(record["source"], "own screenshot");
+    assert_eq!(record["lag"], 250);
+    assert_eq!(record["whyPos"], "slower");
+    near(record["off"].as_f64().unwrap(), 13.0);
+    assert_eq!(m.status()["corrections"]["causes"]["position:slower"], 1);
+    m.reset();
+    assert!(m.estimate().is_none());
+    assert_eq!(m.status()["checks"], 1);
+    assert_eq!(m.status()["facing"]["calibrated"], true);
+    m.configure(&json!({"liveMove":false,"liveFacing":false}));
+    assert!(m.turn(200.0, 6000).is_none());
+    assert!(!m.keys(FORWARD, 6200, false));
+    assert!(!m.moving());
+    assert!(m.tick(6300).is_none());
+}
