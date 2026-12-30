@@ -730,11 +730,39 @@ impl<'a> Ui<'a> {
         self.page.controls.last_mut().unwrap().carets = carets;
     }
 
+    fn settings_tabs(&mut self) {
+        let w = self.stage.width();
+        let (font, padding) = if w <= 300. { (META, 9.) } else { (BOLD, 16.) };
+        let mut x = 5.;
+        for tab in SettingsTab::ALL {
+            let label = tab.label();
+            let width = (self.measure(label, font) + padding).min(w - 38.);
+            if x + width > w - 33. {
+                self.y += 27.;
+                x = 5.;
+            }
+            let r = box_at(x, self.y + 4., width, 25.);
+            let selected = self.model.settings_tab == tab;
+            let color = if selected {
+                self.panel(r, 5., RAISE, LINE);
+                ACCENT
+            } else if self.hovered(r) {
+                self.block(r, 5., CHROME);
+                TEXT
+            } else {
+                MUTED
+            };
+            self.center(r.expand(-2.), label, font, color);
+            self.hit(r, label, Op::SettingsTab(tab));
+            x = r.x1 + 2.;
+        }
+    }
+
     fn header(&mut self) {
         let w = self.stage.width();
         let close = box_at(w - 29., 4., 25., 25.);
         if self.model.open == Some(Panel::Settings) {
-            self.left(box_at(9., 0., w - 42., 33.), "Settings", TITLE, TEXT);
+            self.settings_tabs();
         } else {
             let count = quests::active_count(self.state);
             let names = if w >= 315. {
@@ -800,7 +828,7 @@ impl<'a> Ui<'a> {
             );
         }
         self.hit(close, "Close", Op::Close);
-        self.y = 33.;
+        self.y += 33.;
         self.block(box_at(0., self.y, w, 1.), 0., LINE);
         self.y += 1.;
     }

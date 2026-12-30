@@ -197,6 +197,15 @@ impl Panels {
         self.reset_focus();
     }
 
+    fn set_settings_tab(&mut self, tab: SettingsTab) {
+        if self.settings_tab != tab {
+            self.settings_tab = tab;
+            *self.offset() = 0.;
+            self.reset_focus();
+        }
+        self.focus = Some(tab as usize);
+    }
+
     fn plan_page(&mut self, segment: Segment) {
         self.plan.segment = segment;
         self.plan.selected = None;
@@ -232,7 +241,10 @@ impl Panels {
             Op::Input(..) => unreachable!(),
             Op::Run(action) => {
                 let close = matches!(self.open, Some(Panel::Map | Panel::Floor))
-                    || matches!(&action, Action::Command("navigate" | "windowAction", _))
+                    || matches!(
+                        &action,
+                        Action::Command("navigate" | "windowAction" | "fit", _)
+                    )
                     || (self.open == Some(Panel::Quests)
                         && !matches!(self.dropdown, Some(Dropdown::Map))
                         && matches!(&action, Action::Command("selectMap", _)));
@@ -243,6 +255,12 @@ impl Panels {
                 effects.push(action);
             }
             Op::Tab(tab) => self.set_tab(tab),
+            Op::SettingsTab(tab) => self.set_settings_tab(tab),
+            Op::Group(name) => {
+                if !self.toggled_groups.remove(name) {
+                    self.toggled_groups.insert(name);
+                }
+            }
             Op::Close => effects.extend(self.close()),
             Op::Select(choices) => {
                 let selected = choices.iter().position(|c| c.on);
@@ -416,18 +434,15 @@ impl Panels {
         if n == 0 {
             return vec![];
         }
-        let i = if let Some(i) = self.focus {
-            if back {
-                (i + n - 1) % n
-            } else {
-                (i + 1) % n
+        // The active settings tab is the only tab stop in its strip.
+        let mut i = self.focus.unwrap_or(if back { 0 } else { n - 1 });
+        for _ in 0..n {
+            i = (i + if back { n - 1 } else { 1 }) % n;
+            if !matches!(self.controls[i].op, Op::SettingsTab(t) if t != self.settings_tab) {
+                return self.focus_control(i, tab);
             }
-        } else if back {
-            n - 1
-        } else {
-            0
-        };
-        self.focus_control(i, tab)
+        }
+        vec![]
     }
 
     /// Key is the physical event code (KeyA, Digit0, ArrowDown, Numpad1,
@@ -435,6 +450,9 @@ impl Panels {
     pub fn key(&mut self, key: &str, ctrl: bool, alt: bool, shift: bool) -> Vec<Action> {
         if self.open.is_none() {
             return vec![];
+        }
+        if key == "Tab" && !ctrl && !alt {
+            self.hotkey = None;
         }
         if let Some(name) = self.hotkey {
             let value = match key {
@@ -466,6 +484,28 @@ impl Panels {
             let next = (self.tab as usize + if shift { 3 } else { 1 }) % Tab::ALL.len();
             self.set_tab(Tab::ALL[next]);
             return effects;
+        }
+        if self.open == Some(Panel::Settings) && self.dropdown.is_none() {
+            let i = self.settings_tab as usize;
+            let count = SettingsTab::ALL.len();
+            let next = if key == "Tab" && ctrl {
+                Some((i + if shift { count - 1 } else { 1 }) % count)
+            } else if self.focus == Some(i) {
+                match key {
+                    "ArrowLeft" => Some((i + count - 1) % count),
+                    "ArrowRight" => Some((i + 1) % count),
+                    "Home" => Some(0),
+                    "End" => Some(count - 1),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(next) = next {
+                let effects = self.blur();
+                self.set_settings_tab(SettingsTab::ALL[next]);
+                return effects;
+            }
         }
         if key == "KeyF" && ctrl && self.open == Some(Panel::Quests) && self.dropdown.is_none() {
             let effects = self.blur();
@@ -524,7 +564,11 @@ impl Panels {
             "ArrowDown" | "ArrowRight" => return self.next_control(false, false),
             "Home" | "End" => {
                 let i = if key == "Home" {
-                    0
+                    if self.open == Some(Panel::Settings) && self.dropdown.is_none() {
+                        self.settings_tab as usize
+                    } else {
+                        0
+                    }
                 } else {
                     self.controls.len().saturating_sub(1)
                 };

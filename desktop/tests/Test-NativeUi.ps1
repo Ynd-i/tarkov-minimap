@@ -19,12 +19,30 @@ $steps=@'
   {"type":"capture","name":"menu"},
   {"type":"key","vk":27},
   {"type":"click","x":272,"y":15},
+  {"type":"capture","name":"preferences"},
+  {"type":"click","x":310,"y":116},
+  {"type":"capture","name":"overview"},
+  {"type":"click","x":43,"y":186},
+  {"type":"key","vk":187},
+  {"type":"capture","name":"manual"},
+  {"type":"click","x":272,"y":15},
+  {"type":"click","x":43,"y":186},
+  {"type":"capture","name":"fitted"},
+  {"type":"key","vk":13},
+  {"type":"click","x":310,"y":116},
+  {"type":"key","vk":27},
+  {"type":"key","vk":13},
+  {"type":"key","vk":39},
+  {"type":"capture","name":"mapOptions"},
+  {"type":"key","vk":39},
   {"type":"capture","name":"settings"},
-  {"type":"click","x":310,"y":260},
+  {"type":"click","x":310,"y":200},
   {"type":"capture","name":"software"},
-  {"type":"click","x":310,"y":260},
+  {"type":"click","x":310,"y":200},
   {"type":"capture","name":"hardware"},
-  {"type":"wheel","x":200,"y":158,"delta":1800},
+  {"type":"key","vk":9,"ctrl":true},
+  {"type":"click","x":120,"y":152},
+  {"type":"wheel","x":200,"y":158,"delta":300},
   {"type":"capture","name":"facing"},
   {"type":"key","vk":27},
   {"type":"command","name":"questActive","args":["5b4795fb86f7745876267770",true]},
@@ -83,7 +101,7 @@ $steps=@'
 '@
 [IO.File]::WriteAllText("$dir\steps.json",$steps)
 $options=@('--offline','--test-mouse','--test-size=340x372',"--test-shot=$dir\final.png","--test-steps=$dir\steps.json",
-    "--user-data=$dir\data","--controls-dir=$root\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")
+    "--user-data=$dir\data","--controls-dir=$dir\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")
 $process=Start-Process -FilePath $Client -ArgumentList $options -PassThru
 [void]$process.Handle
 if (!$process.WaitForExit(90000)) {throw 'Native walkthrough timeout'}
@@ -99,6 +117,11 @@ foreach ($name in @(($steps|ConvertFrom-Json)|Where-Object type -EQ 'capture'|Fo
 }
 if ($states.opening.items -ne 56 -or $states.opening.exits.Count -ne 13 -or $states.opening.map.detectedKey -ne 'customs') {throw 'Unexpected Customs scene'}
 if ($states.menu.panel -ne 'Map' -or $states.menu.panelHits.title -notcontains 'Factory') {throw 'Missing map menu'}
+if ($states.preferences.panelHits.title -notcontains 'Auto zoom' -or $states.overview.panelHits.title -notcontains 'Fit map now') {throw 'Missing automatic zoom controls'}
+if (!$states.overview.hud.overview -or $states.overview.following -or $states.overview.camera.theta -ne 0) {throw 'Auto zoom off did not switch to a stationary map'}
+if ($states.manual.panel -or $states.manual.camera.scale -le $states.overview.camera.scale -or $states.fitted.panel -or
+    [math]::Abs($states.fitted.camera.scale - $states.overview.camera.scale) -gt 0.000001) {throw 'Manual zoom or refit failed'}
+if (!$states.mapOptions.following -or $states.mapOptions.panel -ne 'Settings' -or $states.mapOptions.hud.overview) {throw 'Returning to settings lost focus or zoom preference'}
 if ($states.settings.panelHits.title -notcontains 'Opacity' -or $states.facing.panelHits.title -notcontains 'Move my marker with the movement keys between screenshots') {throw 'Settings did not scroll'}
 if ($states.software.panelHits.title -notcontains 'Render the map on the CPU' -or
     $states.software.engine.features.gpu_compositing -ne 'software' -or
@@ -123,5 +146,28 @@ foreach ($name in 'near','nearSettings','nearQuests','final') {
         if ($image.GetPixel(170,1).ToArgb() -ne $gold -or $image.GetPixel(170,370).ToArgb() -ne $gold -or
             ($image.GetPixel(4,170).ToArgb() -eq $gold) -ne $initial) {throw "Wrong color, height or width for $name alert"}
     } finally { $image.Dispose() }
+}
+
+# A 240 px window leaves 190 px for the map. Render both ends of the
+# compact marker scale with the normal drawing and keyboard zoom paths.
+$small=Join-Path $dir 'small'
+New-Item -ItemType Directory -Path $small | Out-Null
+Copy-Item -Recurse -LiteralPath "$root\data\mapdata" -Destination $small
+[IO.File]::WriteAllText("$small\settings.json",'{"language":"en","exitRead":false,"indoorZoom":false}')
+$zoom=@(@{type='capture';name='smallFar'}) + @(1..6 | ForEach-Object {@{type='key';vk=187}})
+[IO.File]::WriteAllText("$small\steps.json",($zoom|ConvertTo-Json))
+$options=@('--offline','--test-mouse','--test-size=240x240',"--test-shot=$dir\smallNear.png","--test-steps=$small\steps.json",
+    "--user-data=$small","--controls-dir=$small\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")
+$process=Start-Process -FilePath $Client -ArgumentList $options -PassThru
+[void]$process.Handle
+if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) {throw 'Compact-window test failed'}
+foreach ($name in 'smallFar','smallNear') {
+    $s=[IO.File]::ReadAllText("$dir\$name.json")|ConvertFrom-Json
+    $icon=($s.markers|Where-Object id -EQ 'player').icon
+    $expected=if ($name -eq 'smallFar') {15.4*0.6} else {15.4}
+    if (!$s.ready -or $s.errors.Count -or $s.camera.width -ne 240 -or $s.camera.height -ne 190 -or
+        [math]::Abs($icon.x1-$icon.x0-$expected) -gt 0.0001 -or
+        (Get-Item "$dir\$name.png").Length -lt 1000) {throw "Unexpected player size in $name"}
+    $states[$name]=$s
 }
 Write-Output "Passed $($states.Count) native UI captures. Images and metadata in $dir"

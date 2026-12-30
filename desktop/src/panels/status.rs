@@ -224,39 +224,98 @@ impl Ui<'_> {
         );
     }
 
+    fn raid_detected(&self) -> bool {
+        !text(&self.state["map"]["detectedKey"]).is_empty()
+            && num(&self.state["raid"]["startT"]) > 0.
+            && num(&self.state["raid"]["endT"]) == 0.
+    }
+
+    pub fn screenshot_binding(&mut self) {
+        let a = &self.state["status"]["autoShot"];
+        let key = text(&a["key"]);
+        let keys = array(&a["keys"]);
+        if keys.len() >= 2 {
+            let options = keys
+                .iter()
+                .map(|name| {
+                    Choice::new(
+                        text(name),
+                        text(name) == key,
+                        Action::Set("autoShotKey".into(), name.clone()),
+                    )
+                })
+                .collect();
+            self.select_row("Screenshot key", options);
+        } else if key.is_empty() {
+            if let Some(message) = crate::layout::shot_error(text(&a["bindingError"])) {
+                self.note(message, BAD);
+            } else {
+                self.note("Reading screenshot key…", MUTED);
+            }
+        } else {
+            self.note(&format!("Screenshot key · {key}"), MUTED);
+        }
+        if !key.is_empty() && a["consoleConflict"] == true {
+            self.note(
+                &format!("{key} also opens the Tarkov console. Check your controls."),
+                BAD,
+            );
+        }
+    }
+
     pub fn screenshot_status(&mut self) {
         let a = &self.state["status"]["autoShot"];
-        if a["on"] != true {
-            self.note("Off", MUTED);
-            return;
-        }
-        let (message, color) = match text(&a["state"]) {
-            "missing" => ("Control.ini not found. Save your controls in Tarkov.", BAD),
-            "invalid" => ("Cannot parse Control.ini. Save your controls again in Tarkov.", BAD),
-            "unreadable" => ("Cannot read Tarkov Control.ini. Check file access.", BAD),
-            "no key" => ("Bind Screenshot to one keyboard key in Tarkov.", BAD),
-            "failed" => ("Could not start the screenshot listener.", BAD),
-            "key" => ("Could not press the screenshot key.", BAD),
-            "unconfirmed" => ("No position received. Check the Screenshots folder and take one manual screenshot in raid to resume.", BAD),
-            "waiting" => ("Ready for a raid", MUTED),
-            "pressing" => ("Waiting for a screenshot", MUTED),
-            "confirmed" => ("Position received", MUTED),
-            "front" => ("Paused because the game is not in front", MUTED),
-            "pointer" => ("Paused while inventory or menu is open", MUTED),
-            "firing" => ("Paused while firing", MUTED),
-            other => (other, MUTED),
-        };
-        let key = text(&a["key"]);
-        let mut line = if key.is_empty() {
-            message.to_owned()
+        let state = text(&a["state"]);
+        let error = crate::layout::shot_error(state);
+        let mut line = if self.state["settings"]["autoShot"] != true {
+            format!(
+                "Automatic screenshots off. {} in raid to update your position.",
+                crate::layout::screenshot_action(a)
+            )
+        } else if a["on"] != true || state == "off" {
+            "Starting…".into()
+        } else if !text(&a["bindingError"]).is_empty() {
+            "Automatic screenshots paused".into()
         } else {
-            format!("{key} – {message}")
+            let message = error.unwrap_or(match state {
+                "waiting" if self.raid_detected() => "Ready",
+                "waiting" => "Waiting for a raid in the game logs",
+                "pressing" => "Waiting for a screenshot",
+                "confirmed" => "Position received",
+                "front" => "Paused while Tarkov is in the background",
+                "pointer" => "Paused while a menu is open",
+                "firing" => "Paused while firing",
+                other => other,
+            });
+            let key = text(&a["key"]);
+            let mut line = if key.is_empty() {
+                message.to_owned()
+            } else {
+                format!("{key} · {message}")
+            };
+            let n = num(&a["taken"]);
+            if n > 0. {
+                line.push_str(&format!(" · {n} taken"));
+            }
+            line
         };
-        let n = num(&a["taken"]);
-        if n > 0. {
-            line.push_str(&format!(" · {n} taken"));
+        let player = &self.state["player"];
+        if self.raid_detected() && !text(&player["file"]).is_empty() {
+            if let Some(time) = Local
+                .timestamp_millis_opt(num(&player["t"]) as i64)
+                .single()
+            {
+                line.push_str(&format!(" · Last screenshot {}", time.format("%H:%M:%S")));
+            }
         }
-        self.note(&line, color);
+        self.note(
+            &line,
+            if a["on"] == true && error.is_some() {
+                BAD
+            } else {
+                MUTED
+            },
+        );
     }
 
     pub fn pack_status(&mut self) {
@@ -305,32 +364,30 @@ impl Ui<'_> {
                 format!(", {} ms", num(&party["delay"]))
             };
             let mut line = format!(
-                "Connected ({open} of {} relays{delay}) · ",
+                "Connected ({open} of {} relays{delay})",
                 num(&party["relays"])
             );
-            let friends = array(&self.state["friends"]);
-            if friends.is_empty() {
-                line.push_str("nobody else online yet");
-            } else {
-                let names = friends
-                    .iter()
-                    .map(|f| text(&f["name"]))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                line.push_str(&format!(
-                    "{} {} online · {names}",
-                    friends.len(),
-                    if friends.len() == 1 {
-                        "friend"
-                    } else {
-                        "friends"
-                    }
-                ));
-            }
             if party["clock"] == true || num(&party["clock"]) > 0. {
                 line.push_str(" · a friend’s PC clock is far off, so their position is hidden");
             }
             self.note(&line, GOOD);
+            let own = if !self.raid_detected() {
+                "No raid detected. If in raid, check Game logs.".into()
+            } else if self.state["player"].is_object() {
+                let key = text(&self.state["map"]["detectedKey"]);
+                format!("Sharing your position on {}", map_name(self.state, key))
+            } else {
+                let action = crate::layout::screenshot_action(&self.state["status"]["autoShot"]);
+                format!("Waiting for your position. {action} in raid.")
+            };
+            self.note(&own, MUTED);
+            let friends = array(&self.state["friends"]);
+            if friends.is_empty() {
+                self.note("No friends online yet", MUTED);
+            }
+            for friend in friends {
+                self.note(&crate::layout::friend_status(self.state, friend), MUTED);
+            }
         }
     }
 

@@ -69,10 +69,12 @@ fn data() -> Value {
             "motion":{"on":true,"speeds":{"sprint":6.2},"check":{"off":5,"moved":25},"ring":0.96},
             "corrections":{"checks":20,"last":{"t":NOW-10,"why":"aim","facingOff":-31,"whyPos":"slower","off":7},"causes":{"pos:slower":3,"heading:aim":2}},
             "geometry":{"count":2,"preset":"city-day","partial":true,"state":"active","root":"X:\\Maps"},
-            "pack":{"on":true,"key":"Z","double":true},"autoShot":{"on":true,"key":"F9","state":"front","taken":4},
+            "pack":{"on":true,"key":"Z","double":true},"autoShot":{"on":true,"key":"F9","keys":["F9","F12"],"state":"front","taken":4},
             "data":{"has":true,"fetchedAt":NOW-3600000},"party":{"on":false,"available":true}
         }
     });
+    state["settings"]["autoShot"] = json!(true);
+    state["settings"]["autoShotKey"] = json!("F9");
     let items = json!({
         "item":{"name":"Objeto de prueba","short":"Objeto","price":20500},
         "other":{"name":"Alternativa"},"key":{"name":"Llave de la torre","short":"Torre"},
@@ -419,21 +421,234 @@ fn exits_respect_raid_character_and_authoritative_numbering() {
     assert!(labels(&frame(&mut m, &s, ROOM)).contains("Start a raid"));
 }
 
+fn expanded_settings(s: &Value) -> Panels {
+    let mut m = panel(Panel::Settings);
+    for (tab, groups) in [
+        (
+            "Preferences",
+            &["Startup", "Character & language", "Friends"][..],
+        ),
+        ("Map", &["Exits", "Quests & route"]),
+        ("UI", &["Labels", "Hotkeys"]),
+        (
+            "Advanced",
+            &[
+                "Game logs",
+                "Screenshots",
+                "Facing & movement",
+                "How tracking works",
+                "Local walls",
+                "Automatic screenshots",
+                "Data",
+            ],
+        ),
+    ] {
+        assert!(click(&mut m, s, tab).is_empty());
+        for group in groups {
+            assert!(click(&mut m, s, group).is_empty());
+        }
+    }
+    m
+}
+
+#[test]
+fn settings_tabs_keep_disclosures_reset_scroll_and_use_one_tab_stop() {
+    let s = data();
+    let mut m = panel(Panel::Settings);
+    let size = Point::new(340., 322.);
+    let f = frame(&mut m, &s, size);
+    assert_eq!(m.focus, Some(0));
+    assert_eq!(f.hit(Point::new(310., 86.)).unwrap().title, "Auto zoom");
+    key(&mut m, "Tab");
+    assert!(matches!(m.controls[m.focus.unwrap()].op, Op::Close));
+    m.key("Tab", false, false, true);
+    assert_eq!(m.focus, Some(0));
+    key(&mut m, "ArrowLeft");
+    assert_eq!(m.settings_tab, SettingsTab::Advanced);
+    let f = frame(&mut m, &s, size);
+    let target = Point::new(120., 122.);
+    assert_eq!(f.hit(target).unwrap().title, "Facing & movement");
+    assert!(!f.hits.iter().any(|h| h.title == "Choose folder"));
+    m.click(target);
+    frame(&mut m, &s, size);
+    m.wheel(100.);
+    let f = frame(&mut m, &s, size);
+    assert!(f
+        .hits
+        .iter()
+        .any(|h| h.title == "Move my marker with the movement keys between screenshots"));
+    assert!(m.scrollbar.offset > 0.);
+    m.key("Tab", true, false, false);
+    frame(&mut m, &s, size);
+    assert_eq!(m.settings_tab, SettingsTab::Preferences);
+    assert_eq!(m.scrollbar.offset, 0.);
+    key(&mut m, "End");
+    let f = frame(&mut m, &s, size);
+    assert!(f.hits.iter().any(|h| h.title == "Choose folder"));
+    key(&mut m, "Home");
+    key(&mut m, "ArrowRight");
+    key(&mut m, "ArrowRight");
+    let f = frame(&mut m, &s, size);
+    assert_eq!(m.settings_tab, SettingsTab::Ui);
+    assert_eq!(
+        f.hit(Point::new(310., 170.)).unwrap().title,
+        "Render the map on the CPU"
+    );
+    m.close();
+    m.toggle(Panel::Settings);
+    assert_eq!(m.focus, Some(SettingsTab::Ui as usize));
+}
+
+#[test]
+fn zoom_preferences_hide_inactive_options_and_restore_a_fitted_view() {
+    let mut s = data();
+    let mut m = panel(Panel::Settings);
+    let has = |frame: &PanelFrame, name: &str| frame.hits.iter().any(|h| h.title == name);
+    assert_eq!(
+        click(&mut m, &s, "Auto zoom"),
+        vec![Action::Set("autoZoom".into(), json!(false))]
+    );
+    s["settings"]["autoZoom"] = json!(false);
+    let f = frame(&mut m, &s, ROOM);
+    for label in [
+        "Raid view",
+        "Zoom in at raid start",
+        "Keep the map centred on me",
+        "Turn the map with my view",
+    ] {
+        assert!(!has(&f, label));
+    }
+    assert!(labels(&f).contains("Your marker moves and turns"));
+    assert_eq!(click(&mut m, &s, "Fit map now"), command("fit", json!([])));
+    assert!(m.open().is_none());
+    m.toggle(Panel::Settings);
+    s["settings"]["autoZoom"] = json!(true);
+    for (view, start, enabled) in [
+        (0, false, false),
+        (80, true, false),
+        (120, true, false),
+        (120, false, true),
+        (160, true, true),
+    ] {
+        s["settings"]["raidView"] = json!(view);
+        s["settings"]["zoomOnStart"] = json!(start);
+        let f = frame(&mut m, &s, ROOM);
+        assert_eq!(has(&f, "Zoom in on entering a building"), enabled);
+        assert_eq!(has(&f, "Zoom out on leaving a building"), enabled);
+        assert!(has(&f, "Keep the map centred on me"));
+        assert_eq!(has(&f, "Fit map now"), !start);
+    }
+    s["settings"]["zoomOnEnd"] = json!(true);
+    s["raid"]["endT"] = json!(NOW);
+    let f = frame(&mut m, &s, ROOM);
+    assert!(has(&f, "Fit map now") && labels(&f).contains("The raid has ended"));
+}
+
+#[test]
+fn screenshot_controls_show_live_keys_conflicts_and_manual_or_automatic_state() {
+    let mut s = data();
+    let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Advanced");
+    click(&mut m, &s, "Screenshots");
+    click(&mut m, &s, "Automatic screenshots");
+    s["settings"]["autoShot"] = json!(false);
+    s["settings"]["autoShotKey"] = json!("F7");
+    s["status"]["autoShot"] = json!({"on":false, "key":"F12", "keys":["F12", "1"], "state":"off"});
+    let f = frame(&mut m, &s, ROOM);
+    assert!(labels(&f).contains("Automatic screenshots off. Press F12"));
+    assert!(!f.hits.iter().any(|h| h.title == "At most"));
+    click(&mut m, &s, "Screenshot key");
+    assert_eq!(
+        click(&mut m, &s, "1"),
+        vec![Action::Set("autoShotKey".into(), json!("1"))]
+    );
+    click(&mut m, &s, "Screenshot key");
+    frame(&mut m, &s, ROOM);
+    assert!(m.dropdown.is_some());
+    s["status"]["autoShot"]["consoleConflict"] = json!(true);
+    s["status"]["autoShot"]["keys"] = json!(["F12"]);
+    let f = frame(&mut m, &s, ROOM);
+    assert!(m.dropdown.is_none());
+    assert!(!f.hits.iter().any(|h| h.title == "Screenshot key"));
+    let body = labels(&f);
+    assert!(body.contains("also opens the Tarkov console"));
+    assert!(body.contains("Take a Tarkov screenshot") && !body.contains("Press F12"));
+    s["settings"]["autoShot"] = json!(true);
+    s["status"]["autoShot"] = json!({"on":true,"bindingError":"missing","state":"missing"});
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(
+        body.contains("Control.ini not found") && body.contains("Automatic screenshots paused")
+    );
+    s["status"]["autoShot"] = json!({"on":true,"key":"F9","state":"waiting"});
+    s["player"]["file"] = json!("position.png");
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("F9 · Ready · Last screenshot"));
+    s["raid"]["endT"] = json!(NOW);
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(
+        body.contains("Waiting for a raid in the game logs") && !body.contains("Last screenshot")
+    );
+}
+
+#[test]
+fn friends_explain_why_positions_are_missing_even_when_browsing_another_map() {
+    let mut s = data();
+    let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Friends");
+    s["status"]["party"] = json!({"on":true, "open":1, "relays":3});
+    s["map"]["key"] = json!("b");
+    s["friends"] = json!([
+        {"name":"Maya","inRaid":true,"map":"b","x":0},
+        {"name":"Sam","inRaid":true,"map":"a"},
+        {"name":"Liz","inRaid":false},
+    ]);
+    let body = labels(&frame(&mut m, &s, ROOM));
+    for message in [
+        "Sharing your position on City",
+        "Maya · on this map",
+        "Sam · City · waiting for position",
+        "Liz · no raid detected",
+    ] {
+        assert!(body.contains(message), "missing {message}");
+    }
+    s["player"] = Value::Null;
+    s["friends"] = json!([]);
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(
+        body.contains("Waiting for your position. Press F9")
+            && body.contains("No friends online yet")
+    );
+    s["raid"] = Value::Null;
+    assert!(
+        labels(&frame(&mut m, &s, ROOM)).contains("No raid detected. If in raid, check Game logs.")
+    );
+    s["status"]["party"]["open"] = json!(0);
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("Connecting…") && !body.contains("No raid detected"));
+}
+
 #[test]
 fn settings_cover_all_toggles_options_and_folders() {
     let mut s = data();
-    let mut m = panel(Panel::Settings);
-    let f = frame(&mut m, &s, ROOM);
+    let mut m = expanded_settings(&s);
     let mut toggles = BTreeSet::new();
     let mut selects = BTreeSet::new();
     let mut hotkeys = BTreeSet::new();
     let mut dirs = BTreeSet::new();
-    for control in &m.controls {
-        let p = control
-            .visible
-            .expect("settings should fit on a tall page")
-            .center();
-        assert!(f.hit(p).is_some());
+    let mut controls = Vec::new();
+    for tab in SettingsTab::ALL {
+        click(&mut m, &s, tab.label());
+        let f = frame(&mut m, &s, ROOM);
+        for control in &m.controls {
+            let p = control
+                .visible
+                .expect("settings should fit on a tall page")
+                .center();
+            assert!(f.hit(p).is_some());
+        }
+        controls.append(&mut m.controls);
+    }
+    for control in &controls {
         match &control.op {
             Op::Run(Action::Set(k, v)) => {
                 assert_eq!(
@@ -471,7 +686,11 @@ fn settings_cover_all_toggles_options_and_folders() {
         "renderOnCpu",
         "follow",
         "show.clock",
+        "autoZoom",
+        "zoomOnStart",
         "indoorZoom",
+        "outdoorZoom",
+        "zoomOnEnd",
         "rotate",
         "liveFacing",
         "liveMove",
@@ -512,6 +731,7 @@ fn settings_cover_all_toggles_options_and_folders() {
             "style",
             "raidView",
             "marker",
+            "autoShotKey",
             "autoShotSeconds",
             "spawnSeconds",
             "nearMeters",
@@ -534,6 +754,7 @@ fn settings_cover_all_toggles_options_and_folders() {
             "logs"
         ])
     );
+    click(&mut m, &s, "UI");
     assert_eq!(
         click(&mut m, &s, "Always on top"),
         vec![Action::Set("alwaysOnTop".into(), json!(false))]
@@ -542,41 +763,59 @@ fn settings_cover_all_toggles_options_and_folders() {
         click(&mut m, &s, "Render the map on the CPU"),
         vec![Action::Set("renderOnCpu".into(), json!(true))]
     );
+    click(&mut m, &s, "Preferences");
     assert_eq!(
         click(&mut m, &s, "Follow the map the game loads"),
         command("selectMap", json!(["a"]))
     );
-    for (field, entry, key, value) in [
-        ("Quest and map names", "Русский", "language", json!("ru")),
-        ("Map style", "Satellite", "style", json!("tile")),
-        ("Me on the map", "Arrow", "marker", json!("arrow")),
+    for (tab, field, entry, key, value) in [
         (
+            "Preferences",
+            "Quest and map names",
+            "Русский",
+            "language",
+            json!("ru"),
+        ),
+        ("UI", "Map style", "Satellite", "style", json!("tile")),
+        ("UI", "My marker", "Arrow", "marker", json!("arrow")),
+        (
+            "Preferences",
             "Quest progress for",
             "PvP season",
             "modeOverride",
             json!("PvpSeason"),
         ),
         (
+            "Advanced",
             "At most",
-            "every 10 s (recommended)",
+            "every 10 s",
             "autoShotSeconds",
             json!(10),
         ),
-        ("Hidden again after", "never", "spawnSeconds", json!(0)),
-        ("Avisar a menos de", "80 m", "nearMeters", json!(80)),
         (
-            "In a raid the window shows",
+            "Map",
+            "Hide PMC spawns after",
+            "never",
+            "spawnSeconds",
+            json!(0),
+        ),
+        ("Map", "Alert distance", "80 m", "nearMeters", json!(80)),
+        (
+            "Preferences",
+            "Raid view",
             "120 m across",
             "raidView",
             json!(120),
         ),
     ] {
+        click(&mut m, &s, tab);
         assert!(click(&mut m, &s, field).is_empty());
         assert_eq!(
             click(&mut m, &s, entry),
             vec![Action::Set(key.into(), value)]
         );
     }
+    click(&mut m, &s, "Advanced");
     for (button, name) in [
         ("Update now", "refreshData"),
         ("Rescan", "rescanLogs"),
@@ -595,6 +834,7 @@ fn settings_cover_all_toggles_options_and_folders() {
     ] {
         assert!(!f.hits.iter().any(|h| h.title == unavailable));
     }
+    click(&mut m, &s, "UI");
     assert_eq!(
         click(&mut m, &s, "Lock now"),
         command("windowAction", json!(["lock"]))
@@ -605,8 +845,12 @@ fn settings_cover_all_toggles_options_and_folders() {
 #[test]
 fn settings_feedback_covers_geometry_hotkeys_uncertainty_and_data() {
     let s = data();
-    let mut m = panel(Panel::Settings);
-    let body = labels(&frame(&mut m, &s, ROOM));
+    let mut m = expanded_settings(&s);
+    let mut body = String::new();
+    for tab in SettingsTab::ALL {
+        click(&mut m, &s, tab.label());
+        body.push_str(&labels(&frame(&mut m, &s, ROOM)));
+    }
     for part in [
         "Ctrl+Alt+L",
         "Auto (PvE)",
@@ -649,6 +893,7 @@ fn settings_feedback_covers_geometry_hotkeys_uncertainty_and_data() {
 fn text_edits_respect_utf16_selection_clipboard_and_party_lifecycle() {
     let mut s = data();
     let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Friends");
     click(&mut m, &s, "My name for the others");
     m.input("A测试😀");
     key(&mut m, "ArrowLeft");
@@ -688,7 +933,8 @@ fn text_edits_respect_utf16_selection_clipboard_and_party_lifecycle() {
     let body = labels(&frame(&mut m, &s, ROOM));
     assert!(
         body.contains("Connected (2 of 3 relays, 54 ms)")
-            && body.contains("Sam, Léa")
+            && body.contains("Sam · no raid detected")
+            && body.contains("Léa · no raid detected")
             && body.contains("PC clock")
     );
     assert!(m.code.is_empty());
@@ -706,6 +952,15 @@ fn text_edits_respect_utf16_selection_clipboard_and_party_lifecycle() {
 fn hotkeys_require_modifiers_except_function_keys_and_numpad() {
     let s = data();
     let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "UI");
+    click(&mut m, &s, "Hotkeys");
+    click(&mut m, &s, "Lock / unlock");
+    assert!(key(&mut m, "Tab").is_empty());
+    assert!(m.hotkey.is_none());
+    assert!(matches!(
+        m.controls[m.focus.unwrap()].op,
+        Op::Hotkey("zoomIn")
+    ));
     click(&mut m, &s, "Lock / unlock");
     assert!(key(&mut m, "KeyA").is_empty());
     assert!(key(&mut m, "Digit5").is_empty());
@@ -740,6 +995,7 @@ fn hotkeys_require_modifiers_except_function_keys_and_numpad() {
 fn scrollbar_slider_and_keyboard_stay_bounded() {
     let s = data();
     let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "UI");
     let f = frame(&mut m, &s, SMALL);
     let p = hit(&f, "Opacity");
     assert_eq!(m.click(p), vec![Action::Set("opacity".into(), json!(0.65))]);
@@ -762,7 +1018,7 @@ fn scrollbar_slider_and_keyboard_stay_bounded() {
     m.drag(Point::new(thumb.x, SMALL.y * 2.));
     m.release();
     let f = frame(&mut m, &s, SMALL);
-    assert!(labels(&f).contains("game logs."));
+    assert!(f.hits.iter().any(|h| h.title == "Hotkeys"));
     assert_eq!(m.scrollbar.offset, m.scrollbar.max);
     m.wheel(-1e6);
     let f = frame(&mut m, &s, SMALL);
@@ -997,8 +1253,13 @@ fn controls_text_and_images_never_overlap_or_escape_at_narrow_or_wide_sizes() {
         Point::new(425., 375.),
         Point::new(744., 860.),
     ] {
-        for p in [Panel::Map, Panel::Floor, Panel::Settings] {
+        for p in [Panel::Map, Panel::Floor] {
             let mut m = panel(p);
+            sweep(&mut m, &s, size);
+        }
+        let mut m = expanded_settings(&s);
+        for tab in SettingsTab::ALL {
+            click(&mut m, &s, tab.label());
             sweep(&mut m, &s, size);
         }
         let mut m = panel(Panel::Quests);
@@ -1021,6 +1282,7 @@ fn controls_text_and_images_never_overlap_or_escape_at_narrow_or_wide_sizes() {
 fn dropdown_scroll_and_keyboard_focus_survive_reflow_and_cancel() {
     let s = data();
     let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Character & language");
     click(&mut m, &s, "Quest and map names");
     let f = frame(&mut m, &s, SMALL);
     check_frame(&f, SMALL);
@@ -1033,6 +1295,7 @@ fn dropdown_scroll_and_keyboard_focus_survive_reflow_and_cancel() {
         key(&mut m, "Enter"),
         vec![Action::Set("language".into(), json!("ko"))]
     );
+    click(&mut m, &s, "UI");
     click(&mut m, &s, "Map style");
     frame(&mut m, &s, SMALL);
     key(&mut m, "Escape");
@@ -1043,7 +1306,8 @@ fn dropdown_scroll_and_keyboard_focus_survive_reflow_and_cancel() {
 #[test]
 fn redraw_reuses_hidden_paragraphs_and_reorders_changed_localized_quests() {
     let mut s = data();
-    let mut m = panel(Panel::Settings);
+    let mut m = expanded_settings(&s);
+    m.wraps.clear();
     let view = MapView::default();
     let mut measurements = 0;
     let mut draw = |m: &mut Panels, s: &Value, size: Point| {

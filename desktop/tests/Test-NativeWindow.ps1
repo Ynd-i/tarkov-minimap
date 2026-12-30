@@ -105,10 +105,15 @@ $lines=@("$when|1|Info|application|Session mode: Regular",
   "$when|1|Info|application|GameStarted:1",'')
 [IO.File]::WriteAllText("$logdir\fixture application.log",($lines -join [Environment]::NewLine),$utf8)
 [IO.File]::WriteAllText("$root\screens\2026-12-30[10-15]_180, 4, -40_0, 0.258819, 0, 0.965926_0.png",'',$utf8)
+$controls=@{keyBindings=@(
+    @{keyName='Screenshot';variants=@(@{keyCode='PrintScreen'},@{keyCode=@('f12')})},
+    @{keyName='Console';variants=@(@{keyCode='F12'})}
+)}
+[IO.File]::WriteAllText("$root\controls\Control.ini",($controls|ConvertTo-Json -Depth 6),$utf8)
 $settings=@{
     language='en';locked=$true;compact=$true;opacity=$Opacity;alwaysOnTop=$true;exitRead=$false
     raidViewV=2;raidShow=$false;indoorZoom=$false;liveFacing=$false;liveMove=$false
-    autoShot=$false;trashScreenshots=$false;packMark=$false;startWithWindows=$false
+    autoShot=$false;autoShotKey='F12';trashScreenshots=$false;packMark=$false;startWithWindows=$false
     window=@{x=96;y=96;width=340;height=372};follow=$false
 }
 [IO.File]::WriteAllText("$root\data\settings.json",($settings|ConvertTo-Json -Depth 4),$utf8)
@@ -195,6 +200,10 @@ try {
     if ($savedStatus.map.detectedKey -ne 'customs') {throw 'Map not detected'}
     if ([DateTimeOffset]::Parse($savedStatus.raid.started).ToUnixTimeMilliseconds() -ne $savedStatus.raid.startT) {throw 'Missing raid time in startup diagnostics'}
     if ($savedStatus.status.party.PSObject.Properties['code']) {throw 'Invitation in startup diagnostics'}
+    $shot=$savedStatus.status.autoShot
+    if ($shot.on -or $shot.state -ne 'off' -or $shot.taken -ne 0 -or $shot.key -cne 'F12' -or
+        ($shot.keys -join ',') -cne 'PrintScreen,F12' -or !$shot.consoleConflict) {throw 'Incorrect manual screenshot binding or conflict warning'}
+    Write-Output 'Displayed both bindings and the console conflict with automatic input off'
     Write-Output 'Restore, second instance, unlock, resize, position save and six global registrations passed'
 } finally {
     if ($owned -and !$program.HasExited) {

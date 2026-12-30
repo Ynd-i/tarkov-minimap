@@ -11,7 +11,7 @@ mod status;
 use crate::layout::{Font, MapView, Paint, Point, Rect};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use draw::{Control, Scrollbar, Ui};
 use input::{Drag, Editor};
@@ -30,7 +30,7 @@ pub enum Action {
     /// Dotted setting path and the typed value to store.
     Set(String, Value),
     /// Original preload API name and positional argument array. Additional
-    /// local commands are setFloor(index, auto) and navigate(objective_id).
+    /// local commands are setFloor(index, auto), fit() and navigate(objective_id).
     Command(&'static str, Value),
     Copy(String),
     Paste,
@@ -96,6 +96,28 @@ impl Tab {
     const ALL: [Tab; 4] = [Tab::Map, Tab::All, Tab::Plan, Tab::Exits];
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    Preferences,
+    Map,
+    Ui,
+    Advanced,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 4] = [Self::Preferences, Self::Map, Self::Ui, Self::Advanced];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Preferences => "Preferences",
+            Self::Map => "Map",
+            Self::Ui => "UI",
+            Self::Advanced => "Advanced",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Choice {
     label: String,
@@ -135,6 +157,8 @@ enum Field {
 enum Op {
     Run(Action),
     Tab(Tab),
+    SettingsTab(SettingsTab),
+    Group(&'static str),
     Close,
     Select(Vec<Choice>),
     Hotkey(&'static str),
@@ -173,6 +197,9 @@ impl Op {
 pub struct Panels {
     open: Option<Panel>,
     tab: Tab,
+    settings_tab: SettingsTab,
+    // Keep disclosure choices when switching tabs or reopening Settings.
+    toggled_groups: HashSet<&'static str>,
     search: String,
     only_active: bool,
     only_map: bool,
@@ -218,6 +245,9 @@ impl Panels {
         let actions = self.close();
         if show {
             self.open = Some(panel);
+            if panel == Panel::Settings {
+                self.focus = Some(self.settings_tab as usize);
+            }
         }
         actions
     }
@@ -299,6 +329,23 @@ impl Panels {
         }
         if state["status"]["party"]["on"] == true {
             self.code.clear();
+        }
+        // Control.ini can change while the chooser is open. Never offer an
+        // old key after the game has removed it from the screenshot action.
+        if let Some(Dropdown::Choices { choices, .. }) = &self.dropdown {
+            if matches!(choices.first().map(|c| &c.action), Some(Action::Set(key, _)) if key == "autoShotKey")
+            {
+                let keys = array(&state["status"]["autoShot"]["keys"]);
+                if !choices
+                    .iter()
+                    .map(|c| c.label.as_str())
+                    .eq(keys.iter().map(text))
+                {
+                    self.dropdown = None;
+                    self.menu_scroll = 0.;
+                    self.reset_focus();
+                }
+            }
         }
         if hover != self.hover {
             self.hover_since = now;

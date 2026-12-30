@@ -626,7 +626,10 @@ impl Ui<'_> {
             self.note(&status, MUTED);
             let er = &self.state["status"]["exitRead"];
             if er["on"] != true {
-                self.note("Reading screenshots is off in Settings.", MUTED);
+                self.note(
+                    "Reading screenshots is off under Settings › Map › Exits.",
+                    MUTED,
+                );
             } else {
                 let key = text(&er["key"]);
                 let key_name = if key.is_empty() {
