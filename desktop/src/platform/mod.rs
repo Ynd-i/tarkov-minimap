@@ -51,6 +51,7 @@ struct App<'a> {
     pointer: Pointer,
     cache: Cache,
     jobs: Mail<Background>,
+    drawings: std::collections::HashSet<String>,
     logs: Watcher,
     screens: Option<Watcher>,
     party: Party,
@@ -68,8 +69,10 @@ struct App<'a> {
     raid_locked: bool,
     was_moving: bool,
     rescan: bool,
+    startup_pending: bool,
     refreshing: bool,
     pending_refresh: bool,
+    report_refresh: bool,
     raw_input: bool,
     hover_shown: bool,
     frames: u64,
@@ -117,7 +120,9 @@ impl<'a> App<'a> {
         let game = if options.isolated {
             "en".to_owned()
         } else {
-            system::language(profile.settings["controlsDir"].as_str().map(Path::new))
+            // A saved custom Control.ini location need not include Game.ini.
+            // Only a command-line fixture overrides the game's settings folder.
+            system::language(options.get("controls-dir").map(Path::new))
         };
         let window = Window::new(&profile.settings["window"], options.size())?;
         let subscribed = !options.isolated && profile.settings["startWithWindows"] == true;
@@ -160,6 +165,7 @@ impl<'a> App<'a> {
             pointer: Pointer::new(),
             cache,
             jobs,
+            drawings: Default::default(),
             logs,
             screens: None,
             party,
@@ -177,8 +183,10 @@ impl<'a> App<'a> {
             raid_locked: false,
             was_moving: false,
             rescan: false,
+            startup_pending: !options.isolated,
             refreshing: false,
             pending_refresh: false,
+            report_refresh: false,
             raw_input: false,
             hover_shown: false,
             frames: 0,
@@ -277,6 +285,26 @@ impl<'a> App<'a> {
             i64::MAX
         };
         self.frames += u64::from(presented);
+        for key in display.missing_drawings.drain(..) {
+            if self.options.offline
+                || self.session.ui["status"]["data"]["loading"] == true
+                || !self
+                    .session
+                    .data
+                    .def(&key)
+                    .is_some_and(|d| d["svgPath"].is_string())
+                || !self.drawings.insert(key.clone())
+            {
+                continue;
+            }
+            let store = self.session.data.clone();
+            let downloads = self.cache.downloads.clone();
+            let post = self.jobs.post.clone();
+            std::thread::spawn(move || {
+                let _ = store.get_svg(&key, &|url| downloads.fetch(url));
+                post.send(Background::Drawing(key));
+            });
+        }
         Ok(())
     }
 

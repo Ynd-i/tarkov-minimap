@@ -198,7 +198,13 @@ impl App<'_> {
             "navigate" => self.view.navigate(id),
             "open" if !self.options.isolated => system::open_link(self.window.hwnd, id),
             "chooseDir" => self.choose(id),
-            "refreshData" => self.refresh(true),
+            "refreshData" if self.options.offline => {
+                self.notify("Updates are disabled in offline mode.", 3000)
+            }
+            "refreshData" => {
+                self.report_refresh = true;
+                self.refresh(true);
+            }
             "rescanLogs" => self.rescan_logs(),
             "party" => {
                 if self.options.offline {

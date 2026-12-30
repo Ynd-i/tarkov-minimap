@@ -271,6 +271,28 @@ fn grid_projection_yields_to_published_art() {
 }
 
 #[test]
+fn newly_downloaded_drawing_fills_only_the_requested_map() {
+    let cache = Cache::new();
+    let store = DataStore::load(&cache.0, "en");
+    let mut main = store.map_bundle("factory", "Regular", "");
+    let mut preview = store.map_bundle("customs", "Regular", "");
+    assert!(store
+        .get_svg("customs", &|_| Err("disconnected".into()))
+        .is_none());
+    assert!(!store.attach_drawing(&mut preview, "customs"));
+    let svg = r#"<svg viewBox="0 0 1 1"></svg>"#;
+    store
+        .get_svg("customs", &|_| Ok(svg.as_bytes().to_vec()))
+        .unwrap();
+    assert!(!store.attach_drawing(&mut main, "customs"));
+    assert!(main["svg"].is_null());
+    assert!(store.attach_drawing(&mut preview, "customs"));
+    assert_eq!(preview["svg"], svg);
+    assert_eq!(preview["def"]["hasSvg"], true);
+    assert!(!store.attach_drawing(&mut preview, "customs"));
+}
+
+#[test]
 fn svg_cache_reuses_fresh_art_and_keeps_stale_art_on_failure() {
     let cache = Cache::new();
     let store = DataStore::load(&cache.0, "en");

@@ -19,6 +19,20 @@ fn offset(area: Rect, p: Point) -> Rect {
     Rect::new(area.x0 + p.x, area.y0 + p.y, area.x1 + p.x, area.y1 + p.y)
 }
 
+fn map_scene(
+    bundle: &Value,
+    cache: &Cache,
+    window: &Window,
+    missing: &mut Vec<String>,
+) -> MapScene {
+    if !bundle["svg"].is_string() {
+        if let Some(key) = bundle["key"].as_str() {
+            missing.push(key.to_owned());
+        }
+    }
+    MapScene::new(bundle, cache.clone(), window.wake())
+}
+
 struct Preview {
     map: String,
     bundle: Value,
@@ -31,6 +45,7 @@ pub(super) struct Display {
     had_notice: bool,
     pub device: Device,
     pub scene: MapScene,
+    pub missing_drawings: Vec<String>,
     pub chrome: Chrome,
     pub frame: Frame,
     pub panels: PanelFrame,
@@ -75,13 +90,15 @@ impl Display {
     pub fn new(window: &Window, cache: Cache, post: Post<Background>, ui: &Value) -> Result<Self> {
         let device =
             unsafe { Device::new(window.hwnd, window.width, window.height, window.dpi as f32) }?;
-        let scene = MapScene::new(&ui["bundle"], cache.clone(), window.wake());
+        let mut missing_drawings = Vec::new();
+        let scene = map_scene(&ui["bundle"], &cache, window, &mut missing_drawings);
         Ok(Self {
             had_notice: false,
             device,
             cache,
             post,
             scene,
+            missing_drawings,
             chrome: Chrome::default(),
             frame: Frame::default(),
             panels: PanelFrame::default(),
@@ -92,8 +109,21 @@ impl Display {
     }
 
     pub fn reset_map(&mut self, window: &Window, ui: &Value) {
-        self.scene = MapScene::new(&ui["bundle"], self.cache.clone(), window.wake());
+        self.scene = map_scene(
+            &ui["bundle"],
+            &self.cache,
+            window,
+            &mut self.missing_drawings,
+        );
         self.preview = None;
+    }
+
+    pub fn preview_drawing(&mut self, session: &Session, win: &Window, key: &str) {
+        if let Some(preview) = &mut self.preview {
+            if session.data.attach_drawing(&mut preview.bundle, key) {
+                preview.scene = MapScene::new(&preview.bundle, self.cache.clone(), win.wake());
+            }
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -140,7 +170,7 @@ impl Display {
             } else {
                 session.data.map_bundle(&m.key, session.mode(), "")
             };
-            let scene = MapScene::new(&bundle, self.cache.clone(), win.wake());
+            let scene = map_scene(&bundle, &self.cache, win, &mut self.missing_drawings);
             self.preview = Some(Preview {
                 map: m.key.clone(),
                 bundle,

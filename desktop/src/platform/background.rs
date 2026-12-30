@@ -199,6 +199,7 @@ pub(super) enum Background {
     Offline { tiles: usize, done: bool },
     Panel(Inspection),
     Retry(Recycle),
+    Drawing(String),
     Icon(String, Option<Pixels>),
 }
 
@@ -207,6 +208,7 @@ pub(super) fn refresh(
     cache: Cache,
     map: String,
     update: bool,
+    items: bool,
     post: Post<Background>,
 ) {
     std::thread::spawn(move || {
@@ -232,7 +234,9 @@ pub(super) fn refresh(
             tile_post.send(Background::Offline { tiles: saved, done });
         });
         store.prefetch_svgs(&fetch);
-        let _ = store.refresh_items(now(), &fetch);
+        if items && store.meta["lang"] == store.lang {
+            let _ = store.refresh_items(now(), &fetch);
+        }
         post.send(Background::Data {
             store,
             complete: true,

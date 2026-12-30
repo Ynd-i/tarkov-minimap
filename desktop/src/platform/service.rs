@@ -27,6 +27,7 @@ impl App<'_> {
             self.cache.clone(),
             self.session.map_key().to_string(),
             update,
+            update || !self.options.has("no-refresh"),
             self.jobs.post.clone(),
         );
         self.redraw = true;
@@ -81,7 +82,17 @@ impl App<'_> {
                 }
                 if self.rescan {
                     self.rescan = false;
-                    self.notify("Game logs rescanned", 2500);
+                    let summary = self.session.quests.summary();
+                    let current = &summary[self.session.mode()];
+                    let message = if current.is_object() {
+                        format!(
+                            "Logs read again. {} quests in progress, {} completed",
+                            current["active"], current["completed"]
+                        )
+                    } else {
+                        "Logs read again".to_owned()
+                    };
+                    self.notify(message, 3000);
                 }
             }
             Files::Logs { events, count } => {
@@ -106,21 +117,6 @@ impl App<'_> {
                 self.session.ui["ready"] = true.into();
                 if initial && self.session.in_raid() {
                     self.raid_window(true);
-                }
-                if initial && !self.options.isolated {
-                    self.sync();
-                    let mut status = self.session.ui["status"].clone();
-                    // Group invitations belong only in the player's settings.
-                    if let Some(party) = status["party"].as_object_mut() {
-                        party.remove("code");
-                        party.remove("name");
-                    }
-                    let data = json!({"at":chrono::Utc::now().to_rfc3339(),"map":self.session.ui["map"],
-                        "status":status,"raid":self.session.ui["raid"],"quests":self.session.quests.summary()});
-                    let _ = profile::write_json(
-                        &self.session.profile.root.join("last-start.json"),
-                        &data,
-                    );
                 }
             }
             Files::Photo(photo) => self.session.photo(photo, false, t),
@@ -240,7 +236,18 @@ impl App<'_> {
                         self.session.ui["status"]["data"]["error"] = store.meta["error"].clone();
                         self.session.ui["status"]["data"]["loading"] = false.into();
                         let had_map = self.session.detected.is_object();
-                        if store.has_data() {
+                        if !complete
+                            && !self.pending_refresh
+                            && std::mem::take(&mut self.report_refresh)
+                        {
+                            let message = if store.has_data() && store.meta["error"].is_null() {
+                                "Map and quest data updated"
+                            } else {
+                                "Update failed. Check your connection."
+                            };
+                            self.notify(message, 3000);
+                        }
+                        if store.has_data() && store.meta["lang"] == store.lang {
                             self.session.replace_data(store);
                             if !had_map && self.session.in_raid() {
                                 self.start_screens();
@@ -258,6 +265,21 @@ impl App<'_> {
                 }
                 Background::Panel(job) => self.panel_result(job, t),
                 Background::Retry(item) => self.recycle.push(item),
+                Background::Drawing(key) => {
+                    self.drawings.remove(&key);
+                    if self
+                        .session
+                        .data
+                        .attach_drawing(&mut self.session.ui["bundle"], &key)
+                    {
+                        self.session.sync_view(&mut self.view, t);
+                        if let Some(display) = self.display.as_mut() {
+                            display.reset_map(&self.window, &self.session.ui);
+                        }
+                    } else if let Some(display) = self.display.as_mut() {
+                        display.preview_drawing(&self.session, &self.window, &key);
+                    }
+                }
                 Background::Offline { tiles, done } => {
                     self.session.ui["status"]["offline"] = json!({"tiles":tiles,"done":done})
                 }
@@ -268,6 +290,17 @@ impl App<'_> {
                 }
             }
             self.redraw = true;
+        }
+        if self.startup_pending
+            && self.session.ui["ready"] == true
+            && (self.session.data.has_data()
+                || self.session.ui["status"]["data"]["loading"] != true)
+        {
+            self.startup_pending = false;
+            let _ = profile::write_json(
+                &self.session.profile.root.join("last-start.json"),
+                &self.session.startup_report(),
+            );
         }
     }
 

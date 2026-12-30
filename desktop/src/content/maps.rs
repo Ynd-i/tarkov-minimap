@@ -342,6 +342,20 @@ impl DataStore {
         }))
     }
 
+    /// A download may finish after the map or route preview has changed.
+    /// Read the current definition's file only if this bundle still needs it.
+    pub fn attach_drawing(&self, bundle: &mut Value, key: &str) -> bool {
+        if bundle["key"] != key || bundle["svg"].is_string() {
+            return false;
+        }
+        let Some(svg) = self.def(key).and_then(|def| self.cached_svg(def)) else {
+            return false;
+        };
+        bundle["svg"] = svg.into();
+        bundle["def"]["hasSvg"] = true.into();
+        true
+    }
+
     pub fn map_bundle(&self, key: &str, mode: &str, api_map_id: &str) -> Value {
         let Some(def) = self.def(key) else {
             return Value::Null;
