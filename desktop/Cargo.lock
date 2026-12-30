@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "tarkov-minimap"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "embed-resource",

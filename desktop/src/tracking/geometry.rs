@@ -2,6 +2,7 @@
 //! uses a small sliding window, while the optional drawing uses its own query.
 use super::{
     low_prop::{self, PropExit},
+    overhead::{self, OverheadExit},
     round,
     tgeo::{Triangles, Vertex},
     Fix, Xz,
@@ -67,17 +68,31 @@ impl Surface {
     }
 }
 
-fn camera_floor(index: &mut impl Triangles, fix: Fix) -> io::Result<Option<f64>> {
+struct CameraFloors {
+    nearest: f64,
+    upward: Option<f64>,
+}
+
+fn camera_floors(index: &mut impl Triangles, fix: Fix) -> io::Result<Option<CameraFloors>> {
     let p = fix.position();
-    let mut floor = None;
+    let mut nearest = None;
+    let mut upward = None;
     index.query(p, 0.0, |f| {
-        if let Some(y) = Surface::new(f.points).floor_at(p) {
-            if y >= fix.y - 1.95 && y <= fix.y - 0.15 && floor.is_none_or(|old| y > old) {
-                floor = Some(y);
-            }
+        let surface = Surface::new(f.points);
+        let Some(y) = surface
+            .floor_at(p)
+            .filter(|y| (fix.y - 1.95..=fix.y - 0.15).contains(y))
+        else {
+            return;
+        };
+        if nearest.is_none_or(|old| y > old) {
+            nearest = Some(y);
+        }
+        if surface.normal.y > 0.0 && upward.is_none_or(|old| y > old) {
+            upward = Some(y);
         }
     })?;
-    Ok(floor)
+    Ok(nearest.map(|nearest| CameraFloors { nearest, upward }))
 }
 
 // Stream clipped edges to either the movement window or the drawing sink.
@@ -409,6 +424,7 @@ enum Departure {
         faces: Vec<Projection>,
     },
     Prop(PropExit),
+    Overhead(OverheadExit),
 }
 
 impl Departure {
@@ -421,6 +437,7 @@ impl Departure {
         let mut first = f64::INFINITY;
         let mut inside = false;
         let mut seed = None;
+        let mut ambiguous = false;
         let mut faces = Vec::new();
         index.query(start, REACH, |face| {
             let [a, b, c] = face.points;
@@ -441,9 +458,10 @@ impl Departure {
                 if h < first - EPS {
                     first = h;
                     inside = ny > 0.0;
-                    seed = inside.then_some(a);
-                } else if h <= first + EPS && ny > 0.0 {
-                    inside = true;
+                    seed = Some(a);
+                    ambiguous = false;
+                } else if h <= first + EPS && (!inside || ny < 0.0) {
+                    ambiguous = true;
                 }
             }
             if a.y.min(b.y).min(c.y) > y + HIGH {
@@ -461,15 +479,18 @@ impl Departure {
             });
         })?;
         if inside || first <= HIGH {
-            if !inside || first >= HIGH {
+            if ambiguous || first >= HIGH {
                 return Ok(None);
             }
             let Some(seed) = seed else {
                 return Ok(None);
             };
-            return Ok(
-                low_prop::detect(index, Vertex { pos: start, y }, seed, REACH)?.map(Self::Prop),
-            );
+            let origin = Vertex { pos: start, y };
+            return Ok(if inside {
+                low_prop::detect(index, origin, seed, REACH)?.map(Self::Prop)
+            } else {
+                overhead::detect(index, origin, seed, REACH)?.map(Self::Overhead)
+            });
         }
         Ok(
             outward(&lines, start, Xz::default()).then_some(Self::Overlap {
@@ -484,6 +505,7 @@ impl Departure {
     fn clear(&self, p: Xz, d: Xz) -> Option<bool> {
         match self {
             Self::Prop(prop) => prop.clear(p, d),
+            Self::Overhead(edge) => edge.clear(p, d),
             Self::Overlap {
                 start,
                 lines,
@@ -528,15 +550,30 @@ pub(super) struct Guide {
 
 impl Guide {
     pub fn start(index: &mut impl Triangles, fix: Fix, photo: bool) -> io::Result<Option<Self>> {
-        let floor = if photo {
-            let Some(y) = camera_floor(index, fix)? else {
-                return Ok(None);
-            };
-            y
-        } else {
-            fix.y
-        };
         let p = fix.position();
+        if !photo {
+            return Self::at_floor(index, p, fix.y);
+        }
+        let Some(floors) = camera_floors(index, fix)? else {
+            return Ok(None);
+        };
+        // Keep any usable nearest plane, regardless of winding. A lower
+        // plane is valid only when it proves an exit from under the lip.
+        if let Some(guide) = Self::at_floor(index, p, floors.nearest)? {
+            return Ok(Some(guide));
+        }
+        let Some(ground) = floors.upward else {
+            return Ok(None);
+        };
+        let gap = floors.nearest - ground;
+        if gap <= 2.0 * LOW || gap >= HIGH {
+            return Ok(None);
+        }
+        Ok(Self::at_floor(index, p, ground)?
+            .filter(|guide| matches!(guide.departure, Some(Departure::Overhead(_)))))
+    }
+
+    fn at_floor(index: &mut impl Triangles, p: Xz, floor: f64) -> io::Result<Option<Self>> {
         let window = Window::read(index, floor, p, R)?;
         if !window.floor {
             return Ok(None);
@@ -719,6 +756,9 @@ pub(super) fn outlines(
         .map(|(_, key)| key.map(|n| n as f64 / 100.0))
         .collect())
 }
+#[cfg(test)]
+mod overhead_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

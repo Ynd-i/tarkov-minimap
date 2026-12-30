@@ -442,6 +442,27 @@ pub(super) mod tests {
             fs::write(index, meta).unwrap();
         }
 
+        pub fn write_factory(&self, triangles: &[Tri]) {
+            let points: Vec<_> = triangles
+                .iter()
+                .flatten()
+                .map(|p| [p.pos.x as f32, p.y as f32, p.pos.z as f32])
+                .collect();
+            let count = triangles.len() as u32;
+            let faces: Vec<_> = (0..count)
+                .map(|id| [3 * id, 3 * id + 1, 3 * id + 2])
+                .collect();
+            self.write(
+                "factory",
+                &points,
+                &faces,
+                &[(GLOBAL, (0..count).collect())],
+            );
+            let manifest = serde_json::json!({"format":"TGEO","version":1,"synthetic":false,"maps":{"factory":{
+                "vertices":points.len(),"triangles":faces.len(),"status":"exported"}}});
+            fs::write(self.0.join("manifest.json"), manifest.to_string()).unwrap();
+        }
+
         pub fn factory(&self) {
             self.write(
                 "factory",
@@ -467,8 +488,52 @@ pub(super) mod tests {
         }
     }
 
+    pub type Tri = [Vertex; 3];
+
+    pub fn cuboid([left, right, bottom, top, back, front]: [f64; 6]) -> Vec<Tri> {
+        let v = [back, front]
+            .into_iter()
+            .flat_map(|z| {
+                [
+                    Vertex::new(left, bottom, z),
+                    Vertex::new(right, bottom, z),
+                    Vertex::new(right, top, z),
+                    Vertex::new(left, top, z),
+                ]
+            })
+            .collect::<Vec<_>>();
+        [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+        ]
+        .map(|face| face.map(|id| v[id]))
+        .to_vec()
+    }
+
+    pub fn floor(y: f64, left: f64, right: f64, back: f64, front: f64) -> Vec<Tri> {
+        let a = Vertex::new(left, y, back);
+        let b = Vertex::new(left, y, front);
+        let c = Vertex::new(right, y, front);
+        let d = Vertex::new(right, y, back);
+        vec![[a, b, c], [a, c, d]]
+    }
+
+    pub fn ground() -> Vec<Tri> {
+        floor(-0.05, -4.0, 4.0, -4.0, 4.0)
+    }
+
     #[derive(Default)]
-    pub struct Mesh(pub Vec<[Vertex; 3]>);
+    pub struct Mesh(pub Vec<Tri>);
     impl Triangles for Mesh {
         fn query(&mut self, center: Xz, r: f64, mut visit: impl FnMut(Face)) -> io::Result<()> {
             for (id, &points) in self.0.iter().enumerate() {

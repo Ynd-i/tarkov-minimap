@@ -6,7 +6,8 @@ use super::Xz;
 use std::collections::{HashMap, HashSet};
 use std::io;
 
-type Edge = (usize, usize);
+pub(super) const MAX_FACES: usize = 16_384;
+pub(super) type Edge = (usize, usize);
 
 struct Node {
     p: Vertex,
@@ -14,14 +15,14 @@ struct Node {
 }
 
 #[derive(Clone, Copy)]
-struct Face {
-    id: u32,
-    nodes: [usize; 3],
-    points: [Vertex; 3],
+pub(super) struct Face {
+    pub id: u32,
+    pub nodes: [usize; 3],
+    pub points: [Vertex; 3],
 }
 
 impl Face {
-    fn edges(self) -> [Edge; 3] {
+    pub fn edges(&self) -> [Edge; 3] {
         let [a, b, c] = self.nodes;
         [(a, b), (b, c), (c, a)]
     }
@@ -72,63 +73,56 @@ fn nearby(a: Xz, b: Xz, radius: f64) -> bool {
 
 // With the same winding on each face, a matched opposite edge proves that
 // coverage continues across a seam. A crack or a thin rail fails this test.
-fn continuous_floor(faces: &[Ground], floor: &Ground, radius: f64) -> bool {
+pub(super) fn continuous_floor<'a>(faces: impl Iterator<Item = &'a Face>, radius: f64) -> bool {
     let mut edges = HashSet::new();
-    for g in faces {
-        let span = radius * g.slope;
-        if (g.h - floor.h).abs() + span > 0.1 || g.h - span < -1.0 || g.h + span > 0.25 {
-            continue;
-        }
-        for (i, edge) in g.face.edges().into_iter().enumerate() {
-            if nearby(g.face.points[i].pos, g.face.points[(i + 1) % 3].pos, radius)
+    for face in faces {
+        for (i, edge) in face.edges().into_iter().enumerate() {
+            if nearby(face.points[i].pos, face.points[(i + 1) % 3].pos, radius)
                 && !edges.insert(edge)
             {
                 return false;
             }
         }
     }
-    radius * floor.slope <= 0.1 && paired(&edges)
+    paired(&edges)
 }
 
-// Clip the full face against the volume reachable by the disc, including
-// overhangs missed by the normal standing-height wall slice.
-fn intersects(points: [Vertex; 3], direction: Xz, radius: f64, y: f64, top: f64) -> bool {
-    let mut polygon = points.to_vec();
-    let mut clipped = Vec::with_capacity(10);
-    for plane in 0..7 {
-        let signed = |p: Vertex| match plane {
-            0 => p.y - LOW - y + 0.1,
-            1 => HIGH + top - p.y,
-            2 => direction.dot(p.pos) + R,
-            3 => radius - p.pos.x,
-            4 => radius + p.pos.x,
-            5 => radius - p.pos.z,
-            _ => radius + p.pos.z,
+// Reuse both buffers across all faces and edges in a departure query.
+#[derive(Default)]
+pub(super) struct Polygon {
+    pub points: Vec<Vertex>,
+    clipped: Vec<Vertex>,
+}
+
+impl Polygon {
+    pub fn reset(&mut self, points: &[Vertex]) {
+        self.points.clear();
+        self.points.extend_from_slice(points);
+    }
+
+    pub fn clip(&mut self, signed: impl Fn(Vertex) -> f64) {
+        let Some(mut a) = self.points.last().copied() else {
+            return;
         };
-        let mut a = *polygon.last().unwrap();
+        self.clipped.clear();
         let mut u = signed(a);
-        for &b in &polygon {
+        for &b in &self.points {
             let v = signed(b);
             if (u < 0.0) != (v < 0.0) {
                 let k = u / (u - v);
-                clipped.push(Vertex {
+                self.clipped.push(Vertex {
                     pos: a.pos + (b.pos - a.pos) * k,
                     y: a.y + k * (b.y - a.y),
                 });
             }
             if v >= 0.0 {
-                clipped.push(b);
+                self.clipped.push(b);
             }
             a = b;
             u = v;
         }
-        if clipped.is_empty() {
-            return false;
-        }
-        std::mem::swap(&mut polygon, &mut clipped);
-        clipped.clear();
+        std::mem::swap(&mut self.points, &mut self.clipped);
     }
-    true
 }
 
 struct RoofHit {
@@ -256,16 +250,33 @@ fn clear_ground(faces: &[Face], shell: &HashSet<u32>, direction: Xz, reach: f64)
     }) else {
         return false;
     };
-    if top - floor.h + 0.1 >= HIGH || !continuous_floor(&ground, floor, radius) {
+    let support = ground.iter().filter_map(|g| {
+        let span = radius * g.slope;
+        ((g.h - floor.h).abs() + span <= 0.1 && g.h - span >= -1.0 && g.h + span <= 0.25)
+            .then_some(&g.face)
+    });
+    if top - floor.h + 0.1 >= HIGH || !continuous_floor(support, radius) {
         return false;
     }
-    !other
-        .iter()
-        .any(|&p| intersects(p, direction, radius, floor.h, top))
-        && outside(&roofs, direction, radius)
+    // Include overhangs missed by the normal standing-height wall slice.
+    let mut polygon = Polygon::default();
+    for points in other {
+        polygon.reset(&points);
+        polygon.clip(|p| p.y - LOW - floor.h + 0.1);
+        polygon.clip(|p| HIGH + top - p.y);
+        polygon.clip(|p| direction.dot(p.pos) + R);
+        polygon.clip(|p| radius - p.pos.x);
+        polygon.clip(|p| radius + p.pos.x);
+        polygon.clip(|p| radius - p.pos.z);
+        polygon.clip(|p| radius + p.pos.z);
+        if !polygon.points.is_empty() {
+            return false;
+        }
+    }
+    outside(&roofs, direction, radius)
 }
 
-fn vertex_key(p: Vertex) -> [u64; 3] {
+pub(super) fn vertex_key(p: Vertex) -> [u64; 3] {
     [p.pos.x, p.y, p.pos.z].map(|v| if v == 0.0 { 0 } else { v.to_bits() })
 }
 
@@ -285,7 +296,7 @@ pub(super) fn detect(
         if overflow || face.points.iter().all(|v| v.y < origin.y - 1.0) {
             return;
         }
-        if faces.len() >= 16384 {
+        if faces.len() >= MAX_FACES {
             overflow = true;
             return;
         }
@@ -411,53 +422,12 @@ mod tests {
     use crate::tracking::{
         geometry::{Guidance, Guide},
         near,
-        tgeo::tests::Mesh,
+        tgeo::tests::{cuboid, floor, ground, Mesh, Tri},
         Fix,
     };
-    type Tri = [Vertex; 3];
-
-    fn cuboid([left, right, bottom, top, back, front]: [f64; 6]) -> Vec<Tri> {
-        let v = [back, front]
-            .into_iter()
-            .flat_map(|z| {
-                [
-                    Vertex::new(left, bottom, z),
-                    Vertex::new(right, bottom, z),
-                    Vertex::new(right, top, z),
-                    Vertex::new(left, top, z),
-                ]
-            })
-            .collect::<Vec<_>>();
-        [
-            [0, 2, 1],
-            [0, 3, 2],
-            [4, 5, 6],
-            [4, 6, 7],
-            [0, 4, 7],
-            [0, 7, 3],
-            [1, 2, 6],
-            [1, 6, 5],
-            [0, 1, 5],
-            [0, 5, 4],
-            [2, 3, 7],
-            [2, 7, 6],
-        ]
-        .map(|face| face.map(|id| v[id]))
-        .to_vec()
-    }
-
-    fn floor(y: f64, left: f64, right: f64, back: f64, front: f64) -> Vec<Tri> {
-        let a = Vertex::new(left, y, back);
-        let b = Vertex::new(left, y, front);
-        let c = Vertex::new(right, y, front);
-        let d = Vertex::new(right, y, back);
-        vec![[a, b, c], [a, c, d]]
-    }
 
     const BOX: [f64; 6] = [-0.45, 0.45, -0.04, 1.0, -0.8, 0.1];
-    fn ground() -> Vec<Tri> {
-        floor(-0.05, -4.0, 4.0, -4.0, 4.0)
-    }
+
     fn pending(triangles: Vec<Tri>) -> bool {
         let mut mesh = Mesh(triangles);
         Guide::start(&mut mesh, Fix::default(), false)
@@ -470,25 +440,7 @@ mod tests {
         use crate::tracking::{quat_of_yaw, tgeo::tests::Fixture, Tracker};
         use serde_json::json;
         let f = Fixture::new();
-        let triangles = [ground(), cuboid(BOX)].concat();
-        let points: Vec<_> = triangles
-            .iter()
-            .flatten()
-            .map(|p| [p.pos.x as f32, p.y as f32, p.pos.z as f32])
-            .collect();
-        let count = triangles.len() as u32;
-        let faces: Vec<_> = (0..count)
-            .map(|id| [3 * id, 3 * id + 1, 3 * id + 2])
-            .collect();
-        f.write(
-            "factory",
-            &points,
-            &faces,
-            &[(u32::MAX, (0..count).collect())],
-        );
-        let manifest = json!({"format":"TGEO","version":1,"synthetic":false,"maps":{"factory":{
-            "vertices":points.len(),"triangles":faces.len(),"status":"exported"}}});
-        std::fs::write(f.0.join("manifest.json"), manifest.to_string()).unwrap();
+        f.write_factory(&[ground(), cuboid(BOX)].concat());
         let settings = json!({"geometryDir":f.0,"facing":{"k":0.1}});
         let mut m = Tracker::new(&settings, &f.0, &f.0.join("test.exe"));
         m.set_map("factory", Some("factory"));
