@@ -170,7 +170,7 @@
       this.target = null;
       this.opts = { follow: true, rotate: false, style: 'svg', show: {} };
       this.followPpm = null;   // zoom to use while following (null = default)
-      this.fitted = true;      // showing the whole map because there is no position yet
+      this.fitted = true;      // showing all the map (or the route preview's points)
       this.svgGroups = [];
       this.measure = document.createElement('canvas').getContext('2d');
       this.measure.font = LABEL_FONT;
@@ -212,9 +212,16 @@
     }
 
     get ppm() { return this.proj ? this.s * this.proj.unitsPerMeter : 1; }
-    fitPpm() {
+    // Some drawings extend past the tile bounds (notably Terminal). Keep
+    // the whole drawing and any floor tiles visible in the same overview.
+    get fitRect() {
+      const a = this.mapRect, b = this.svgRect;
+      if (!this.useSvg || !this.def?.svgBounds) return a;
+      const u0 = Math.min(a.u0, b.u0), v0 = Math.min(a.v0, b.v0);
+      return { u0, v0, w: Math.max(a.u1, b.u1) - u0, h: Math.max(a.v1, b.v1) - v0 };
+    }
+    fitPpm(r = this.fitRect) {
       if (!this.proj) return 1;
-      const r = this.mapRect;
       return Math.min(this.w / r.w, this.h / r.h) * 0.96 * this.proj.unitsPerMeter;
     }
     minPpm() { return this.fitPpm() * 0.6; }
@@ -229,22 +236,32 @@
     }
 
     // ---- content ----
-    setOptions(opts) {
+    setOptions(opts, resetZoom = false) {
       const styleChanged = opts.style !== undefined && opts.style !== this.opts.style;
       const rotateChanged = opts.rotate !== undefined && opts.rotate !== this.opts.rotate;
       const followWas = this.opts.follow;
+      const zoomChanged = resetZoom || (opts.overview !== undefined && opts.overview !== this.opts.overview)
+        || (opts.span !== undefined && opts.span !== this.opts.span);
       Object.assign(this.opts, opts);
-      // centring again after a look elsewhere: an indoor / outdoor change that happened meanwhile is made up for
-      if (this.spanDue && this.opts.follow && !followWas) { this.spanDue = false; if (this.player && !this.fitted) this.zoomTo(this.followPpm || this.defaultFollowPpm()); }
+      if (zoomChanged) {
+        this.cancelZoom();
+        this.followPpm = this.opts.savedPpm || null;
+        this.spanDue = !!(this.player && !this.opts.follow && !this.opts.overview);
+      }
+      // Apply any width change deferred while the user was looking elsewhere.
+      if (this.spanDue && this.opts.follow && !followWas) {
+        this.spanDue = false;
+        if (this.player && !this.fitted) this.zoomTo(this.followPpm || this.defaultFollowPpm());
+      }
       this.playerEl.classList.toggle('as-dot', this.opts.marker !== 'arrow');
       if (styleChanged && this.bundle) this.buildImagery();
-      if (rotateChanged || opts.follow) this.applyFollow(false);
+      if ((zoomChanged && (this.opts.overview || !this.player)) || (styleChanged && this.fitted)) { this.fit(); return; }
+      if (rotateChanged || opts.follow) this.applyFollow(zoomChanged);
       this.layout();
     }
 
-    setMap(bundle, savedPpm) {
-      cancelAnimationFrame(this.zoomAnim); // a zoom still under way belongs to the map that is left
-      this.spanDue = false;
+    setMap(bundle, savedPpm = this.opts.savedPpm) {
+      this.cancelZoom();
       this.bundle = bundle;
       this.def = bundle ? bundle.def : null;
       this.items = [];
@@ -677,10 +694,11 @@
 
     fit() {
       if (!this.proj) return;
-      const r = this.mapRect;
+      this.cancelZoom();
+      const r = this.fitRect;
       this.cu = r.u0 + r.w / 2; this.cv = r.v0 + r.h / 2;
       this.theta = 0;
-      this.s = this.fitPpm() / this.proj.unitsPerMeter;
+      this.s = this.fitPpm(r) / this.proj.unitsPerMeter;
       if (this.fitPts && this.w && this.h) {
         const q = this.fitPts.pts.map((p) => this.proj.project(p.x, p.z));
         const us = q.map((p) => p[0]), vs = q.map((p) => p[1]);
@@ -757,19 +775,27 @@
       return false;
     }
 
+    cancelZoom() {
+      if (this.zoomAnim) cancelAnimationFrame(this.zoomAnim);
+      this.zoomAnim = 0;
+      this.spanDue = false;
+    }
+
     // Change the zoom over a moment instead of at once.
     zoomTo(ppm) {
       if (!this.proj) return;
       const from = this.ppm, to = clamp(ppm, this.minPpm(), PPM_MAX);
-      cancelAnimationFrame(this.zoomAnim);
-      if (Math.abs(to - from) / from < 0.02) { this.setPpm(to); this.layout(); return; }
+      this.cancelZoom();
+      if (Math.abs(to - from) / from < 0.02 || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        this.setPpm(to); this.layout(); return;
+      }
       const t0 = performance.now(), ms = 450;
       const step = (now) => {
         const k = Math.min(1, (now - t0) / ms), e = k * k * (3 - 2 * k);
         this.setPpm(from * Math.pow(to / from, e));
         if (this.opts.follow && this.player) this.applyFollow(false);
         this.layout();
-        if (k < 1) this.zoomAnim = requestAnimationFrame(step);
+        this.zoomAnim = k < 1 ? requestAnimationFrame(step) : 0;
       };
       this.zoomAnim = requestAnimationFrame(step);
     }
@@ -777,11 +803,17 @@
     // The width the window shows while following has changed (indoors / outdoors): go there
     // smoothly. A zoom set by hand is kept in proportion. While the player looks elsewhere the view
     // is left alone and the change is made up for when it centres again.
-    setSpan(span) {
+    setSpan(span, direction) {
       const was = this.opts.span;
-      if (!(span > 0) || span === was) { this.opts.span = span; return; }
+      if (!(span > 0)) return;
       this.opts.span = span;
-      if (was > 0 && this.followPpm) this.followPpm *= was / span;
+      if (span === was) {
+        // With only one direction enabled, repeated crossings must not
+        // multiply the zoom. Return to the target only from the other side.
+        const target = this.defaultFollowPpm();
+        if (direction === 'in' ? this.ppm >= target : this.ppm <= target) return;
+        this.followPpm = null;
+      } else if (was > 0 && this.followPpm) this.followPpm *= was / span;
       if (!this.player || this.fitted) return;
       if (this.opts.follow) this.zoomTo(this.followPpm || this.defaultFollowPpm()); else this.spanDue = true;
     }
@@ -803,6 +835,7 @@
 
     zoomBy(factor, px, py) {
       if (!this.proj) return;
+      this.cancelZoom();
       const keep = px != null && !(this.opts.follow && this.player);
       const before = keep ? this.toMap(px, py) : null;
       this.setPpm(this.ppm * factor);
@@ -818,7 +851,14 @@
 
     onResize() {
       if (!this.proj) return;
-      if (this.fitted) this.fit(); else { this.setPpm(this.ppm); this.layout(); }
+      if (this.fitted || this.opts.overview) { this.fit(); return; }
+      // Automatic widths are measured across the shorter side. Keep a
+      // hand-set scale in pixels per metre instead.
+      if (this.opts.follow && this.player && this.opts.span > 0 && !this.followPpm) {
+        this.cancelZoom();
+        this.setPpm(this.defaultFollowPpm());
+      } else this.setPpm(this.ppm);
+      this.layout();
     }
 
     // ---- drawing ----

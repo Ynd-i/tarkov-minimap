@@ -8,7 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 
-const { DEFAULTS, JsonFile, setPath } = require('./src/settings.js');
+const { DEFAULTS, JsonFile, loadSettings, setPath } = require('./src/settings.js');
 const { DataStore, dataMode } = require('./src/data.js');
 const { LogWatcher } = require('./src/logs.js');
 const { QuestTracker } = require('./src/quests.js');
@@ -1378,17 +1378,18 @@ function onHotkey(name) {
 
 // ---- settings ---------------------------------------------------------------------------------
 
+const ZOOM_SWITCHES = new Set(['autoZoom', 'zoomOnStart', 'indoorZoom', 'outdoorZoom', 'zoomOnEnd']);
 const SETTABLE = new Set([
   'opacity', 'alwaysOnTop', 'locked', 'autoMap', 'modeOverride', 'follow', 'rotate', 'style', 'language', 'trashScreenshots',
   'myExits', 'liveFacing', 'liveMove', 'liveGeometry', 'autoShot', 'autoShotSeconds', 'autoShotTrash', 'autoShotSmart', 'marker', 'packMark', 'exitRead', 'autoQuests',
-  'placeZoom', 'spawnSeconds', 'raidShow', 'startWithWindows', 'compact', 'raidView', 'indoorZoom', 'exitList', 'questFilter.trader', 'questFilter.loyalty',
+  'placeZoom', 'spawnSeconds', 'raidShow', 'startWithWindows', 'compact', 'raidView', ...ZOOM_SWITCHES, 'exitList', 'questFilter.trader', 'questFilter.loyalty',
   'show.pmc', 'show.scav', 'show.shared', 'show.exitsExtra', 'show.exitsUnlisted', 'show.clock', 'show.transits', 'show.spawns', 'show.bosses', 'show.labels', 'show.questLabels', 'show.extractLabels', 'show.trail', 'show.edges', 'show.route', 'nearAlert', 'nearMeters',
   'show.walls', 'hotkeys.toggle', 'hotkeys.lock', 'hotkeys.zoomIn', 'hotkeys.zoomOut', 'hotkeys.nextTarget', 'hotkeys.side',
 ]);
 
 function applySetting(key, value) {
   if (!SETTABLE.has(key)) return false;
-  if ((key === 'liveGeometry' || key === 'show.walls') && typeof value !== 'boolean') return false;
+  if ((ZOOM_SWITCHES.has(key) || key === 'liveGeometry' || key === 'show.walls') && typeof value !== 'boolean') return false;
   if (key === 'opacity') value = Math.min(1, Math.max(0.25, +value || 1));
   if (key === 'autoShotSeconds') value = Math.min(120, Math.max(5, Math.round(+value) || 10));
   if (key === 'style') value = value === 'tile' ? 'tile' : 'svg';
@@ -2014,15 +2015,13 @@ async function boot() {
   const userData = app.getPath('userData');
   try { collisionMaps = readCollisionMaps(userData); }
   catch (e) { console.warn('Ignoring collisions.json:', e.message); }
-  store = new JsonFile(path.join(userData, 'settings.json'), DEFAULTS);
+  store = loadSettings(path.join(userData, 'settings.json'));
   geometry = new LiveGeometry(defaultFolders(userData, __dirname, app.isPackaged && process.execPath), () => {
     if (!state.ready || quitting) return;
     if (geometry.state !== 'active') wallLayer.update(null);
     send('status', { status: statusInfo() });
   });
   geometry.configure(store.data.geometryDir);
-  // 26 Dec 2026: the raid view became "by map". A stored 160 was the old default, never a choice.
-  if (store.data.raidViewV !== 2) { if (store.data.raidView === 160) store.data.raidView = 'auto'; store.data.raidViewV = 2; store.save(); }
   userFile = new JsonFile(path.join(userData, 'quests.json'), { manual: {}, done: {} });
   if (args['screens-dir']) store.data.screenshotsDir = path.resolve(String(args['screens-dir']));
   if (args['logs-dir']) store.data.logsDir = path.resolve(String(args['logs-dir']));

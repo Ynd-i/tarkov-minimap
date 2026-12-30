@@ -13,16 +13,7 @@
 
   const MODE_NAMES = { Regular: 'PvP', Pve: 'PvE', PvpSeason: 'PvP season' };
   const FACTION_NAMES = { pmc: 'PMC exit', scav: 'Scav exit', shared: 'Exit for PMCs and Scavs' };
-  // How much of the map the window shows in a raid ("Auto"), in metres across its shorter side:
-  // close on the small and indoor maps, wider where you have to see further ahead.
-  // (26 Dec 2026: the first values were a quarter too close for the user; these are those / 0.75)
-  const RAID_SPAN = {
-    'the-labyrinth': 80, icebreaker: 80, factory: 95, 'the-lab': 120, 'end-of-the-line': 140, 'ground-zero': 145, interchange: 175, 'streets-of-tarkov': 175,
-    reserve: 200, customs: 200, terminal: 200, shoreline: 265, lighthouse: 265, woods: 295,
-  };
-  // Inside a building the window shows 60 % of the outdoor width and never more than 110 m. Maps that
-  // are one building anyway (Factory, The Lab, ...: view of 120 m or less) keep their view.
-  const indoorSpan = () => { const s = raidSpan(); return s <= 120 ? s : Math.min(s * 0.6, 110); };
+  const zoom = new window.MMRaidZoom();
   const LOOK_AWAY_MS = 8000;  // dragging the map in a raid looks away for this long, then it is centred on me again
   const WHEEL_IDLE_MS = 30000; // the wheel zooms only if the pointer was really moved over the window this recently
   // what an exit asks for beyond walking up to it
@@ -87,50 +78,37 @@
     const m = S.maps.find((x) => x.key === key);
     return m ? m.name : key || '';
   }
-  // The raid in progress, when the map on screen is the one it is on.
-  // metres across the window in a raid; 0 = keep the zoom as it was set by hand
-  function raidSpan() {
-    const v = S.settings ? S.settings.raidView : 0;
-    if (v === 'auto') return RAID_SPAN[S.map.key] || 200;
-    return +v > 0 ? +v : 0;
-  }
-  // In a raid the map always comes back to me: dragging it, or jumping to a quest place, only looks
-  // away for a few seconds. Outside a raid dragging is browsing, and centring is switched off until
-  // the next raid starts.
+  // When following in a raid, dragging only looks away for a few seconds.
+  // Browsing the overview never changes the saved follow preference.
   const pointerAt = { x: -1, y: -1, t: 0 };
   let lookAwayTimer = null;
   function lookAway() {
-    if (!S.settings || !S.settings.follow) return;
+    if (!S.settings || !S.settings.follow || zoom.overview) return;
     if (!inRaid()) { setSetting('follow', false); return; }
     S.lookAway = true;
     view.setOptions({ follow: false });
     clearTimeout(lookAwayTimer);
-    lookAwayTimer = setTimeout(() => { S.lookAway = false; view.setOptions(viewOptions()); }, LOOK_AWAY_MS);
+    lookAwayTimer = setTimeout(() => { S.lookAway = false; updateView(); }, LOOK_AWAY_MS);
   }
-  // Every raid is shown centred on me at the raid view, whatever was zoomed or dragged to before:
-  // when the raid starts, and also when the minimap is started in the middle of one.
+  // A new raid (including starting the minimap mid-raid) overrides browsing
+  // once. Later updates of the exit list or clock must leave manual zoom alone.
   function raidViewCheck() {
     const r = raidHere();
-    if (!r || !r.startT || r.endT || S.raidViewFor === r.startT || !S.bundle) return;
-    S.raidViewFor = r.startT;
-    S.lookAway = false; clearTimeout(lookAwayTimer);
-    if (!S.settings.follow) setSetting('follow', true);
-    view.setOptions(viewOptions());
-    if (raidSpan() > 0) {
-      view.followPpm = null; view.fitted = true;
-      if (view.player) { view.applyFollow(true); view.layout(); }
+    const started = !!(r && r.startT && !r.endT && S.raidViewFor !== r.startT && S.bundle?.key === r.key);
+    if (started) {
+      S.raidViewFor = r.startT;
+      S.lookAway = false; clearTimeout(lookAwayTimer);
+      if (S.settings.autoZoom && !S.settings.follow) setSetting('follow', true);
     }
+    updateView(started);
   }
-  // Inside a building the view moves closer, outside it opens up again. The answer has to stay the
-  // same for a good second before the zoom changes, so walking past a doorway does not pump it.
-  let indoorVotes = 0;
+
   function indoorCheck() {
-    const now = inRaid() && S.settings.indoorZoom !== false && raidSpan() > 0 && view.indoors();
-    if (now === !!S.indoor) { indoorVotes = 0; return; }
-    if (inRaid() && ++indoorVotes < 3) return; // asked twice a second: a second and a half
-    indoorVotes = 0;
-    S.indoor = now;
-    view.setSpan(viewOptions().span);
+    if (!zoom.watch || !view.player || view.bundle?.key !== S.map.key) return;
+    const direction = zoom.sample(view.indoors());
+    if (!direction) return;
+    if (zoom.overview || view.opts.overview) updateView(true);
+    else view.setSpan(zoom.span, direction);
   }
   // Time left in the raid, from the game's own raid clock.
   function updateClock() {
@@ -208,13 +186,17 @@
     return mm.set(key, value);
   }
 
-  let zoomTimer = null;
+  const zoomTimers = new Map();
   function saveZoomSoon(ppm) {
-    if (!S.map.key) return;
-    S.settings.zoom[S.map.key] = ppm;
-    clearTimeout(zoomTimer);
     const key = S.map.key;
-    zoomTimer = setTimeout(() => mm.saveZoom(key, ppm), 500);
+    if (!key) return;
+    S.settings.zoom[key] = ppm;
+    clearTimeout(zoomTimers.get(key));
+    const timer = setTimeout(async () => {
+      await mm.saveZoom(key, ppm);
+      if (zoomTimers.get(key) === timer) zoomTimers.delete(key);
+    }, 500);
+    zoomTimers.set(key, timer);
   }
 
   // ---- map + markers ----
@@ -233,13 +215,11 @@
     if (!bundle) { view.setMap(null); updateHint(); return; }
     $('map-name').textContent = bundle.name;
     $('map-name').title = bundle.def.grid ? '25 m grid · All levels' : bundle.name;
-    view.setOptions(viewOptions());
-    // in a raid the window opens at the chosen raid view; the zoom set by hand is for browsing
-    view.setMap(bundle, raidHere() && raidSpan() > 0 ? null : S.settings.zoom[key]);
+    raidViewCheck();
+    view.setMap(bundle);
     view.setWalls(S.wallLayer?.key === key ? S.wallLayer : null);
     view.setPlayer(playerHere(), playerHere() ? S.trail : [], S.live);
     rebuildItems();
-    raidViewCheck();
     updateFriends();
     route.refresh();
     updateFloorPill();
@@ -248,9 +228,20 @@
     if (!S.loaded) { S.loaded = true; mm.testReady(); }
   }
 
-  function viewOptions() {
+  function updateView(resetZoom = false) {
     const s = S.settings;
-    return { follow: !!s.follow && !S.lookAway, rotate: !!s.rotate, style: s.style, show: s.show, marker: s.marker, placeZoom: s.placeZoom !== false, span: S.indoor ? indoorSpan() : raidSpan() };
+    const { refit, ...camera } = zoom.configure(s, S.map.key, raidHere());
+    if (camera.overview && S.lookAway) { S.lookAway = false; clearTimeout(lookAwayTimer); }
+    view.setOptions({
+      ...camera, follow: camera.follow && !S.lookAway,
+      style: s.style, show: s.show, marker: s.marker, placeZoom: s.placeZoom !== false,
+    }, resetZoom || refit);
+    for (const key of ['follow', 'rotate']) {
+      const button = $('btn-' + key);
+      button.disabled = camera.overview;
+      button.classList.toggle('on', camera[key]);
+    }
+    if (!$('panel-settings').hidden) syncSettings();
   }
 
   // Quests on the map can be narrowed to one trader, or to those that pay trader standing.
@@ -559,16 +550,16 @@
     const st = S.status || {};
     let text = '', bad = false;
     if (st.data && !st.data.has) {
-      if (st.data.error && !st.data.loading) { text = 'Could not download map data. Check your connection, then Settings \u203a Update now.'; bad = true; }
+      if (st.data.error && !st.data.loading) { text = 'Could not download map data. Check your connection, then use Settings \u203a Advanced \u203a Data \u203a Update now.'; bad = true; }
       else text = 'Downloading map data\u2026';
     } else if (st.ready === false) {
       text = 'Reading game logs\u2026';
     } else if (st.paths && st.paths.logsOk === false) {
-      text = 'Game folder not found: choose its Logs folder under Settings \u203a Game logs (<game folder>\\Logs)'; bad = true;
+      text = 'Game folder not found. Choose its Logs folder under Settings \u203a Advanced \u203a Game logs.'; bad = true;
     } else if (waitingForMap()) {
       text = 'Raid map unknown. Choose a map to browse its exits.';
     } else if (st.paths && !st.paths.screensOk) {
-      text = 'No Screenshots folder yet: take one screenshot in the game (the game makes the folder then), or set it in Settings'; bad = true;
+      text = 'Take a screenshot in game to create the folder or choose it under Settings \u203a Advanced \u203a Screenshots.'; bad = true;
     } else if (S.bundle && S.map.detectedKey && S.map.key !== S.map.detectedKey) {
       text = 'Browsing ' + S.bundle.name + '. Your position shows on ' + mapName(S.map.detectedKey) + '.';
     } else if (st.autoShot && st.autoShot.on && shotErrors[st.autoShot.state]) {
@@ -668,12 +659,18 @@
     for (const pid of ['panel-quests', 'panel-settings']) $(pid).hidden = pid !== id || !$(pid).hidden;
     $('btn-quests').classList.toggle('on', !$('panel-quests').hidden);
     $('btn-settings').classList.toggle('on', !$('panel-settings').hidden);
+    $('btn-settings').setAttribute('aria-expanded', !$('panel-settings').hidden);
     if (!$('panel-quests').hidden) renderQuests();
-    if (!$('panel-settings').hidden) syncSettings();
+    if (!$('panel-settings').hidden) {
+      syncSettings();
+      document.querySelector('#s-tabs .on').focus();
+    }
   }
   function closePanels() {
+    if ($('panel-settings').contains(document.activeElement)) $('btn-settings').focus();
     $('panel-quests').hidden = true; $('panel-settings').hidden = true;
     $('btn-quests').classList.remove('on'); $('btn-settings').classList.remove('on');
+    $('btn-settings').setAttribute('aria-expanded', 'false');
   }
 
   function setTab(tab) {
@@ -725,7 +722,7 @@
         : r.transit ? 'Transit arrival. All spawn sides are shown.'
         : r.zones > 1 ? (r.zone ? r.zone + ' spawn' + (r.by === 'near' ? ' (likely)' : '') + '.' : 'Showing all spawn sides.') : 'PMC exits for this map.';
       box.appendChild(el('p', 'note', status + (Object.keys(nums).length ? ' EX numbers use the saved order.' : '')));
-      box.appendChild(el('p', 'note', !er.on ? 'Reading screenshots is off in Settings.'
+      box.appendChild(el('p', 'note', !er.on ? 'Reading screenshots is off under Settings \u203a Map \u203a Exits.'
         : 'To check this raid’s list, press ' + keyText + (er.shots && er.key ? '. The minimap will request a screenshot.' : ' and take a screenshot while the list is visible.')));
       if (er.last && er.last.text && er.last.state !== 'read' && r.startT && er.last.t >= r.startT) {
         box.appendChild(el('p', 'note', er.last.text));
@@ -942,6 +939,24 @@
   }
 
   // ---- settings panel ----
+  function syncZoomSettings() {
+    const s = S.settings;
+    $('s-zoom-options').hidden = $('s-zoom-options').disabled = !s.autoZoom;
+    $('s-fit').hidden = !zoom.overview;
+    const buildings = s.raidView === 'auto' || zoom.buildings;
+    for (const key of ['indoorZoom', 'outdoorZoom']) document.querySelector('[data-set="' + key + '"]').disabled = !buildings;
+    for (const key of ['follow', 'rotate']) document.querySelector('[data-set="' + key + '"]').disabled = !s.autoZoom;
+    let note = 'Turn off auto zoom to fit the whole map to the window.';
+    if (!s.autoZoom) note = 'The map fits the window. Your marker moves and turns while the map stays still. You can zoom by hand.';
+    else if (zoom.fitAtEnd) note = 'The raid has ended. The whole map fits the window.';
+    else if (!s.zoomOnStart) note = zoom.enter && zoom.leave
+      ? 'Start with the whole map and return to it when you leave a building.'
+      : 'Start with the whole map. You can zoom by hand.';
+    else if (!zoom.raidSpan) note = 'Use the last manual zoom for each map. Building zoom is paused.';
+    else if (!zoom.buildings) note = 'Already close indoors. Turn off zoom at raid start to see the whole map outside.';
+    $('s-zoom-note').textContent = note;
+  }
+
   function syncSettings() {
     const s = S.settings, st = S.status || {};
     $('s-opacity').value = Math.round(s.opacity * 100);
@@ -950,6 +965,7 @@
       const v = c.dataset.set.split('.').reduce((o, k) => (o == null ? o : o[k]), s);
       if (c.type === 'checkbox') c.checked = v !== false && !!v; else c.value = v;
     });
+    syncZoomSettings();
     $('s-automap').checked = !!S.map.auto;
     const lockKey = hotkey('lock');
     $('s-lock-note').textContent = lockKey
@@ -1110,6 +1126,29 @@
   }
 
   function bindSettings() {
+    const tabs = Array.from($('s-tabs').querySelectorAll('[role=tab]'));
+    function selectTab(tab) {
+      if (tab.classList.contains('on')) return;
+      for (const t of tabs) {
+        const selected = t === tab;
+        t.classList.toggle('on', selected);
+        t.setAttribute('aria-selected', selected);
+        t.tabIndex = selected ? 0 : -1;
+        $(t.getAttribute('aria-controls')).hidden = !selected;
+      }
+      $('s-body').scrollTop = 0;
+      tab.focus();
+    }
+    tabs.forEach((tab, i) => {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', (e) => {
+        const next = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        selectTab(tabs[next]);
+      });
+    });
+    $('s-fit').addEventListener('click', () => { view.fit(); closePanels(); });
     $('s-opacity').addEventListener('input', (e) => setSetting('opacity', +e.target.value / 100).then(() => {
       $('s-opacity-out').textContent = e.target.value + '%';
     }));
@@ -1146,6 +1185,7 @@
       inp.addEventListener('focus', () => { inp.value = 'Press keys\u2026'; });
       inp.addEventListener('blur', () => syncSettings());
       inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) return;
         e.preventDefault();
         e.stopPropagation();
         if (e.key === 'Escape') { inp.blur(); return; }
@@ -1162,13 +1202,10 @@
     $('app').classList.toggle('compact', s.compact !== false);
     $('lock-badge').hidden = !s.locked;
     $('lock-key').textContent = hotkey('lock') || 'tray icon';
-    $('btn-follow').classList.toggle('on', !!s.follow);
-    $('btn-rotate').classList.toggle('on', !!s.rotate);
     $('btn-lock').title = 'Lock: mouse clicks pass through to the game' + (hotkey('lock') ? ' (' + hotkey('lock') + ' unlocks)' : '');
     $('btn-hide').title = 'Hide the minimap' + (hotkey('toggle') ? ' (' + hotkey('toggle') + ' shows it again)' : ' (click the tray icon to show it again)');
     if (s.locked) { closePanels(); closeMenu(); $('tip').hidden = true; }
-    view.setOptions(viewOptions());
-    if (!$('panel-settings').hidden) syncSettings();
+    updateView();
   }
 
   // ---- wiring ----
@@ -1227,7 +1264,7 @@
       if (!$('menu').hidden && !e.target.closest('#menu') && !e.target.closest('.pill')) closeMenu();
     });
     document.addEventListener('keydown', (e) => {
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+      if (e.target.matches?.('select, input[type=text], input[type=search]')) return;
       if (e.key === 'Escape') { closeMenu(); closePanels(); }
       else if (e.key === '+' || e.key === '=') view.zoomBy(1.3);
       else if (e.key === '-') view.zoomBy(1 / 1.3);
@@ -1239,6 +1276,9 @@
   async function onEvent(msg) {
     switch (msg.type) {
       case 'settings':
+        // A settings confirmation can arrive while a wheel adjustment is
+        // waiting to be saved. Keep the newer scale for each such map.
+        for (const key of zoomTimers.keys()) msg.settings.zoom[key] = S.settings.zoom[key];
         S.settings = msg.settings;
         applySettings();
         updateClock();
@@ -1285,12 +1325,10 @@
         break;
       case 'raid': {
         S.raid = msg.raid;
-        // a raid has just started: back to the raid view, whatever was zoomed to while browsing
         raidViewCheck();
         rebuildItems();
         updateStatus();
         route.refresh();
-        indoorCheck();
         if (!$('panel-quests').hidden && S.tab === 'exits') renderExits();
         updateClock();
         break;
@@ -1381,7 +1419,7 @@
     auto: S.quests.auto, checked: S.quests.checked,
     friends: view.friends.map((f) => f.label + (f.close ? ' [close]' : '') + (f.stale ? ' [stale]' : '')),
     exitList: $('exit-list').hidden ? null : $('exit-list').textContent, exitsChip: $('st-exits').textContent, toast: $('toast').hidden ? '' : $('toast').textContent,
-    span: Math.round(view.opts.span), indoor: !!S.indoor, follow: view.opts.follow,
+    span: Math.round(view.opts.span), indoor: zoom.inside, overview: zoom.overview, follow: view.opts.follow,
     edges: Array.from(document.querySelectorAll('.mm-edge')).map((e) => e.textContent), exitStrip: $('exit-strip').hidden ? null : Array.from($('exit-strip').children).map((c) => c.textContent),
     compact: $('app').classList.contains('compact') && $('app').classList.contains('locked'), placeNames: view.items.filter((it) => it.kind === 'place' && it.lbl && !it.lbl.classList.contains('mm-hide')).length,
     raid: S.raid, exits: view.items.filter((it) => it.kind === 'extract').map((it) => it.label), heading: view.heading == null ? null : +view.heading.toFixed(3),

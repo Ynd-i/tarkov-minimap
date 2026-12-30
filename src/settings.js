@@ -41,7 +41,11 @@ const DEFAULTS = {
   compact: true,        // locked = map only: no title bar, no status line
   exitBox: false,       // exits without a number: a box of text over the map instead of the one line at the bottom
   exitRead: true,       // read the game's own exit list (O twice) from the screenshot file taken while it is up
-  indoorZoom: true,     // in a raid: closer while inside a building, wider outside
+  autoZoom: true,       // off = fit the whole map, even with a player position
+  zoomOnStart: true,    // use the raid view at the first position
+  indoorZoom: true,     // zoom in when entering a building
+  outdoorZoom: true,    // zoom out when leaving a building
+  zoomOnEnd: false,     // fit the whole map when a raid ends
   raidView: 'auto',     // metres across the window while following in a raid ('auto' = by map, 0 = keep the zoom as set)
   exitList: true,       // this raid's exits with their distance, in a corner of the map (only where it does not cover the middle)
   party: { code: '', name: '' }, // the group of friends whose positions are shared: invitation code, and the name the others see
@@ -106,6 +110,25 @@ class JsonFile {
   }
 }
 
+// Read the saved choices before merging defaults so an explicit exit setting
+// always wins over the single building switch used by earlier versions.
+function loadSettings(file) {
+  const store = new JsonFile(file, {});
+  const saved = store.data;
+  if (saved.raidViewV !== 2) {
+    // Before the per-map view, 160 was the default, never a choice.
+    if (saved.raidView === 160) saved.raidView = 'auto';
+    saved.raidViewV = 2;
+    store.save();
+  }
+  if (saved.outdoorZoom === undefined) {
+    saved.outdoorZoom = saved.indoorZoom !== false;
+    store.save();
+  }
+  store.data = merge(DEFAULTS, saved);
+  return store;
+}
+
 // "show.labels" -> set nested value; returns false for unknown keys
 function setPath(obj, key, value) {
   const parts = String(key).split('.');
@@ -118,4 +141,4 @@ function setPath(obj, key, value) {
   return true;
 }
 
-module.exports = { DEFAULTS, JsonFile, setPath, merge };
+module.exports = { DEFAULTS, JsonFile, loadSettings, setPath, merge };
