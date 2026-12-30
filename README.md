@@ -9,6 +9,20 @@ friends are.
 Under **Assets**, download `Tarkov-Minimap-<version>.zip`, extract the whole folder and open
 `Tarkov Minimap.exe`. The first launch needs an internet connection to download map data.
 
+## Native Windows migration
+
+The Rust and Direct2D desktop port is in progress. The download above remains the
+Electron release. Keep a copy of the release and use a separate data folder for
+testing the port. Both implementations need to understand the same settings,
+map cache, quest progress, party invitations and active-raid records.
+
+The comparison uses a 340 × 372 window on Customs, a stationary view, fixed-zoom
+movement, automatic indoor zoom and the hidden state after movement. Replay the
+same positions at 20 Hz. Record private working set, CPU and GPU engine time for
+the entire process tree. The first rendering experiment used a simplified map
+and omitted live services. Repeat the comparison with the integrated app before
+drawing conclusions about the cost of the new desktop client.
+
 ## What's new in v0.1.7
 
 - Wall guidance can resume when your movement takes you clear of a low
