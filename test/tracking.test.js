@@ -329,6 +329,34 @@ test('map labels avoid the clock, the exit strip and clipped names beyond the vi
   assert.match(ex.lbl.style.transform, /\+ -\d+px/, 'move left when the right side is occupied');
 });
 
+test('a crowded corner keeps the short squad tag and its age in the nearest free space', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const name = { style: {} };
+  view.toScreen = (x, y) => ({ x, y });
+  view.friends = [{ u: 0, v: 0, label: 'A1 Alexandra 15s ago', labelWidth: 102, edge: 'A1 15s ago', shortWidth: 41, name }];
+  const placed = [{ x0: 41, x1: 240, y0: 0, y1: 17 }, { x0: 15, x1: 52, y0: 23, y1: 53 },
+    { x0: 6, x1: 56, y0: 60, y1: 78 }];
+  view.placeFriendNames(placed, 240, 240);
+  assert.equal(name.hidden, false);
+  assert.equal(name.textContent, 'A1 15s ago');
+  assert.deepEqual(placed.at(-1), { x0: 53, x1: 94, y0: 18, y1: 30 });
+  view.placeFriendNames([{ x0: 0, x1: 240, y0: 0, y1: 240 }], 240, 240);
+  assert.equal(name.hidden, true);
+});
+
+test('a numbered exit clears a crowded edge instead of covering an arrow', () => {
+  const view = Object.create(window.MMMapView.prototype);
+  const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
+  Object.assign(view, { root: { clientWidth: 240, clientHeight: 240 }, opts: {}, def: {}, friends: [],
+    items: [{ kind: 'extract', u: 235, v: 24, lbl, lblW: 28, ex: 2 }], toScreen: (x, y) => ({ x, y }),
+    infoWidth: 199, infoHeight: 17, edgeBoxes: [{ x0: 186, x1: 223, y0: 23, y1: 53 },
+      { x0: 180, x1: 234, y0: 59, y1: 77 }, { x0: 180, x1: 234, y0: 84, y1: 102 }] });
+  view.declutter();
+  assert.equal(lbl['mm-hide'], false);
+  assert.equal(lbl.style.transform, 'translateX(calc(-50% + -66px))');
+  assert.equal(lbl.style.top, '-6px');
+});
+
 test('a solo pan reveals an exit and moves an obscured number to the edge only once', () => {
   const view = Object.create(window.MMMapView.prototype);
   const lbl = { style: {}, classList: { toggle(cls, on) { lbl[cls] = on; } } };
