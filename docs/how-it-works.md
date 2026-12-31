@@ -167,9 +167,32 @@ picture follows 1.5 s later, if the chosen interval has passed. Fewer pictures c
 10 s left the position typically 6 m off, one every 30 s about 10 m, one every minute about 20 m
 (and the facing wrong by more than 25 degrees in about half the checks).
 
+"Take an extra one when my marker may be far off" adds pictures that don't wait for the chosen
+interval. This is off unless you switch it on. The true error is only known once a picture arrives,
+so these signs stand in for it:
+
+| Sign | Indoors | Outdoors |
+|---|---|---|
+| The ring around your position | from 5 m (you can choose 3 to 8 m) | from 12 m (8 to 20 m, or never) |
+| You keep walking, but the marker is held at a wall | 2 m | 4 m |
+| Your facing is in doubt while you move | 25° | 35° |
+| The floor under you went up or down | 2 m | no |
+| A jump, a climb or an unclear sprint | 1.5 s later | waits for the interval |
+
+They come at most every 4 seconds and 8 times a minute, and not while you aim, hold the fire button or
+for a second after. For this the minimap also checks whether the fire button is down, during a raid
+and with the game in front. If the picture shows that you really stand at that wall, the wall counts again
+once you have walked away from it. Whether you are indoors comes from the map drawing, as for
+[Raid zoom](#raid-zoom), also with that off. Factory, The Lab and The Labyrinth always count as
+indoors. In 135 recorded stretches, a marker held at a wall for 2 m was more than 4 m off three times
+out of four, and 21 of 23 changes of floor were noticed. Nearly all of these were outdoors, so the
+limits for indoors are a first guess. `accuracy.jsonl` notes for each picture whether it was indoors
+and why it was forced. "Outdoors: never" switches all of these signs off there. Moving your marker
+with the movement keys has to be on.
+
 **Automatic screenshots simulate a key press.** This may trigger anti-cheat or
 violate game rules. Leave the feature off and use manual screenshots if unsure.
-This is the only feature that sends input. It requires an active raid in the
+Extra pictures mean more of these key presses. This is the only feature that sends input. It requires an active raid in the
 game log, the game in front, a hidden pointer and the fire button up. By default,
 the minimap moves the screenshots it requested to the Recycle Bin after reading
 them. You can change that behavior in Settings.

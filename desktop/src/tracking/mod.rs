@@ -252,6 +252,9 @@ impl Tracker {
     pub fn moving(&self) -> bool {
         self.live_move && self.motion.moving()
     }
+    pub fn aiming(&self) -> bool {
+        self.live_move && self.motion.aiming()
+    }
     pub fn estimate(&self) -> Option<Estimate> {
         self.motion.estimate()
     }

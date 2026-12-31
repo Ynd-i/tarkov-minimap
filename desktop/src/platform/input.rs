@@ -199,6 +199,11 @@ fn key(vk: u16, up: bool) -> bool {
     }
 }
 
+/// Whether the fire button is down or was since the last call.
+pub(super) fn fire_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) != 0 }
+}
+
 /// A press is permitted only by the explicit autoShot setting, on request
 /// from the active raid. Dropping the guard always releases the same key.
 pub(super) struct ScreenshotPress(u16);

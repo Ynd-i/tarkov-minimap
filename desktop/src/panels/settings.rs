@@ -533,6 +533,41 @@ impl Ui<'_> {
                 ],
             );
             self.toggle(
+                "Take an extra one when my marker may be far off",
+                "forceShot",
+            );
+            if self.state["settings"]["forceShot"] == true {
+                self.setting_list(
+                    "Indoors",
+                    "forceInside",
+                    &[
+                        ("3", "from 3 m off"),
+                        ("4", "from 4 m off"),
+                        ("5", "from 5 m off"),
+                        ("6", "from 6 m off"),
+                        ("8", "from 8 m off"),
+                    ],
+                );
+                self.setting_list(
+                    "Outdoors",
+                    "forceOutside",
+                    &[
+                        ("8", "from 8 m off"),
+                        ("10", "from 10 m off"),
+                        ("12", "from 12 m off"),
+                        ("15", "from 15 m off"),
+                        ("20", "from 20 m off"),
+                        ("0", "never"),
+                    ],
+                );
+                self.forced_status();
+                if self.state["settings"]["liveMove"] == false {
+                    self.note("Turn on moving your marker with the movement keys. Without it the minimap can't tell how far off your marker is.", AMBER);
+                } else {
+                    self.note("Extra pictures don't wait for the time above. They also come when your marker is stuck at a wall or your direction is unclear, and indoors on stairs or after a jump. At most one every 4 s and 8 a minute, and none while you aim or shoot. More pictures mean more simulated key presses.", MUTED);
+                }
+            }
+            self.toggle(
                 "Move the pictures it takes to the Recycle Bin once read",
                 "autoShotTrash",
             );

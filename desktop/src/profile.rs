@@ -25,7 +25,7 @@ pub fn defaults() -> Value {
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
         "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,"walkSpeed":0,"sprintSpeed":0,
         "liveGeometry":true,"floorPlans":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,
-        "autoShotSmart":true,"autoShotTrash":true,
+        "autoShotSmart":true,"autoShotTrash":true,"forceShot":false,"forceInside":5,"forceOutside":12,
         "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
         "hotkeys":{"toggle":"Ctrl+Alt+M","lock":"Ctrl+Alt+L","zoomIn":"Ctrl+Alt+Up",
             "zoomOut":"Ctrl+Alt+Down","nextTarget":"Ctrl+Alt+N","side":"Ctrl+Alt+E"}
@@ -191,6 +191,17 @@ impl Profile {
             } else {
                 seconds().clamp(5, 120)
             }),
+            // Metres the marker may be off. Zero never forces a picture outdoors.
+            "forceInside" => json!(if seconds() <= 0 {
+                5
+            } else {
+                seconds().clamp(3, 12)
+            }),
+            "forceOutside" => json!(if seconds() <= 0 {
+                0
+            } else {
+                seconds().clamp(6, 30)
+            }),
             "nearMeters" => json!(if seconds() == 0 {
                 40
             } else {
@@ -259,6 +270,16 @@ mod tests {
         assert!(profile.set("raidView", json!(160)));
         assert!(profile.set("autoShotSeconds", json!(2)));
         assert!(!profile.set("autoShot", json!("yes")));
+        assert_eq!(profile.settings["forceShot"], false);
+        for (key, set, kept) in [
+            ("forceInside", 1, 3),
+            ("forceInside", 0, 5),
+            ("forceOutside", 0, 0),
+            ("forceOutside", 99, 30),
+        ] {
+            assert!(profile.set(key, json!(set)));
+            assert_eq!(profile.settings[key], kept);
+        }
         assert!(profile.set("walkSpeed", json!(2.84)));
         assert_eq!(profile.settings["walkSpeed"], 2.8);
         assert!(profile.set("sprintSpeed", json!(50)));

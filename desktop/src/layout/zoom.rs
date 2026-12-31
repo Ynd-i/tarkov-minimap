@@ -17,6 +17,8 @@ pub(super) struct RaidZoom {
     fit_at_end: bool,
     enter: bool,
     leave: bool,
+    /// Forced pictures need to know about buildings too, whatever the zoom does.
+    track: bool,
     next: Option<Rect>,
     votes: u8,
 }
@@ -24,6 +26,11 @@ pub(super) struct RaidZoom {
 impl RaidZoom {
     pub fn overview(&self) -> bool {
         self.fit_at_end || (self.fit_outside && self.close.is_none())
+    }
+
+    /// Whether a crossing changes the view.
+    pub fn zooms(&self) -> bool {
+        self.enter || self.leave
     }
 
     /// The building to keep in view.
@@ -49,9 +56,11 @@ impl RaidZoom {
             enabled && (self.outside_span > 120. || (self.fit_outside && self.outside_span > 0.));
         self.enter = buildings && s["indoorZoom"] != false;
         self.leave = buildings && s["outdoorZoom"] != false;
+        self.track = s["autoShot"] == true && s["forceShot"] == true;
+        let watch = self.zooms() || self.track;
         let start = epoch(&raid["startT"]).filter(|&t| t != 0);
-        self.watch = start.is_some() && !ended(raid) && (self.enter || self.leave);
-        if changed_map || start != self.start || !(self.enter || self.leave) || fit_at_end {
+        self.watch = start.is_some() && !ended(raid) && watch;
+        if changed_map || start != self.start || !watch || fit_at_end {
             self.inside = None;
             self.close = None;
             self.votes = 0;

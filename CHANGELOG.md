@@ -23,6 +23,14 @@
   **Settings > Preferences > Raid zoom > Zoom in at raid start** to get this.
 - The map glides between the two instead of jumping.
 
+**Extra pictures when you need them**
+
+- If the minimap takes the screenshots for you, it can now take an extra one as soon as your marker may be
+  far off, without waiting for the time you chose. Indoors it does so much earlier, and also on stairs
+  or when the marker is stuck at a wall.
+- This is off at first. Turn it on under **Settings > Advanced > Automatic screenshots**. It simulates more
+  key presses, so the same warning applies.
+
 **Updates by itself**
 
 - The minimap installs new versions from GitHub between raids and opens again where it was. If a new

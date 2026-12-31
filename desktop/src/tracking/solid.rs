@@ -405,7 +405,7 @@ pub(super) struct Assist {
     pub blocked: bool,
     /// Metres walked into an obstacle without getting anywhere. This widens
     /// the search for a way round. It never lets the marker through.
-    lost: f64,
+    pub lost: f64,
     /// Where a way round leads, and the direction walked when it was chosen.
     round: Option<(Xz, Xz)>,
     /// Metres to catch up after a way round, in the direction walked.

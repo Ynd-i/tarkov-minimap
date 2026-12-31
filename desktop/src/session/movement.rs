@@ -2,6 +2,9 @@ use super::*;
 use crate::layout::MapView;
 use crate::tracking::{Estimate, EXITS_BIT, PACK_BIT};
 
+/// Maps with next to nothing under the open sky.
+const ALL_INDOORS: [&str; 3] = ["factory", "the-lab", "the-labyrinth"];
+
 impl Session {
     pub fn bind_controls(
         &mut self,
@@ -176,7 +179,8 @@ impl Session {
             "vx":v.map(|a|a[0]),"vz":v.map(|a|a[1]),"r":r,"inRaid":true})
     }
 
-    pub fn shot_request(&mut self, tick: i64, wall_time: i64) -> Option<u16> {
+    /// `indoor` is what the map drawing says about the player's position.
+    pub fn shot_request(&mut self, tick: i64, wall_time: i64, indoor: bool) -> Option<u16> {
         if self.isolated {
             return None;
         }
@@ -199,7 +203,15 @@ impl Session {
             .any(|f| {
                 f["inRaid"] == true && f["map"] == self.detected["key"] && stamp(&f["age"]) < 12000
             });
+        let signs = Signs {
+            est,
+            doubt,
+            near_peer: friend,
+            moving: self.tracker.moving(),
+            aiming: self.tracker.aiming(),
+            indoor: indoor || ALL_INDOORS.contains(&text(&self.detected["key"])),
+        };
         self.shots
-            .request(&self.profile.settings, raid_age, tick, est, doubt, friend)
+            .request(&self.profile.settings, raid_age, tick, signs)
     }
 }

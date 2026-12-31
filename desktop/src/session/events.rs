@@ -313,9 +313,16 @@ impl Session {
                 t,
             };
             let watched = self.watched();
-            let correction = self
+            let mut correction = self
                 .tracker
                 .screenshot(fix, photo.q, lag, own, watched, now);
+            if own {
+                let miss = correction.check.and_then(|c| c.err);
+                let rise = self.last_fix["y"].as_f64().map_or(0., |y| photo.y - y);
+                if let Some((why, indoor)) = self.shots.outcome(miss, rise, now) {
+                    tag_record(&mut correction.record, why, indoor, miss, now);
+                }
+            }
             if let Some(yaw) = self.tracker.yaw() {
                 self.ui["player"]["q"] = json!(tracking::quat_of_yaw(yaw));
             }
@@ -393,6 +400,29 @@ impl Session {
                     self.notice(note, 6000);
                 }
             }
+        }
+    }
+}
+
+/// Note in accuracy.jsonl why a picture was forced and whether it was taken
+/// indoors. A forced one is kept even if the marker hardly moved, so that
+/// needless pictures show up.
+pub(super) fn tag_record(
+    record: &mut Option<Value>,
+    why: Option<&str>,
+    indoor: bool,
+    miss: Option<f64>,
+    now: i64,
+) {
+    if why.is_some() && record.is_none() {
+        *record = Some(json!({"t":now,"source":"own screenshot"}));
+    }
+    let Some(record) = record else { return };
+    record["indoor"] = indoor.into();
+    if let Some(why) = why {
+        record["forced"] = why.into();
+        if record["off"].is_null() {
+            record["off"] = json!(miss.map(|m| (m * 10.).round() / 10.));
         }
     }
 }

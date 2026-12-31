@@ -1980,3 +1980,32 @@ fn small_edge_arrows_use_a_twelve_pixel_inset_and_unscaled_distance_text() {
         close(distance.x1, x - r - 3.);
     }
 }
+
+#[test]
+fn forced_pictures_know_about_buildings_without_moving_the_view() {
+    let mut s = state();
+    s["settings"]["autoZoom"] = false.into();
+    let mut v = view(&s, 340., 320.);
+    assert!(!v.watching_buildings());
+    s["settings"]["autoShot"] = true.into();
+    s["settings"]["forceShot"] = true.into();
+    for auto in [false, true] {
+        s["settings"]["autoZoom"] = auto.into();
+        s["settings"]["indoorZoom"] = false.into();
+        s["settings"]["outdoorZoom"] = false.into();
+        v.sync(&s, NOW);
+        assert!(v.watching_buildings() && !v.indoors());
+        let own = v.zoom_by(1.35, None);
+        for inside in [true, false] {
+            for i in 0..3 {
+                let drawn = inside.then_some(HOUSE);
+                assert!(!v.indoor_check(drawn, NOW + i * 500));
+            }
+            assert_eq!(v.indoors(), inside);
+            close(v.ppm(), own);
+        }
+    }
+    s["raid"]["endT"] = NOW.into();
+    v.sync(&s, NOW + 5000);
+    assert!(!v.watching_buildings());
+}

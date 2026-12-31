@@ -718,6 +718,7 @@ fn friends_explain_why_positions_are_missing_even_when_browsing_another_map() {
 #[test]
 fn settings_cover_all_toggles_options_and_folders() {
     let mut s = data();
+    s["settings"]["forceShot"] = true.into();
     let mut m = expanded_settings(&s);
     let mut toggles = BTreeSet::new();
     let mut selects = BTreeSet::new();
@@ -792,6 +793,7 @@ fn settings_cover_all_toggles_options_and_folders() {
         "autoShot",
         "autoShotSmart",
         "autoShotTrash",
+        "forceShot",
         "show.pmc",
         "show.scav",
         "show.shared",
@@ -826,6 +828,8 @@ fn settings_cover_all_toggles_options_and_folders() {
             "marker",
             "autoShotKey",
             "autoShotSeconds",
+            "forceInside",
+            "forceOutside",
             "spawnSeconds",
             "nearMeters",
             "modeOverride",
@@ -1619,4 +1623,39 @@ fn hover_descriptions_and_menu_hits_are_limited_to_the_stage() {
         vec![Action::Set("questFilter.trader".into(), json!("Ann"))]
     );
     assert!(frame(&mut m, &s, SMALL).overlay.is_empty());
+}
+
+#[test]
+fn extra_pictures_show_their_limits_and_what_the_last_one_found() {
+    let mut s = data();
+    s["settings"]["autoShot"] = true.into();
+    s["settings"]["forceShot"] = false.into();
+    s["status"]["autoShot"] = json!({"on":true,"key":"F12","keys":["F12"],"state":"waiting"});
+    let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Advanced");
+    click(&mut m, &s, "Automatic screenshots");
+    let extra = "Take an extra one when my marker may be far off";
+    assert_eq!(
+        click(&mut m, &s, extra),
+        vec![Action::Set("forceShot".into(), json!(true))]
+    );
+    assert!(!labels(&frame(&mut m, &s, ROOM)).contains("Outdoors"));
+    s["settings"]["forceShot"] = true.into();
+    s["settings"]["forceInside"] = 5.into();
+    s["settings"]["forceOutside"] = 12.into();
+    s["status"]["autoShot"]["forced"] = json!({"n":3,"why":"floor","off":4.25});
+    let shown = labels(&frame(&mut m, &s, ROOM));
+    for text in [
+        "from 5 m off",
+        "from 12 m off",
+        "3 extra this raid",
+        "you changed floors",
+    ] {
+        assert!(shown.contains(text), "{text}");
+    }
+    click(&mut m, &s, "Outdoors");
+    assert_eq!(
+        click(&mut m, &s, "never"),
+        vec![Action::Set("forceOutside".into(), json!(0))]
+    );
 }

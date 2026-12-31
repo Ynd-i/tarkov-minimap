@@ -13,6 +13,30 @@ const OPENING_LAST_MS: i64 = 9000;
 // pictures 0.7 seconds after the key only ever showed the heading.
 const PANEL_MS: [i64; 3] = [2000, 3500, 5000];
 
+// Pictures ahead of the chosen interval, once the marker may be far off.
+const FORCE_GAP_MS: i64 = 4000;
+const FORCE_PER_MINUTE: usize = 8;
+const AFTER_FIRE_MS: i64 = 1000;
+/// Metres walked against a wall, and degrees the facing may be off. In 135
+/// recorded stretches, 2 m against a wall came with a miss of more than 4 m
+/// three times out of four. Facing doubt below 25 degrees said nothing.
+const FORCE_INDOORS: [f64; 2] = [2., 25.];
+const FORCE_OUTDOORS: [f64; 2] = [4., 35.];
+/// A change of floor, in metres. The floor shown only follows a picture.
+const CLIMBED: f64 = 2.;
+
+/// What says how far off the marker may be.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Signs {
+    pub est: Option<Estimate>,
+    /// Degrees the facing may be off. 180 while turning is not measured yet.
+    pub doubt: f64,
+    pub near_peer: bool,
+    pub moving: bool,
+    pub aiming: bool,
+    pub indoor: bool,
+}
+
 #[derive(Debug)]
 pub struct Shots {
     pub info: Value,
@@ -27,6 +51,20 @@ pub struct Shots {
     panel_request: Option<(i64, bool)>,
     // The complete list of this raid is known.
     list_read: bool,
+    /// Why the picture asked for now does not wait for the interval.
+    why: Option<&'static str>,
+    /// The reason for the picture on its way, and whether it was indoors.
+    asked: Option<(Option<&'static str>, bool)>,
+    indoor: bool,
+    forced: Vec<i64>,
+    /// No forced picture before this time.
+    quiet: i64,
+    /// A picture showed that the marker stands at the wall for real.
+    at_wall: bool,
+    /// How much of the way walked against walls was for real.
+    known_stuck: f64,
+    /// The walls gave a wrong floor. Leave stairs alone until then.
+    level: i64,
 }
 
 impl Default for Shots {
@@ -41,6 +79,14 @@ impl Default for Shots {
             panel_time: None,
             panel_request: None,
             list_read: false,
+            why: None,
+            asked: None,
+            indoor: false,
+            forced: vec![],
+            quiet: 0,
+            at_wall: false,
+            known_stuck: 0.,
+            level: 0,
         }
     }
 }
@@ -71,9 +117,43 @@ impl Shots {
         self.last = 0;
         self.unsure = 0;
         self.pressed = None;
+        self.asked = None;
+        self.forced.clear();
+        self.at_wall = false;
+        self.level = 0;
+        self.info["forced"] = Value::Null;
         if self.info["state"] == "unconfirmed" {
             self.info["state"] = "waiting".into();
         }
+    }
+
+    /// The fire button is down. Forced pictures stay out of a fight.
+    pub fn firing(&mut self, now: i64) {
+        self.quiet = self.quiet.max(now + AFTER_FIRE_MS);
+    }
+
+    /// What a requested picture showed: how far off the marker was, and how
+    /// far the player went up or down. Returns the reason if it was forced,
+    /// and whether the player was indoors.
+    pub fn outcome(
+        &mut self,
+        miss: Option<f64>,
+        rise: f64,
+        now: i64,
+    ) -> Option<(Option<&'static str>, bool)> {
+        let asked = self.asked.take()?;
+        if let Some(why) = asked.0 {
+            if why == "wall" && miss.is_some_and(|m| m < 2.) {
+                self.at_wall = true;
+            }
+            if why == "floor" && rise.abs() < 1. {
+                self.level = now + 30_000;
+            }
+            let n = stamp(&self.info["forced"]["n"]) + 1;
+            self.info["forced"] =
+                json!({"n":n,"why":why,"off":miss.map(|m| (m * 10.).round() / 10.)});
+        }
+        Some(asked)
     }
 
     pub fn uncertain(&mut self, t: i64) {
@@ -159,14 +239,7 @@ impl Shots {
                 .any(|at| raid_age >= *at && now - self.last > raid_age - at)
     }
 
-    fn due(
-        &mut self,
-        settings: &Value,
-        now: i64,
-        est: Option<Estimate>,
-        doubt: f64,
-        near_peer: bool,
-    ) -> bool {
+    fn due(&mut self, settings: &Value, now: i64, signs: Signs) -> bool {
         let since = now - self.last;
         let interval = stamp(&settings["autoShotSeconds"]).clamp(5, 120) * 1000;
         if since < interval {
@@ -175,15 +248,54 @@ impl Shots {
         if settings["autoShotSmart"] == false || (self.unsure > self.last && now >= self.unsure) {
             return true;
         }
-        let Some(est) = est else {
+        let Signs { doubt, .. } = signs;
+        let Some(est) = signs.est else {
             return true;
         };
         self.info["ring"] = ((est.r * 10.).round() / 10.).into();
         self.info["doubt"] = doubt.round().into();
         est.r >= 8.
             || doubt >= 12.
-            || near_peer && (est.r >= 4. || est.moved >= 5. || doubt >= 8.)
+            || signs.near_peer && (est.r >= 4. || est.moved >= 5. || doubt >= 8.)
             || since >= (2 * interval).max(60_000) && (est.moved > 0.5 || doubt > 4.2)
+    }
+
+    /// Why the marker is likely too far off to wait for the interval. Indoors
+    /// a few metres are the next room, so less is needed there.
+    fn force(&mut self, settings: &Value, now: i64, signs: Signs) -> Option<&'static str> {
+        let est = signs.est.filter(|_| settings["forceShot"] == true)?;
+        // Walking on for 3 m means the player left the wall.
+        self.at_wall &= est.moved - est.stuck < 3.;
+        if self.at_wall || est.stuck < self.known_stuck {
+            self.known_stuck = est.stuck;
+        }
+        self.forced.retain(|t| now - t < 60_000);
+        let (ring, [stuck, doubt]) = if signs.indoor {
+            (num(&settings["forceInside"]), FORCE_INDOORS)
+        } else {
+            (num(&settings["forceOutside"]), FORCE_OUTDOORS)
+        };
+        if ring <= 0.
+            || signs.aiming
+            || now < self.quiet
+            || now - self.last < FORCE_GAP_MS
+            || self.forced.len() >= FORCE_PER_MINUTE
+        {
+            return None;
+        }
+        if signs.indoor && est.climbed.abs() >= CLIMBED && now >= self.level {
+            Some("floor")
+        } else if est.stuck - self.known_stuck >= stuck {
+            Some("wall")
+        } else if signs.indoor && self.unsure > self.last && now >= self.unsure {
+            Some("jump")
+        } else if est.r >= ring && !self.at_wall {
+            Some("ring")
+        } else if signs.moving && (doubt..180.).contains(&signs.doubt) {
+            Some("facing")
+        } else {
+            None
+        }
     }
 
     pub fn next_panel(&self) -> Option<i64> {
@@ -197,15 +309,16 @@ impl Shots {
         settings: &Value,
         raid_age: Option<i64>,
         now: i64,
-        est: Option<Estimate>,
-        doubt: f64,
-        near_peer: bool,
+        signs: Signs,
     ) -> Option<u16> {
+        self.why = None;
+        self.indoor = signs.indoor;
         if settings["autoShot"] != true {
             return None;
         }
         if let Some((_, vk)) = self.pressed.filter(|_| now - self.last >= 5000) {
             self.pressed = None;
+            self.asked = None;
             if self.key == Some(vk) {
                 self.info["state"] = "unconfirmed".into();
             }
@@ -228,14 +341,11 @@ impl Shots {
             return None;
         };
         let panel = self.panel_request.is_some_and(|(due, _)| now >= due);
-        if panel
-            || self.opening(settings, age, now)
-            || self.due(settings, now, est, doubt, near_peer)
-        {
-            Some(vk)
-        } else {
-            None
+        if panel || self.opening(settings, age, now) || self.due(settings, now, signs) {
+            return Some(vk);
         }
+        self.why = self.force(settings, now, signs);
+        self.why.map(|_| vk)
     }
 
     // Try a refused press once more, then wait for the next picture. Reading
@@ -260,6 +370,8 @@ impl Shots {
             Ok(t) => {
                 self.last = now;
                 self.pressed = Some((t, vk));
+                self.asked = Some((self.why, self.indoor));
+                self.forced.extend(self.why.map(|_| now));
                 self.info["state"] = "pressing".into();
             }
             Err(state) => self.info["state"] = state.into(),
@@ -293,16 +405,22 @@ mod tests {
         let mut a = bound();
         let enabled = json!({"autoShot":true,"autoShotSeconds":10});
         let start = Some(9000);
-        assert_eq!(a.request(&json!({}), start, 20000, None, 0., false), None);
-        assert_eq!(a.request(&enabled, None, 20000, None, 0., false), None);
-        assert_eq!(a.request(&enabled, start, 20000, None, 0., false), Some(44));
+        assert_eq!(a.request(&json!({}), start, 20000, Signs::default()), None);
+        assert_eq!(a.request(&enabled, None, 20000, Signs::default()), None);
+        assert_eq!(
+            a.request(&enabled, start, 20000, Signs::default()),
+            Some(44)
+        );
         a.result(20000, Ok(20000));
-        assert_eq!(a.request(&enabled, start, 35000, None, 0., false), None);
+        assert_eq!(a.request(&enabled, start, 35000, Signs::default()), None);
         assert_eq!(a.info["state"], "unconfirmed");
         assert_eq!(a.lag(40000, 40000), (SHOT_LAG_MS, false));
-        assert_eq!(a.request(&enabled, start, 51000, None, 0., false), Some(44));
+        assert_eq!(
+            a.request(&enabled, start, 51000, Signs::default()),
+            Some(44)
+        );
         a.bind(Err("missing"), &enabled);
-        assert_eq!(a.request(&enabled, start, 55000, None, 0., false), None);
+        assert_eq!(a.request(&enabled, start, 55000, Signs::default()), None);
     }
 
     #[test]
@@ -316,15 +434,15 @@ mod tests {
         let raid = Some(9000);
         a.result(20000, Ok(20000));
         a.bind(Ok(&c), &settings);
-        assert_eq!(a.request(&settings, raid, 25000, None, 0., false), None);
+        assert_eq!(a.request(&settings, raid, 25000, Signs::default()), None);
         assert_eq!(a.info["state"], "waiting");
         assert_eq!(
-            a.request(&settings, raid, 30000, None, 0., false),
+            a.request(&settings, raid, 30000, Signs::default()),
             Some(123)
         );
         a.result(30000, Ok(30000));
         assert_eq!(a.lag(30000, 30000), (0, true));
-        assert_eq!(a.request(&settings, raid, 35000, None, 0., false), None);
+        assert_eq!(a.request(&settings, raid, 35000, Signs::default()), None);
         assert_eq!(a.info["state"], "confirmed");
         assert_eq!(a.info["taken"], 1);
         a.bind(Ok(&c), &json!({"autoShot":false,"autoShotKey":"F12"}));
@@ -333,7 +451,7 @@ mod tests {
         assert_eq!(a.info["taken"], 0);
         a.panel(40000);
         assert_eq!(a.next_panel(), None);
-        assert_eq!(a.request(&settings, raid, 50000, None, 0., false), None);
+        assert_eq!(a.request(&settings, raid, 50000, Signs::default()), None);
     }
 
     #[test]
@@ -353,24 +471,24 @@ mod tests {
         a.result(100000, Ok(100000));
         a.panel(100100);
         assert_eq!(
-            a.request(&settings, Some(50000), 102200, None, 0., false),
+            a.request(&settings, Some(50000), 102200, Signs::default()),
             None
         );
         assert_eq!(a.next_panel(), Some(102700));
         assert_eq!(
-            a.request(&settings, Some(50000), 102700, None, 0., false),
+            a.request(&settings, Some(50000), 102700, Signs::default()),
             None
         );
         assert_eq!(a.next_panel(), Some(103600));
         assert_eq!(
-            a.request(&settings, Some(50000), 105000, None, 0., false),
+            a.request(&settings, Some(50000), 105000, Signs::default()),
             None
         );
         assert!(a.next_panel().is_none());
         assert_eq!(a.info["state"], "unconfirmed");
         a.lag(110000, 110000);
         assert_eq!(
-            a.request(&settings, Some(50000), 110100, None, 0., false),
+            a.request(&settings, Some(50000), 110100, Signs::default()),
             None
         );
         assert_eq!(a.info["state"], "confirmed");
@@ -386,33 +504,33 @@ mod tests {
         // The wall clock moved back a minute before this press.
         a.result(220000, Ok(160000));
         assert_eq!(
-            a.request(&settings, Some(10000), 221000, None, 0., false),
+            a.request(&settings, Some(10000), 221000, Signs::default()),
             None
         );
         assert_eq!(a.lag(161100, 221200), (1090, true));
         assert_eq!(
-            a.request(&settings, Some(11000), 222000, None, 0., false),
+            a.request(&settings, Some(11000), 222000, Signs::default()),
             None
         );
         assert_eq!(
-            a.request(&settings, Some(70000), 280000, None, 0., false),
+            a.request(&settings, Some(70000), 280000, Signs::default()),
             Some(44)
         );
         // A later adjustment forward may not hide a missing file.
         a.result(280000, Ok(350000));
         assert_eq!(
-            a.request(&settings, Some(75000), 285000, None, 0., false),
+            a.request(&settings, Some(75000), 285000, Signs::default()),
             None
         );
         assert_eq!(a.info["state"], "unconfirmed");
         a.lag(355100, 285200);
         assert_eq!(
-            a.request(&settings, Some(135200), 345200, None, 0., false),
+            a.request(&settings, Some(135200), 345200, Signs::default()),
             Some(44)
         );
         for age in [-1, 75 * 60_000 + 1] {
             assert_eq!(
-                a.request(&settings, Some(age), 345200, None, 0., false),
+                a.request(&settings, Some(age), 345200, Signs::default()),
                 None
             );
         }
@@ -425,7 +543,7 @@ mod tests {
         let mut ask = |a: &mut Shots, age: i64| {
             let now = 100_000 + age;
             let due = a
-                .request(&settings, Some(age), now, None, 0., false)
+                .request(&settings, Some(age), now, Signs::default())
                 .is_some();
             if due {
                 a.result(now, Ok(now));
@@ -487,5 +605,213 @@ mod tests {
         assert_eq!(a.next_panel(), Some(203500));
         a.panel_read();
         assert!(a.next_panel().is_none());
+    }
+
+    /// Ask at a time, answer a press half a second later and return why it came.
+    fn force(a: &mut Shots, settings: &Value, now: i64, signs: Signs) -> Option<&'static str> {
+        a.request(settings, Some(60_000), now, signs)?;
+        a.result(now, Ok(now));
+        a.lag(now + 500, now + 500);
+        a.outcome(Some(5.), 0., now + 500)?.0
+    }
+
+    fn forcing() -> (Shots, Value) {
+        let mut a = bound();
+        a.result(100_000, Ok(100_000));
+        a.lag(100_400, 100_400);
+        (
+            a,
+            json!({"autoShot":true,"autoShotSeconds":60,"forceShot":true,"forceInside":5,"forceOutside":12}),
+        )
+    }
+
+    fn signs(indoor: bool, est: Estimate) -> Signs {
+        Signs {
+            est: Some(est),
+            moving: true,
+            indoor,
+            ..Signs::default()
+        }
+    }
+
+    #[test]
+    fn a_marker_far_off_does_not_wait_for_the_interval_and_indoors_less_is_enough() {
+        let ring = |r| Estimate {
+            r,
+            moved: 20.,
+            ..Estimate::default()
+        };
+        for (indoor, r, due) in [
+            (true, 4.9, false),
+            (true, 5., true),
+            (false, 5., false),
+            (false, 11.9, false),
+            (false, 12., true),
+        ] {
+            let (mut a, mut s) = forcing();
+            let signs = signs(indoor, ring(r));
+            assert_eq!(force(&mut a, &s, 103_900, signs), None);
+            s["forceShot"] = false.into();
+            assert_eq!(force(&mut a, &s, 104_000, signs), None);
+            s["forceShot"] = true.into();
+            let why = force(&mut a, &s, 104_000, signs);
+            assert_eq!(why, due.then_some("ring"), "{indoor} {r}");
+            assert_eq!(
+                a.info["forced"]["n"],
+                if due { json!(1) } else { Value::Null }
+            );
+        }
+        // Zero switches it off outdoors only.
+        let (mut a, mut s) = forcing();
+        s["forceOutside"] = 0.into();
+        assert_eq!(force(&mut a, &s, 104_000, signs(false, ring(50.))), None);
+        assert!(force(&mut a, &s, 104_000, signs(true, ring(50.))).is_some());
+        // Without an estimate only the interval counts.
+        let blind = Signs {
+            indoor: true,
+            ..Signs::default()
+        };
+        assert_eq!(a.request(&s, Some(60_000), 120_000, blind), None);
+    }
+
+    #[test]
+    fn forced_pictures_stay_out_of_a_fight_and_are_limited_per_minute() {
+        let (mut a, s) = forcing();
+        let lost = signs(
+            true,
+            Estimate {
+                r: 30.,
+                moved: 50.,
+                ..Estimate::default()
+            },
+        );
+        let aiming = Signs {
+            aiming: true,
+            ..lost
+        };
+        assert_eq!(force(&mut a, &s, 104_000, aiming), None);
+        a.firing(104_100);
+        assert_eq!(force(&mut a, &s, 105_000, lost), None);
+        assert_eq!(force(&mut a, &s, 105_100, lost), Some("ring"));
+        let taken = (0..240)
+            .map(|i| 105_350 + i * 250)
+            .filter(|t| force(&mut a, &s, *t, lost).is_some())
+            .collect::<Vec<_>>();
+        assert!(taken.windows(2).all(|t| t[1] - t[0] >= 4000));
+        assert_eq!(taken.iter().filter(|t| **t < 165_100).count(), 7);
+        assert!(taken.iter().any(|t| *t >= 165_100));
+    }
+
+    #[test]
+    fn a_wall_that_is_really_there_asks_only_once() {
+        let (mut a, s) = forcing();
+        let at = |moved, stuck, r| {
+            signs(
+                true,
+                Estimate {
+                    r,
+                    moved,
+                    stuck,
+                    ..Estimate::default()
+                },
+            )
+        };
+        assert_eq!(force(&mut a, &s, 104_000, at(3., 1.9, 2.)), None);
+        // The marker was 5 m off, so the next wall counts as well.
+        assert_eq!(force(&mut a, &s, 104_000, at(3., 2., 2.)), Some("wall"));
+        assert!(a.request(&s, Some(1), 109_000, at(3., 2., 2.)).is_some());
+        a.result(109_000, Ok(109_000));
+        a.lag(109_400, 109_400);
+        a.outcome(Some(0.4), 0., 109_400);
+        // Still pushing. The ring grows, but the player gets nowhere.
+        assert_eq!(force(&mut a, &s, 120_000, at(20., 18., 6.)), None);
+        // Away from the wall, what was pushed before no longer counts.
+        assert_eq!(force(&mut a, &s, 121_000, at(21., 18., 4.)), None);
+        assert_eq!(force(&mut a, &s, 121_250, at(21., 18., 6.)), Some("ring"));
+        assert_eq!(force(&mut a, &s, 122_000, at(0., 0., 0.)), None);
+        assert_eq!(force(&mut a, &s, 126_000, at(4., 3., 2.)), Some("wall"));
+        // Outdoors it takes twice as much.
+        let outside = Signs {
+            indoor: false,
+            ..at(4., 3.9, 2.)
+        };
+        assert_eq!(force(&mut a, &s, 131_000, outside), None);
+    }
+
+    #[test]
+    fn stairs_and_jumps_count_indoors_and_facing_only_while_moving() {
+        let up = |climbed| Estimate {
+            r: 2.,
+            moved: 4.,
+            climbed,
+            ..Estimate::default()
+        };
+        let (mut a, s) = forcing();
+        assert_eq!(force(&mut a, &s, 104_000, signs(false, up(3.))), None);
+        assert_eq!(force(&mut a, &s, 104_000, signs(true, up(1.9))), None);
+        // The picture showed the same height, so the walls gave a wrong floor.
+        assert_eq!(
+            force(&mut a, &s, 104_000, signs(true, up(-2.5))),
+            Some("floor")
+        );
+        assert_eq!(force(&mut a, &s, 134_400, signs(true, up(3.))), None);
+        assert_eq!(
+            force(&mut a, &s, 134_500, signs(true, up(3.))),
+            Some("floor")
+        );
+
+        let (mut a, s) = forcing();
+        a.uncertain(104_000);
+        assert_eq!(force(&mut a, &s, 105_400, signs(true, up(0.))), None);
+        assert_eq!(force(&mut a, &s, 105_500, signs(false, up(0.))), None);
+        assert_eq!(
+            force(&mut a, &s, 105_500, signs(true, up(0.))),
+            Some("jump")
+        );
+
+        let (mut a, s) = forcing();
+        let turned = |indoor, moving, doubt| Signs {
+            doubt,
+            moving,
+            ..signs(indoor, up(0.))
+        };
+        // 180 means that the turning speed was never measured.
+        for signs in [
+            turned(true, true, 24.),
+            turned(true, false, 60.),
+            turned(true, true, 180.),
+            turned(false, true, 34.),
+        ] {
+            assert_eq!(force(&mut a, &s, 104_000, signs), None);
+        }
+        assert_eq!(
+            force(&mut a, &s, 104_000, turned(true, true, 25.)),
+            Some("facing")
+        );
+        assert_eq!(
+            force(&mut a, &s, 109_000, turned(false, true, 35.)),
+            Some("facing")
+        );
+        a.begin();
+        assert!(a.info["forced"].is_null() && a.forced.is_empty());
+    }
+
+    #[test]
+    fn a_forced_picture_that_never_arrives_stops_the_presses() {
+        let (mut a, s) = forcing();
+        let lost = signs(
+            true,
+            Estimate {
+                r: 30.,
+                ..Estimate::default()
+            },
+        );
+        assert!(a.request(&s, Some(1), 104_000, lost).is_some());
+        a.result(104_000, Ok(104_000));
+        assert_eq!(a.request(&s, Some(1), 109_000, lost), None);
+        assert_eq!(a.info["state"], "unconfirmed");
+        assert_eq!(a.request(&s, Some(1), 130_000, lost), None);
+        // A late file says nothing about the reason any more.
+        assert!(a.outcome(Some(9.), 0., 130_000).is_none());
     }
 }

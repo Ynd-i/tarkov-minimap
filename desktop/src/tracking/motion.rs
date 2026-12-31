@@ -35,7 +35,7 @@ pub struct Parts {
     pub blind: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct Estimate {
     pub x: f64,
     pub z: f64,
@@ -43,6 +43,10 @@ pub struct Estimate {
     pub r0: f64,
     pub moved: f64,
     pub blocked: bool,
+    /// Metres walked against a wall without getting anywhere.
+    pub stuck: f64,
+    /// Metres the floor went up or down since the last known position.
+    pub climbed: f64,
     pub parts: Parts,
 }
 
@@ -292,7 +296,7 @@ impl Motion {
     fn at_sprint_pace(&self, t: i64) -> bool {
         self.sprinting() && self.sprint.is_none_or(|s| t >= s.at)
     }
-    fn aiming(&self) -> bool {
+    pub fn aiming(&self) -> bool {
         !self.sprinting()
             && if self.controls.aim == Action::Hold {
                 self.keys & AIM != 0
@@ -696,10 +700,11 @@ impl Motion {
         } else {
             0.0
         };
-        let offset = run
-            .assist
-            .filter(|_| self.walls.guided())
-            .unwrap_or_default();
+        let assist = run.assist.filter(|_| self.walls.guided());
+        let climbed = assist
+            .zip(self.walls.floor())
+            .map_or(0.0, |(a, from)| a.floor - from);
+        let offset = assist.unwrap_or_default();
         let blocked =
             self.moving() && (self.steps.back().is_some_and(|s| s.hit.is_some()) || offset.blocked);
         Some(Estimate {
@@ -709,6 +714,8 @@ impl Motion {
             r0,
             moved: run.length,
             blocked,
+            stuck: offset.lost,
+            climbed,
             parts: p,
         })
     }

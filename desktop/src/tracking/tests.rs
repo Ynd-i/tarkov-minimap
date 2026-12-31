@@ -505,6 +505,9 @@ fn walls_hold_the_marker_for_as_long_as_it_takes_without_stopping_a_sprint() {
             near(e.z, 0.75);
             assert!(e.blocked && e.moved > 1.0);
             near(m.velocity()[1], 0.0);
+            // What was walked beyond the wall tells that something is off.
+            assert!((e.moved - e.stuck - 0.75).abs() < 0.2, "{e:?}");
+            near(e.climbed, 0.0);
         }
     }
     let before = m
@@ -513,6 +516,69 @@ fn walls_hold_the_marker_for_as_long_as_it_takes_without_stopping_a_sprint() {
     let check = before.check.unwrap();
     assert!(check.assisted && !check.collided);
     near(check.err.unwrap(), 0.0);
+}
+
+#[test]
+fn the_estimate_notices_a_change_of_floor_between_pictures() {
+    let f = Fixture::new();
+    fs::write(f.0.join("manifest.json"), r#"{"format":"TGEO","version":1,"synthetic":false,"maps":{"factory":{"vertices":8,"triangles":6,"status":"partial"}}}"#).unwrap();
+    // The ground, a ramp from it to 3 m, and the floor up there.
+    f.write(
+        "factory",
+        &[
+            [-20., 0., -20.],
+            [20., 0., -20.],
+            [20., 0., 1.],
+            [-20., 0., 1.],
+            [20., 3., 7.],
+            [-20., 3., 7.],
+            [20., 3., 40.],
+            [-20., 3., 40.],
+        ],
+        &[
+            [0, 1, 2],
+            [0, 2, 3],
+            [3, 2, 4],
+            [3, 4, 5],
+            [5, 4, 6],
+            [5, 6, 7],
+        ],
+        &[(u32::MAX, vec![0, 1, 2, 3, 4, 5])],
+    );
+    let mut m = Tracker::new(
+        &json!({"facing":{"k":0.1},"geometryDir":f.0}),
+        &f.0,
+        &f.0.join("app.exe"),
+    );
+    m.set_map("factory", Some("factory"));
+    let from = |y, z, t| Fix {
+        y,
+        z,
+        t,
+        ..Fix::default()
+    };
+    m.screenshot(from(1.55, 0.0, 0), quat_of_yaw(0.0), 0, false, true, 0);
+    m.keys(FORWARD, 0, false);
+    let up = |m: &mut Tracker, to: i64| m.tick(to).unwrap().climbed;
+    let climbed = (50..=4000)
+        .step_by(50)
+        .map(|t| up(&mut m, t))
+        .collect::<Vec<_>>();
+    assert!(
+        climbed.windows(2).all(|c| c[1] >= c[0] - 0.05),
+        "{climbed:.2?}"
+    );
+    assert!((climbed[79] - 3.0).abs() < 0.1, "{climbed:?}");
+    // The next picture is the new start.
+    m.screenshot(
+        from(4.55, 12.0, 4000),
+        quat_of_yaw(0.0),
+        0,
+        false,
+        true,
+        4000,
+    );
+    assert!(up(&mut m, 4500).abs() < 0.1);
 }
 
 #[test]

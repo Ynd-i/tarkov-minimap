@@ -70,7 +70,7 @@ fn manual_capture_shows_live_options_and_rejects_an_unbound_preference() {
         assert_eq!(status["state"], "off");
         assert_eq!(status["key"], "F12");
         assert_eq!(status["consoleConflict"], true);
-        assert_eq!(s.shot_request(45000, 45000), None);
+        assert_eq!(s.shot_request(45000, 45000, false), None);
         s.bind_controls(Err("missing"), 50000);
         assert!(!s.set("autoShotKey", "PrintScreen".into()));
         assert_eq!(s.shots.info["bindingError"], "missing");
@@ -383,6 +383,22 @@ fn delayed_photo_refines_spawn_without_overwriting_newer_fix() {
         assert_eq!(s.raid.data["hidden"], json!(["d"]));
         assert_eq!(s.raid.pack["key"], "customs");
         s.set("autoShot", true.into());
-        assert_eq!(s.shot_request(45000, 45000), None);
+        assert_eq!(s.shot_request(45000, 45000, false), None);
     });
+}
+
+#[test]
+fn the_accuracy_log_says_why_a_picture_was_forced() {
+    let tag = |record: Option<Value>, why| {
+        let mut record = record;
+        events::tag_record(&mut record, why, true, Some(3.21), 5000);
+        record
+    };
+    assert_eq!(tag(None, None), None);
+    assert_eq!(
+        tag(None, Some("floor")).unwrap(),
+        json!({"t":5000,"source":"own screenshot","indoor":true,"forced":"floor","off":3.2})
+    );
+    let kept = tag(Some(json!({"t":1,"off":9.9})), Some("ring")).unwrap();
+    assert_eq!(kept, json!({"t":1,"off":9.9,"indoor":true,"forced":"ring"}));
 }

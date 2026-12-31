@@ -307,6 +307,27 @@ impl Ui<'_> {
         }
     }
 
+    /// How many extra pictures this raid took, and what the last one showed.
+    pub fn forced_status(&mut self) {
+        let f = &self.state["status"]["autoShot"]["forced"];
+        let n = num(&f["n"]);
+        if n < 1. {
+            return;
+        }
+        let why = match text(&f["why"]) {
+            "floor" => "you changed floors",
+            "wall" => "your marker was stuck at a wall",
+            "jump" => "a jump or sprint was unclear",
+            "facing" => "your direction was unclear",
+            _ => "you had moved far enough",
+        };
+        let mut line = format!("{n} extra this raid. Last one: {why}");
+        if let Some(off) = f["off"].as_f64() {
+            line.push_str(&format!(", marker {off:.1} m off"));
+        }
+        self.note(&line, MUTED);
+    }
+
     pub fn screenshot_status(&mut self) {
         let a = &self.state["status"]["autoShot"];
         let state = text(&a["state"]);

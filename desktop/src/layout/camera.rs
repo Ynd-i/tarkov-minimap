@@ -233,6 +233,9 @@ impl MapView {
     pub fn watching_buildings(&self) -> bool {
         self.zoom.watch && self.player.is_some() && self.map.is_some()
     }
+    pub fn indoors(&self) -> bool {
+        self.zoom.inside.is_some()
+    }
     pub fn heading(&self) -> Option<f64> {
         self.nav.heading
     }
@@ -769,7 +772,7 @@ impl MapView {
         }
         let before = self.camera();
         let (overview, close) = (self.overview(), self.zoom.close.is_some());
-        if !self.zoom.sample(inside) {
+        if !self.zoom.sample(inside) || !self.zoom.zooms() {
             return false;
         }
         let nav = &mut self.nav;

@@ -16,7 +16,7 @@ mod movement;
 mod shots;
 #[cfg(test)]
 mod tests;
-pub use shots::Shots;
+pub use shots::{Shots, Signs};
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")

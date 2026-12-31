@@ -636,20 +636,29 @@ impl App<'_> {
     }
 
     fn auto_shot(&mut self, t: i64) {
+        let force = self.session.profile.settings["forceShot"] == true && self.session.in_raid();
+        if force && self.session.ui["look"] == true && input::fire_down() {
+            self.session.shots.firing(t);
+        }
         if t < self.timers.shot && self.session.shots.next_panel().is_none_or(|due| due > t) {
             return;
         }
-        self.timers.shot = t + 1000;
-        if self.pressed.is_none() && self.session.shot_request(t, now()).is_some() {
+        // A sprint covers 6 m in a second. Look more often when that matters.
+        self.timers.shot = t + if force { 250 } else { 1000 };
+        let indoor = self.view.indoors();
+        if self.pressed.is_none() && self.session.shot_request(t, now(), indoor).is_some() {
             // Re-read immediately before using the binding. A failed parse or
             // an unsupported chord must never fall back to a previously saved key.
             self.refresh_binding();
-            if let Some(vk) = self.session.shot_request(ticks(), now()) {
+            if let Some(vk) = self.session.shot_request(ticks(), now(), indoor) {
                 let result = input::ScreenshotPress::begin(vk).and_then(|key| {
                     let at = now();
                     self.pressed = Some(input::release_after_frame(key).map_err(|_| "key")?);
                     Ok(at)
                 });
+                if result.is_err() {
+                    self.timers.shot = t + 1000;
+                }
                 // Register the press on this thread before the next drain
                 // of the file watcher, even if the image arrived immediately.
                 self.session.shots.result(ticks(), result);

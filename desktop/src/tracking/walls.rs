@@ -574,6 +574,10 @@ impl Walls {
     pub fn guided(&self) -> bool {
         self.guide.is_some()
     }
+    /// The height of the floor at the last known position.
+    pub fn floor(&self) -> Option<f64> {
+        self.guide.as_ref().map(|guide| guide.floor)
+    }
     pub fn constrain(&self, pos: Xz, delta: Xz) -> Option<Xz> {
         constrain(&self.boxes, pos, delta)
     }
