@@ -5,6 +5,8 @@ use crate::{
     tracking::{read_controls, Controls},
 };
 
+const UPDATE_EVERY: i64 = 6 * 3_600_000;
+
 impl App<'_> {
     pub(super) fn refresh(&mut self, update: bool) {
         if self.options.offline {
@@ -351,6 +353,97 @@ impl App<'_> {
         self.redraw |= self.panels.open() == Some(Panel::Settings);
     }
 
+    /// Say how the last update went, and clean up after it.
+    pub(super) fn updated(&mut self) {
+        let Some(exe) = &self.program else {
+            self.session.ui["status"]["update"] = json!({"state":"off"});
+            return;
+        };
+        update::tidy(exe);
+        let version = env!("CARGO_PKG_VERSION");
+        if let Some(failed) = self.options.get("update-failed") {
+            let error = format!("Version {failed} did not start, so you still have {version}.");
+            self.session.ui["status"]["update"] = json!({"state":"failed","error":error});
+            self.notify(error, 8000);
+        } else if self.options.has("updated") {
+            self.session.ui["status"]["update"] = json!({"state":"current"});
+            self.notify(format!("Updated to version {version}"), 6000);
+        } else {
+            return;
+        }
+        // Whatever the release contains, it can't restart the app in a loop.
+        self.timers.update = ticks() + UPDATE_EVERY;
+    }
+
+    pub(super) fn check_update(&mut self) {
+        let status = &mut self.session.ui["status"]["update"];
+        let Some(exe) = self
+            .program
+            .clone()
+            .filter(|_| status["state"] != "checking")
+        else {
+            return;
+        };
+        *status = json!({"state":"checking"});
+        self.update = None;
+        self.timers.update = ticks() + UPDATE_EVERY;
+        background::find_update(exe, self.jobs.post.clone());
+        self.redraw |= self.panels.open() == Some(Panel::Settings);
+    }
+
+    fn update_result(&mut self, result: Result<Option<update::Update>, String>) {
+        self.session.ui["status"]["update"] = match &result {
+            Ok(Some(update)) => json!({"state":"ready","version":update.version}),
+            Ok(None) => json!({"state":"current"}),
+            Err(error) => {
+                self.timers.update = ticks() + 1_800_000;
+                json!({"state":"failed","error":error})
+            }
+        };
+        self.update = result.ok().flatten();
+        self.redraw |= self.panels.open() == Some(Panel::Settings);
+    }
+
+    /// Close this version and start the new one.
+    pub(super) fn install_update(&mut self) {
+        if let Some(update) = self.update.take() {
+            self.restart = Some(Restart {
+                update,
+                visible: self.window.visible(),
+            });
+            self.quit = true;
+        }
+    }
+
+    /// From the loading screen to the end of the raid. A raid that never
+    /// starts, such as cancelled matching, stops counting after a while.
+    fn raiding(&self) -> bool {
+        let raid = &self.session.raid;
+        let loading = raid.data["sceneT"].as_i64().unwrap_or_default() + 900_000;
+        raid.started() || raid.data["startT"].is_null() && now() < loading
+    }
+
+    /// Update between raids, and never while the player is using the window.
+    fn update_tick(&mut self, t: i64) {
+        if self.session.profile.settings["autoUpdate"] != true
+            || self.session.ui["ready"] != true
+            || self.raiding()
+        {
+            return;
+        }
+        if self.update.is_some() {
+            let busy = self.panels.open().is_some()
+                || self.pointer.map_down
+                || self.pressed.is_some()
+                || self.refreshing;
+            if !busy {
+                self.install_update();
+            }
+        } else if self.program.is_some() && t >= self.timers.update {
+            self.check_update();
+        }
+    }
+
     fn results(&mut self, t: i64) {
         let mut changed = false;
         while let Ok(event) = self.logs.read.try_recv() {
@@ -438,6 +531,7 @@ impl App<'_> {
                     self.attach_drawings(t);
                 }
                 Background::Plan(result) => self.plan_result(result),
+                Background::Update(result) => self.update_result(result),
                 Background::Offline { tiles, done } => {
                     self.prefetching = false;
                     self.session.ui["status"]["offline"] = json!({"tiles":tiles,"done":done})
@@ -676,6 +770,7 @@ impl App<'_> {
                 self.refresh(true);
             }
         }
+        self.update_tick(t);
         if self.notice.as_ref().is_some_and(|(_, due)| t >= *due) {
             self.notice = None;
             self.redraw = true;

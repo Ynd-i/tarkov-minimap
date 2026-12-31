@@ -435,6 +435,47 @@ impl Ui<'_> {
         }
     }
 
+    pub fn update_status(&mut self) {
+        let status = &self.state["status"];
+        let update = &status["update"];
+        let current = text(&status["version"]);
+        let next = text(&update["version"]);
+        match text(&update["state"]) {
+            "off" => {
+                let line = format!("Version {current}. This copy does not update itself.");
+                self.note(&line, MUTED);
+            }
+            "checking" => self.note("Looking for a new version…", MUTED),
+            "ready" => {
+                let line = if self.state["settings"]["autoUpdate"] == true {
+                    format!("Version {next} is ready. It installs between raids, once you close this panel.")
+                } else {
+                    format!("Version {next} is ready")
+                };
+                self.note(&line, GOOD);
+                self.single_button("Update now", Op::command("installUpdate", json!([])));
+            }
+            state => {
+                let failed = state == "failed";
+                if failed {
+                    let line = format!("Could not update. {}", text(&update["error"]));
+                    self.note(&line, BAD);
+                } else if state == "current" {
+                    self.note(&format!("Version {current} is the latest"), GOOD);
+                } else {
+                    self.note(&format!("Version {current}"), MUTED);
+                }
+                self.single_button("Check for updates", Op::command("checkUpdate", json!([])));
+                if failed {
+                    self.single_button(
+                        "Open the download page",
+                        Op::command("open", json!([RELEASES])),
+                    );
+                }
+            }
+        }
+    }
+
     pub fn data_status(&mut self) {
         let data = &self.state["status"]["data"];
         let loading = data["loading"] == true;

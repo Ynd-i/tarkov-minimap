@@ -1,7 +1,10 @@
 //! Blocking file scans, image recognition, and reference downloads stay off
 //! the window thread. Each watcher owns its own receiver, so changing a folder
 //! also retires any old results still in transit.
-use super::{now, system, ticks};
+use super::{
+    now, system, ticks,
+    update::{self, Update},
+};
 use crate::{
     content::{update_plan, DataStore},
     extract,
@@ -281,6 +284,7 @@ pub(super) enum Background {
     Retry(Recycle),
     Drawing(String),
     Plan(io::Result<bool>),
+    Update(Result<Option<Update>, String>),
 }
 
 pub(super) fn refresh(
@@ -336,6 +340,16 @@ pub(super) fn plan(root: PathBuf, cache: PathBuf, def: Value, post: Post<Backgro
     std::thread::spawn(move || {
         yield_to_game();
         post.send(Background::Plan(update_plan(&root, &cache, &def)));
+    });
+}
+
+pub(super) fn find_update(exe: PathBuf, post: Post<Background>) {
+    std::thread::spawn(move || {
+        yield_to_game();
+        post.send(Background::Update(update::find(
+            &exe,
+            env!("CARGO_PKG_VERSION"),
+        )));
     });
 }
 

@@ -10,6 +10,12 @@
 - After a game update it gets them again.
 - **Settings > Advanced > Local walls** shows how far it is and where the files go.
 
+**Updates by itself**
+
+- The minimap installs new versions from GitHub between raids and opens again where it was. If a new
+  version can't start, it goes back to the one you had.
+- You can turn this off or check yourself under **Settings > Preferences > Updates**.
+
 ## 0.2.0
 
 The app is rewritten in Rust and no longer contains a browser. It keeps your settings and quest

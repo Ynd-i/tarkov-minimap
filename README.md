@@ -47,8 +47,12 @@ The EXE isn't signed, so Windows may show "Windows protected your PC". Every rel
 [built on GitHub](https://github.com/Ynd-i/tarkov-minimap/actions) from the source you see here, and
 its page lists the ZIP's SHA-256.
 
-**To update,** quit the old version from its tray icon and open the new one. Your settings and quest
-progress stay in `%APPDATA%\Tarkov Minimap`.
+**Updates install by themselves.** The minimap asks GitHub for a new version when it starts and every six
+hours. It checks the download against the SHA-256 on GitHub, then replaces its own EXE and opens again. It
+never does this during a raid. You can turn it off or check yourself under
+**Settings > Preferences > Updates**. Your settings and quest progress stay in `%APPDATA%\Tarkov Minimap`.
+
+Version 0.2.0 and older can't do this. Quit them from the tray icon and open the new version once.
 
 **To uninstall,** turn off **Settings > Preferences > Startup > Start with Windows** if you use it. Then
 delete the app's folder and `%APPDATA%\Tarkov Minimap`.
@@ -125,6 +129,7 @@ so look before you shoot.
 | The map hides behind the game | Set Tarkov to **Borderless**. |
 | The marker walks through walls | **Settings > Advanced > Local walls** shows whether the walls of this map are loaded. The minimap needs the right game folder under **Settings > Advanced > Game logs**. |
 | The game needs more GPU time | **Settings > UI > Window > Render the map on the CPU** |
+| It doesn't update | Look under **Settings > Preferences > Updates**. The minimap has to be in a folder it can write to, so not in `Program Files`. |
 | A friend is missing | Both of you need the same code, the same map and one screenshot after spawning. |
 
 Still stuck? [Open an issue](https://github.com/Ynd-i/tarkov-minimap/issues). Never post your invitation

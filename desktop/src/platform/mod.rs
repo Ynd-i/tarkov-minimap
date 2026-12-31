@@ -11,6 +11,7 @@ mod keys;
 mod options;
 mod service;
 mod system;
+mod update;
 mod window;
 
 use crate::{
@@ -74,6 +75,10 @@ struct App<'a> {
     input: Option<input::Listener>,
     input_mask: u32,
     pressed: Option<std::thread::JoinHandle<()>>,
+    /// This program, if it may replace itself with a newer version.
+    program: Option<PathBuf>,
+    update: Option<update::Update>,
+    restart: Option<Restart>,
     notice: Option<(String, i64)>,
     caret_high: Option<u16>,
     timers: Timers,
@@ -94,6 +99,12 @@ struct App<'a> {
     zooms: u64,
 }
 
+/// A new version to start once the window has closed.
+struct Restart {
+    update: update::Update,
+    visible: bool,
+}
+
 struct Timers {
     movement: i64,
     party: i64,
@@ -102,6 +113,7 @@ struct Timers {
     shot: i64,
     bind: i64,
     refresh: i64,
+    update: i64,
     flush: i64,
     animate: i64,
     placement: i64,
@@ -118,6 +130,7 @@ impl Timers {
             shot: t + 1000,
             bind: t + 5000,
             refresh: t + 600_000,
+            update: t,
             flush: t + 2000,
             animate: i64::MAX,
             placement: i64::MAX,
@@ -192,6 +205,9 @@ impl<'a> App<'a> {
             input: None,
             input_mask: 0,
             pressed: None,
+            program: Some(exe).filter(|exe| !options.offline && update::supported(exe)),
+            update: None,
+            restart: None,
             notice: None,
             caret_high: None,
             timers: Timers::new(ticks()),
@@ -224,6 +240,7 @@ impl<'a> App<'a> {
         }
         app.controls();
         app.watch_walls();
+        app.updated();
         app.sync();
         if !options.offline {
             let update = !app.session.data.has_data()
@@ -396,7 +413,7 @@ impl<'a> App<'a> {
     }
 }
 
-fn launch(options: &Options) -> AppResult<()> {
+fn launch(options: &Options) -> AppResult<Option<Restart>> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -408,20 +425,21 @@ fn launch(options: &Options) -> AppResult<()> {
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|s| (1..=3600).contains(s))
                 .ok_or("Use --probe=SECONDS (1 to 3600)")?;
-            return Ok(input::probe(seconds)?);
+            input::probe(seconds)?;
+            return Ok(None);
         }
         let _instance = if options.isolated {
             None
         } else {
             let Some(instance) = window::Instance::first()? else {
-                return Ok(());
+                return Ok(None);
             };
             Some(instance)
         };
         let mut app = App::open(options)?;
         let result = app.run();
         app.shutdown();
-        result
+        result.map(|()| app.restart.take())
     })();
     unsafe {
         CoUninitialize();
@@ -431,7 +449,14 @@ fn launch(options: &Options) -> AppResult<()> {
 
 pub fn run() -> i32 {
     let opts = Options::parse();
-    match launch(&opts) {
+    // The window and the instance lock are gone by now, so the new version can start.
+    let result = launch(&opts).and_then(|restart| {
+        if let Some(Restart { update, visible }) = restart {
+            update.restart(update::arguments(std::env::args_os().skip(1), visible))?;
+        }
+        Ok(())
+    });
+    match result {
         Ok(()) => 0,
         Err(e) => {
             opts.failure(&e.to_string());
