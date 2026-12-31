@@ -605,8 +605,8 @@ impl MapView {
         }
     }
 
-    /// Call twice per second. Only bounded floor extents prove a building
-    /// on a tile map. A height band alone also matches hills.
+    /// Call twice per second. Only bounded floor extents and measured floors
+    /// prove a building on a tile map. A height band alone also matches hills.
     pub fn indoor_check(&mut self, svg_hit: bool, now: i64) -> bool {
         if !self.watching_buildings() {
             return false;

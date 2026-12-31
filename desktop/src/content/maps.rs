@@ -1,7 +1,7 @@
 //! Map definitions describe drawings. Several API maps can share one drawing
 //! while retaining different exits, bosses and player starts.
 
-use super::{array, bosses, entries, exits, fields, floorplan, num, text, DataStore, Xz};
+use super::{array, bosses, entries, exits, fields, floorplan, num, storeys, text, DataStore, Xz};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -25,6 +25,7 @@ pub(super) fn definitions(groups: &Value) -> Option<Vec<Value>> {
                 def["key"] = def["group"].clone();
             }
             if !text(&def["key"]).is_empty() {
+                def["buildings"] = storeys::measured(&def);
                 defs.push(def);
             }
         }
@@ -184,7 +185,7 @@ fn drawing(def: &Value) -> Value {
         "heightRange": def["heightRange"], "layerLabel": def["layerLabel"],
         "tilePath": def["tilePath"], "tileSize": default("tileSize", 256),
         "minZoom": default("minZoom", 0), "maxZoom": default("maxZoom", 5),
-        "hasSvg": false, "layers": layers, "labels": labels(def)
+        "hasSvg": false, "layers": layers, "buildings": def["buildings"], "labels": labels(def)
     })
 }
 

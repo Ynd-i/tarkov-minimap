@@ -167,19 +167,17 @@ pub fn is_scav_profile(id: &str, seen: impl IntoIterator<Item = impl AsRef<str>>
 }
 
 pub fn inside_outline(outline: &Value, x: f64, z: f64) -> bool {
-    let points = array(outline);
-    if points.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let Some(mut b) = Xz::pair(&points[points.len() - 1]) else {
+    let points: Option<Vec<_>> = array(outline).iter().map(Xz::pair).collect();
+    points.is_some_and(|area| inside(&area, Xz { x, z }))
+}
+
+pub(super) fn inside(area: &[Xz], p: Xz) -> bool {
+    let [_, _, .., mut b] = *area else {
         return false;
     };
-    for point in points {
-        let Some(a) = Xz::pair(point) else {
-            return false;
-        };
-        if (a.z > z) != (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x {
+    let mut inside = false;
+    for &a in area {
+        if (a.z > p.z) != (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x {
             inside = !inside;
         }
         b = a;

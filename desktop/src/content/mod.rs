@@ -14,6 +14,7 @@ mod plan;
 mod progress;
 mod quests;
 mod route;
+mod storeys;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ pub use catalog::Dataset;
 pub use exits::route_exits;
 pub use floorplan::{compose, update_plan};
 pub use quests::{route_here, unpack_used, Quests, RouteContext};
+pub(crate) use storeys::{Building, Buildings};
 
 use serde_json::{Map, Value};
 

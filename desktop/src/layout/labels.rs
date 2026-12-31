@@ -197,7 +197,11 @@ pub(super) fn place(
         let mut marker = Marker::at(it.id.clone(), it.kind, p, it.label.clone());
         marker.tracked = tracked;
         marker.faded = it.faded;
-        marker.off_floor = !it.no_floor && !map.visible(camera.floor, it.place);
+        let shown = match it.kind {
+            Kind::Place => map.visible_as_published(camera.floor, it.place),
+            _ => map.visible(camera.floor, it.place),
+        };
+        marker.off_floor = !it.no_floor && !shown;
         let mut own = None;
         if it.kind != Kind::Place && !marker.off_floor && viewport.contains(p) {
             let size = 12. * scale.symbol(&it.glyph);

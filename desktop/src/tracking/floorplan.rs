@@ -8,6 +8,7 @@
 use super::geometry::Surface;
 use super::tgeo::{paths, Index, Triangles, Vertex};
 use super::Xz;
+use crate::content::Buildings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cmp::Reverse;
@@ -91,6 +92,7 @@ impl Extent {
 struct Floors {
     ground: Extent,
     upper: Vec<Vec<Extent>>,
+    buildings: Buildings,
 }
 
 impl Floors {
@@ -104,12 +106,16 @@ impl Floors {
         Self {
             ground: Extent::read(&def["heightRange"], &Value::Null),
             upper: upper.collect(),
+            buildings: Buildings::read(def),
         }
     }
 
     /// 0 for the ground, 1 + n for a layer.
     fn at(&self, p: Xz, feet: f32) -> Option<usize> {
         let y = f64::from(feet) + EYES;
+        if let Some(floor) = self.buildings.at(p.x, p.z).and_then(|b| b.floor(y)) {
+            return Some((floor + 1) as usize);
+        }
         let layer = self
             .upper
             .iter()
@@ -1118,6 +1124,40 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_follows_the_measured_floors_of_a_building() {
+        // The published range puts both storeys of the house on the ground.
+        let mut def = def();
+        def["heightRange"] = json!([-10, 20]);
+        def["layers"][0]["extents"][0]["height"] = json!([20, 30]);
+        let plan = draw(&mut Mesh(yard()), &def).unwrap();
+        assert_eq!(plan.iter().map(|f| f.layer).collect::<Vec<_>>(), [None]);
+        let house = json!([[-0.6, -0.6], [16.6, -0.6], [16.6, 10.6], [-0.6, 10.6]]);
+        def["buildings"] = json!([{"area": house, "floors": [[-1, -0.5], [0, 2.9]]}]);
+
+        let floors = Floors::read(&def);
+        let (house, outside) = (Xz::new(8.0, 3.0), Xz::new(-15.0, 14.0));
+        // The slab, and a camera at the height where the floor changes.
+        for (feet, floor) in [(0.0, 0), (1.29, 0), (1.31, 1), (3.0, 1), (40.0, 1)] {
+            assert_eq!(floors.at(house, feet), Some(floor), "{feet}");
+        }
+        assert_eq!(floors.at(house, -5.0), Some(0));
+        assert_eq!(floors.at(house, -20.0), None, "below every range");
+        assert_eq!(floors.at(outside, 4.0), Some(0));
+
+        let plan = draw(&mut Mesh(yard()), &def).unwrap();
+        assert_eq!(
+            plan.iter().map(|f| f.layer).collect::<Vec<_>>(),
+            [None, Some(0)]
+        );
+        let (ground, upper) = (&plan[0], &plan[1]);
+        assert!(inside(&ground.indoors, 8.0, 3.0));
+        assert!(!drawn(&ground.walls, 0.0, 4.6), "the doorway is open");
+        assert!(inside(&upper.indoors, 8.0, 3.0));
+        assert!(!inside(&upper.indoors, -15.0, 14.0));
+        assert!(drawn(&upper.walls, 0.0, 4.6), "no doorway up here");
+    }
+
+    #[test]
     fn a_map_is_drawn_again_only_after_a_new_export() {
         let f = Fixture::new();
         f.factory();
@@ -1129,6 +1169,12 @@ mod tests {
         let mut other = def();
         other["layers"][0]["extents"][0]["height"][0] = json!(5);
         assert!(update_plan(&f.0, &cache, &other).unwrap());
+        assert!(update_plan(&f.0, &cache, &def()).unwrap());
+        let mut other = def();
+        other["buildings"] =
+            json!([{"area": [[0, 0], [16, 0], [16, 10]], "floors": [[-1, 0], [0, 3]]}]);
+        assert!(update_plan(&f.0, &cache, &other).unwrap());
+        assert!(!update_plan(&f.0, &cache, &other).unwrap());
         assert!(update_plan(&f.0, &cache, &def()).unwrap());
         assert_eq!(std::fs::read(&file).unwrap(), first);
         std::thread::sleep(std::time::Duration::from_millis(20));

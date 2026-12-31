@@ -1,6 +1,7 @@
 //! Game X/Z → map U/V → viewport pixels. A Point carries the two horizontal
 //! axes in any of these spaces. Height is separate and never affects projection.
 use super::{array, text};
+use crate::content::{Building, Buildings};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -300,6 +301,7 @@ pub(super) struct Map {
     pub has_svg: bool,
     base: Floor,
     floors: Vec<Floor>,
+    buildings: Buildings,
 }
 
 impl Map {
@@ -328,6 +330,7 @@ impl Map {
             has_svg: def["hasSvg"] == true || !text(&bundle["svg"]).is_empty(),
             base,
             floors,
+            buildings: Buildings::read(def),
         })
     }
 
@@ -346,7 +349,21 @@ impl Map {
         self.floors.get(idx as usize).map_or("", |f| &f.name)
     }
 
+    /// The building around a place of known height, if its floors were measured.
+    /// From its lowest floor up they replace the published ranges.
+    fn building(&self, p: Place) -> Option<&Building> {
+        let building = self.buildings.at(p.pos.x, p.pos.y);
+        building.filter(|_| p.height.is_some())
+    }
+
+    fn measured_floor(&self, p: Place) -> Option<i32> {
+        self.building(p)?.floor(p.height?)
+    }
+
     pub fn floor_for(&self, p: Place) -> i32 {
+        if let Some(floor) = self.measured_floor(p) {
+            return floor;
+        }
         self.floors
             .iter()
             .position(|f| f.extents.is_some() && f.coverage(p).is_some())
@@ -354,6 +371,12 @@ impl Map {
     }
 
     pub fn indoors(&self, p: Place) -> bool {
+        // The drawing tells whether someone on the base floor is inside. Without
+        // one, the view would zoom in and out between the decks of a ship.
+        match self.measured_floor(p) {
+            Some(floor) if floor < 0 || self.has_svg => return floor >= 0,
+            _ => {}
+        }
         p.height.is_some()
             && self.floors.iter().any(|f| {
                 f.extents
@@ -363,7 +386,23 @@ impl Map {
             })
     }
 
-    pub fn visible(&self, floor: i32, p: Place) -> bool {
+    pub fn visible(&self, floor: i32, mut p: Place) -> bool {
+        if let Some(building) = self.building(p).filter(|b| p.top >= b.lowest()) {
+            if building.touches(floor, p.bottom, p.top) {
+                return true;
+            }
+            if p.bottom >= building.lowest() {
+                return false;
+            }
+            // Only the part below the building is left to the published ranges.
+            p.top = building.lowest() - 0.01;
+        }
+        self.visible_as_published(floor, p)
+    }
+
+    /// The published labels have heights that fit the published ranges, even
+    /// in a building with other floors.
+    pub fn visible_as_published(&self, floor: i32, p: Place) -> bool {
         if self.floors.is_empty() {
             return true;
         }

@@ -209,6 +209,143 @@ fn automatic_floor_is_bounded_and_manual_choice_survives_fixes() {
     assert_eq!(v.camera().unwrap().floor, -1);
 }
 
+/// A house by the player with its own floors: one below ground, two above.
+fn house() -> Value {
+    let mut s = state();
+    s["bundle"]["def"]["heightRange"] = json!([0, 10]);
+    s["bundle"]["def"]["layers"] = json!([
+        {"name":"Second","extents":[{"height":[10,15]},
+            {"height":[2,20],"bounds":[[[100,-40],[-100,40],"block"]]}]},
+        {"name":"Third","extents":[{"height":[15,1000]}]},
+        {"name":"Cellar","extents":[{"height":[-1000,0]}]}
+    ]);
+    s["bundle"]["def"]["buildings"] = json!([
+        {"area":[[-20,-20],[20,-20],[20,20],[-20,20]],"floors":[[2,-3],[-1,0.7],[0,3.9],[1,7.08]]}
+    ]);
+    s
+}
+
+#[test]
+fn streets_buildings_use_their_own_storey_heights() {
+    let cache = std::env::temp_dir().join("mm-no-cache");
+    let store = crate::content::DataStore::load(cache, "en");
+    let mut s = state();
+    for name in ["map", "raid"] {
+        s[name]["key"] = "streets-of-tarkov".into();
+    }
+    s["map"]["detectedKey"] = "streets-of-tarkov".into();
+    s["bundle"] = store.map_bundle("streets-of-tarkov", "regular", "");
+    s["player"] = json!({"x":44.36,"y":8.61,"z":107.29,"t":NOW,"q":[0,0,0,1]});
+    let floor = |s: &Value| {
+        let v = view(s, 340., 372.);
+        v.floor_name(v.camera().unwrap().floor).to_owned()
+    };
+    assert_eq!(floor(&s), "3rd Floor");
+    // The log has the height of the feet, a screenshot that of the camera.
+    for (slab, name) in [(1.18, "Ground"), (4.18, "2nd Floor"), (7.18, "3rd Floor")] {
+        for eyes in [0., 0.6, 1.6] {
+            s["player"]["y"] = json!(slab + eyes);
+            assert_eq!(floor(&s), name, "{slab} + {eyes}");
+        }
+    }
+    s["player"]["y"] = json!(8.61);
+    s["bundle"]["def"]["buildings"] = Value::Null;
+    assert_eq!(floor(&s), "Ground", "the published range");
+}
+
+#[test]
+fn measured_floors_replace_the_published_ranges_only_in_their_building() {
+    let bundle = &house()["bundle"];
+    let map = Map::read(bundle).unwrap();
+    let mut published = bundle.clone();
+    published["def"]["buildings"] = Value::Null;
+    let published = Map::read(&published).unwrap();
+    let at = |x: f64, y: f64| Place::read(&json!({"x":x,"y":y,"z":0})).unwrap();
+    for (y, floor) in [
+        (-3., 2),
+        (0.69, 2),
+        (0.7, -1),
+        (3.89, -1),
+        (3.9, 0),
+        (7.07, 0),
+        (7.08, 1),
+        (500., 1),
+    ] {
+        let p = at(5., y);
+        assert_eq!(map.floor_for(p), floor, "{y}");
+        assert_eq!(map.indoors(p), floor >= 0, "{y}");
+        for n in -1..3 {
+            assert_eq!(map.visible(n, p), n == floor, "{y} on {n}");
+        }
+    }
+    assert!(published.indoors(at(5., 2.5)), "the published block");
+    // On tiles alone only the published block proves that someone is inside.
+    let mut tiles = bundle.clone();
+    tiles["svg"] = Value::Null;
+    tiles["def"]["hasSvg"] = false.into();
+    let tiles = Map::read(&tiles).unwrap();
+    assert!(!tiles.has_svg);
+    for (y, inside) in [(1., false), (2.5, false), (8., true), (25., false)] {
+        assert_eq!(tiles.indoors(at(5., y)), inside, "{y} on tiles");
+        assert_eq!(tiles.floor_for(at(5., y)), map.floor_for(at(5., y)));
+    }
+    // Below the lowest floor and next to the house nothing changes.
+    let same = (-40..0).map(|y| at(5., f64::from(y) / 2. - 3.01));
+    for p in same.chain((-40..60).map(|y| at(20.5, f64::from(y) / 2.))) {
+        assert_eq!(map.floor_for(p), published.floor_for(p), "{p:?}");
+        assert_eq!(map.indoors(p), published.indoors(p), "{p:?}");
+        for n in -1..3 {
+            assert_eq!(map.visible(n, p), published.visible(n, p), "{p:?} on {n}");
+        }
+    }
+    // A place without a height has no floor to look up.
+    let flat = Place::read(&json!({"x":5,"z":0})).unwrap();
+    assert_eq!(map.floor_for(flat), published.floor_for(flat));
+    assert!(!map.indoors(flat));
+    for n in -1..3 {
+        assert_eq!(map.visible(n, flat), published.visible(n, flat), "{n}");
+    }
+}
+
+#[test]
+fn places_with_a_top_show_on_every_floor_of_a_building_they_reach() {
+    let mut s = house();
+    let map = Map::read(&s["bundle"]).unwrap();
+    let shown = |bottom: f64, top: f64| {
+        let y = (bottom + top) / 2.;
+        let p = Place::read(&json!({"x":5,"y":y,"z":0,"top":top,"bottom":bottom})).unwrap();
+        (-1..3).filter(|&n| map.visible(n, p)).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(1., 3.8), [-1]);
+    assert_eq!(shown(1., 3.95), [-1, 0]);
+    assert_eq!(shown(4., 9.), [0, 1]);
+    assert_eq!(shown(-1., 30.), [-1, 0, 1, 2]);
+    // The part below the lowest floor is in the published cellar.
+    assert_eq!(shown(-9., 1.), [-1, 2]);
+    assert_eq!(shown(-9., -4.), [2]);
+
+    let task = |y: f64| {
+        json!({"id":"t","name":"Cache","objectives":[
+        {"id":"a","text":"Find it","points":[{"x":5,"y":y,"z":0}]}]})
+    };
+    for (y, off) in [(1.2, true), (4.2, true), (7.2, false)] {
+        s["player"]["y"] = json!(8.6);
+        s["quests"] = json!({"active":["t"],"done":[],"mapTasks":[task(y)]});
+        let mut v = view(&s, 400., 300.);
+        let f = frame(&mut v, NOW);
+        assert_eq!(f.camera.unwrap().floor, 1);
+        assert_eq!(marker(&f, "q:t:a:0").off_floor, off, "{y}");
+    }
+
+    // A label's heights are made for the published second floor of the block.
+    s["bundle"]["def"]["labels"] = json!([{"text":"Upstairs","x":5,"z":0,"bottom":2,"top":3}]);
+    let mut v = view(&s, 400., 300.);
+    for (floor, off) in [(-1, true), (0, false), (1, true)] {
+        v.set_floor(floor, false);
+        assert_eq!(marker(&frame(&mut v, NOW), "pl:0").off_floor, off);
+    }
+}
+
 #[test]
 fn svg_group_companions_tile_fallback_and_base_dimming() {
     let mut s = state();

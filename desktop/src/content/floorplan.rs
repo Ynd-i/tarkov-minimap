@@ -1,6 +1,7 @@
 //! Put the floor plan cut from the local export into the published drawing.
 //! Land, roads, water, danger zones and stairs stay. Buildings, floors, walls
 //! and fences are replaced by the shapes that also hold the marker.
+use super::array;
 use crate::layout::{drawing_rect, Point, Projection};
 use crate::profile::atomic_write;
 use crate::tracking::{floorplan, floorplan_source, Floor, FLOORPLAN_VERSION};
@@ -101,7 +102,13 @@ fn file(cache: &Path, key: &str) -> PathBuf {
 fn levels(def: &Value) -> String {
     let layers = def["layers"].as_array().into_iter().flatten();
     let extents: Vec<_> = layers.map(|l| &l["extents"]).collect();
-    json!([def["bounds"], def["heightRange"], extents]).to_string()
+    let mut levels = json!([def["bounds"], def["heightRange"], extents]);
+    // A map without measured buildings keeps the plan it already has.
+    if !array(&def["buildings"]).is_empty() {
+        let parts = levels.as_array_mut().unwrap();
+        parts.push(def["buildings"].clone());
+    }
+    levels.to_string()
 }
 
 fn saved(cache: &Path, def: &Value) -> Option<Saved> {
@@ -387,5 +394,27 @@ mod tests {
         fs::write(file(&cache, "customs"), "{").unwrap();
         assert_eq!(store.map_bundle("customs", "regular", ""), plain);
         fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn a_saved_plan_follows_the_measured_buildings() {
+        let mut def = def();
+        // What versions without measured buildings have saved.
+        let old = json!([def["bounds"], def["heightRange"], [null, null]]).to_string();
+        assert_eq!(levels(&def), old);
+        def["buildings"] = json!([]);
+        assert_eq!(levels(&def), old);
+        def["buildings"] = json!([{"area":[[0,0],[9,0],[9,9]],"floors":[[-1,0.7],[0,3.9]]}]);
+        let measured = levels(&def);
+        assert_ne!(measured, old);
+        def["buildings"][0]["floors"][1][1] = json!(3.8);
+        assert_ne!(levels(&def), measured);
+
+        // The plan is saved with the full definition and used with the bundle's.
+        let store = DataStore::load(std::env::temp_dir().join("mm-no-cache"), "en");
+        let def = store.def("streets-of-tarkov").unwrap();
+        assert!(!array(&def["buildings"]).is_empty());
+        let bundle = store.map_bundle("streets-of-tarkov", "regular", "");
+        assert_eq!(levels(&bundle["def"]), levels(def));
     }
 }

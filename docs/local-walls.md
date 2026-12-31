@@ -81,6 +81,12 @@ changes. To force this, delete the map's file and restart the app.
 without an export too. Each entry applies only while the drawing's `viewBox` and published bounds are
 the ones it was measured with.
 
+`data/floor-heights.json` has the floors of buildings that the published heights name wrongly, also
+measured in the game's walls and used without them too. `area` is the outline in game X and Z. Each
+floor holds from its height up to the next one, and the last has no top. Heights are 0.1 m below the
+slab, so the height of your feet and of your camera give the same floor. Below the first floor, the
+published heights apply. A building is left out when the map has no floor with one of its names.
+
 ## Draw your own walls
 
 Boxes in `%APPDATA%\Tarkov Minimap\collisions.json` take priority over an export for their map and
