@@ -42,6 +42,8 @@ Electron client.
 
 GitHub Actions builds the app. [`build.yml`](../.github/workflows/build.yml) tests and packages every
 push and pull request, and keeps the ZIP on the run's page. A version tag also publishes a release.
+A newer push stops the older run of its branch or pull request. A commit is built once: a release tag stops the
+run of the same commit on `main`, and a pull request from this repository relies on the run of its branch.
 
 1. Set the version in `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock`.
 2. Add a `## <version>` section to `CHANGELOG.md`. It becomes the release notes.

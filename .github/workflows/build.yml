@@ -10,6 +10,7 @@ on:
 permissions:
   contents: read
 
+# A newer push stops the older run of the same branch or pull request.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
@@ -19,7 +20,29 @@ env:
   RUSTUP_TOOLCHAIN: 1.101.0
 
 jobs:
+  # A release tags a commit that was just pushed to main. Build it only once.
+  duplicates:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Stop other runs of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$runs/workflows/build.yml/runs?head_sha=$GITHUB_SHA" \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .status != \"completed\") | .id" |
+            while read -r id; do
+              # It may have finished in the meantime.
+              gh api -X POST "$runs/runs/$id/cancel" || true
+            done
+
   test:
+    # The push already covers a pull request from this repository.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -31,6 +54,7 @@ jobs:
       - run: npm test
 
   package:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
