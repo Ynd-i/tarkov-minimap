@@ -200,16 +200,16 @@ impl Ui<'_> {
             "The raid has ended. The whole map fits the window."
         } else if s["zoomOnStart"] == false {
             if span > 0. && s["indoorZoom"] != false && s["outdoorZoom"] != false {
-                "Start with the whole map and return to it when you leave a building."
+                "See the whole map outside, and the whole building when you enter one."
             } else {
                 "Start with the whole map. You can zoom by hand."
             }
         } else if span == 0. {
             "Use the last manual zoom for each map. Building zoom is paused."
         } else if span <= 120. {
-            "Already close indoors. Turn off zoom at raid start to see the whole map outside."
+            "Already close indoors. Turn off zoom at raid start to see the whole map outside and fit each building."
         } else {
-            "Turn off auto zoom to fit the whole map to the window."
+            "A building fits the window when you enter it. Turn off zoom at raid start to see the whole map outside."
         };
         self.note(note, MUTED);
         if self.view.overview() {

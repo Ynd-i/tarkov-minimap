@@ -15,6 +15,14 @@
 - Fixed the floor name in many buildings. For example, the third storey of a Streets block was called
   Ground.
 
+**Zoom that fits the building**
+
+- When you enter a building, the map zooms to the size of that building or floor and stays still while you
+  walk through it. Before, every building got the same width.
+- Outside you see the whole map by default. If you already used the minimap, you keep your setting. Turn off
+  **Settings > Preferences > Raid zoom > Zoom in at raid start** to get this.
+- The map glides between the two instead of jumping.
+
 **Updates by itself**
 
 - The minimap installs new versions from GitHub between raids and opens again where it was. If a new

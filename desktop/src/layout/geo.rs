@@ -370,20 +370,33 @@ impl Map {
             .map_or(-1, |i| i as i32)
     }
 
-    pub fn indoors(&self, p: Place) -> bool {
+    /// The bounds on the map of the building someone is in.
+    pub fn indoors(&self, p: Place) -> Option<Rect> {
         // The drawing tells whether someone on the base floor is inside. Without
         // one, the view would zoom in and out between the decks of a ship.
         match self.measured_floor(p) {
-            Some(floor) if floor < 0 || self.has_svg => return floor >= 0,
+            Some(floor) if floor < 0 || self.has_svg => {
+                let building = self.building(p).filter(|_| floor >= 0)?;
+                return Some(self.projection.rect_of(building.bounds()));
+            }
             _ => {}
         }
-        p.height.is_some()
-            && self.floors.iter().any(|f| {
-                f.extents
-                    .iter()
-                    .flatten()
-                    .any(|ex| ex.bounds.is_some() && ex.covers(p).is_some())
-            })
+        p.height?;
+        let extents = self.floors.iter().flat_map(|f| f.extents.iter().flatten());
+        extents
+            .filter(|ex| ex.covers(p).is_some())
+            .flat_map(|ex| ex.bounds.iter().flatten())
+            .filter(|b| b.contains(p.pos))
+            .map(|b| self.projection.rect_of(*b))
+            // Parts of a building can overlap. The largest one has the most rooms.
+            .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+    }
+
+    /// The group in the drawing of the floor someone is on.
+    pub fn drawn_floor(&self, p: Place) -> &str {
+        self.floors
+            .get(self.floor_for(p) as usize)
+            .map_or("", |f| &f.svg_group)
     }
 
     pub fn visible(&self, floor: i32, mut p: Place) -> bool {

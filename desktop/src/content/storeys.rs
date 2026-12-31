@@ -2,6 +2,7 @@
 //! published ranges are mostly one set for a whole map, so a building with other
 //! storeys or on other ground gets the wrong names.
 use super::{array, exits::inside, text, Xz};
+use crate::layout::Rect;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
@@ -77,6 +78,11 @@ impl Building {
         let [a, b] = self.corners;
         // Drawing a floor plan asks for every building in every cell.
         p.x >= a.x && p.x <= b.x && p.z >= a.z && p.z <= b.z && inside(&self.area, p)
+    }
+
+    pub fn bounds(&self) -> Rect {
+        let [a, b] = self.corners;
+        Rect::new(a.x, a.z, b.x, b.z)
     }
 
     /// Where the first floor starts. The published ranges hold below it.

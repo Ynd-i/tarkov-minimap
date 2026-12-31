@@ -21,7 +21,7 @@ pub fn defaults() -> Value {
         "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot",
         "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,"autoUpdate":true,
         "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto","renderOnCpu":false,
-        "autoZoom":true,"zoomOnStart":true,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
+        "autoZoom":true,"zoomOnStart":false,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
         "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,"walkSpeed":0,"sprintSpeed":0,
         "liveGeometry":true,"floorPlans":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,

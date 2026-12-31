@@ -170,6 +170,7 @@ fn startup_report_preserves_raid_times_without_party_invites() {
 fn raid_start_enables_follow_through_the_next_sync_and_restart() {
     exercise("follow", |s| {
         s.set("follow", false.into());
+        s.set("zoomOnStart", true.into());
         s.replay(history());
         let mut view = MapView::default();
         view.resize(340., 372.);

@@ -292,9 +292,11 @@ mod tests {
 
         let drawing = Drawing::parse(&svg, &def).unwrap();
         let inside = drawing.indoors(&drawing.render_tree(&[]).unwrap());
-        assert!(inside.contains(0.55, 0.45), "game X 5, Z 5");
-        assert!(!inside.contains(0.45, 0.45));
-        assert!(!inside.contains(0.2, 0.2), "the old building");
+        let at = |x, y| inside.around(Point::new(x, y), "");
+        let room = at(0.55, 0.45).expect("game X 5, Z 5");
+        assert!((room.width() - 0.1).abs() < 1e-6 && (room.x0 - 0.5).abs() < 1e-6);
+        assert!(at(0.45, 0.45).is_none());
+        assert!(at(0.2, 0.2).is_none(), "the old building");
         let names: Vec<_> = drawing.groups.iter().map(|g| g.0.as_str()).collect();
         assert_eq!(
             names,

@@ -215,12 +215,14 @@ by hand, then choose **Fit map now** to restore the overview.
 
 With **Auto zoom** on, choose when the view changes. Each switch works independently.
 
-- **Raid start** zooms to your first position by default. Turn it off to start with the whole map.
-- **Entering a building** zooms in after about 1.5 seconds inside. For views wider than
-  120 m, the indoor view shows 60% of the usual width, up to 110 m. Shorter views
-  keep their width and can serve as the indoor view if you start with the whole map.
-- **Leaving a building** zooms back out. If you started fitted, this restores the whole map.
-  Turn this off to keep the closer view outside.
+- **Raid start** is off by default, so you see the whole map outside. Turn it on to follow your
+  position up close instead.
+- **Entering a building** fits that building to the window after about 1.5 seconds inside, with 4 m
+  around it and never less than 30 m across. The map stays still while you walk through it. On
+  another floor or in the next building it fits again. If you zoom in by hand, the map follows
+  you and stops at the edge of the building. With **Raid start** on, a building never shows more than
+  the view outside, and maps with a view of 120 m or less keep their width.
+- **Leaving a building** goes back to the view you had outside. Turn this off to keep the closer view.
 - **Fit the whole map at raid end** returns to the overview after the raid. This is off by default.
 
 **Raid view** sets how many metres fit across the window's shorter side. **Auto by map**
@@ -285,8 +287,9 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
 - Text recognition needs a Windows language pack with OCR (English Windows has one) and was tuned
   on the English game. It was tested on made-up pictures of the list, not yet on a real one.
 - "Inside a building" comes from the map drawing, not from the game: a position estimate that is a
-  few metres off near a wall can zoom in or out a moment early or late. The satellite style has no
-  building shapes, so only upper floors and basements count there.
+  few metres off near a wall can zoom in or out a moment early or late. Buildings that are joined
+  indoors count as one. The satellite style has no building shapes, so only upper floors and
+  basements count there.
 - The downloaded map data sometimes lists an exit under the wrong map; anything far outside the
   map's own area is left out.
 - When you die or extract, the server's "match over" notice in the game's backend log ends the raid

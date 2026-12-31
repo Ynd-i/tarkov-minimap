@@ -118,15 +118,22 @@ struct Placement {
     opacity: f32,
 }
 
-fn inside(view: &MapView, hit: Option<&Indoors>) -> bool {
-    let (Some(camera), Some(p), Some(hit)) = (view.camera(), view.player_map(), hit) else {
-        return false;
-    };
-    let r = camera.svg_rect;
-    camera.use_svg && hit.contains((p.x - r.x0) / r.width(), (p.y - r.y0) / r.height())
+/// The bounds on the map of the building the player is in.
+fn building(view: &MapView, hit: Option<&Indoors>) -> Option<Rect> {
+    let camera = view.camera().filter(|c| c.use_svg)?;
+    let (p, r) = (view.player_map()?, camera.svg_rect);
+    let (w, h) = (r.width(), r.height());
+    let at = Point::new((p.x - r.x0) / w, (p.y - r.y0) / h);
+    let b = hit?.around(at, view.drawn_floor())?;
+    Some(Rect::new(
+        r.x0 + b.x0 * w,
+        r.y0 + b.y0 * h,
+        r.x0 + b.x1 * w,
+        r.y0 + b.y1 * h,
+    ))
 }
 
-/// Retain just the ground-level building paths while in the tray. Entering
+/// Retain just the building paths while in the tray. Entering
 /// and leaving a building can be independent, so sampling only on restore
 /// would lose a crossing that happened entirely while hidden.
 pub enum TrayBuildings {
@@ -154,16 +161,17 @@ impl TrayBuildings {
         Self::Loading(receive)
     }
 
-    pub fn sample(&mut self, view: &MapView) -> Option<bool> {
+    /// The building the player is in, once the drawing has been read.
+    pub fn sample(&mut self, view: &MapView) -> Option<Option<Rect>> {
         let hit = match self {
-            Self::Ready(hit) => return Some(inside(view, hit.as_ref())),
+            Self::Ready(hit) => return Some(building(view, hit.as_ref())),
             Self::Loading(receiver) => match receiver.try_recv() {
                 Ok(hit) => hit,
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => None,
             },
         };
-        let sample = inside(view, hit.as_ref());
+        let sample = building(view, hit.as_ref());
         *self = Self::Ready(hit);
         Some(sample)
     }
@@ -203,8 +211,8 @@ impl<B> Scene<B> {
         }
     }
 
-    pub fn inside(&self, view: &MapView) -> bool {
-        inside(view, self.hit.as_ref())
+    pub fn building(&self, view: &MapView) -> Option<Rect> {
+        building(view, self.hit.as_ref())
     }
 
     pub fn take_buildings(&mut self) -> Option<TrayBuildings> {
@@ -572,13 +580,16 @@ mod tests {
         for (i, x) in [0., 0., 0., 70., 70., 70.].into_iter().enumerate() {
             view.live_position(x, 0., 1.);
             let hit = tray.sample(&view).unwrap();
-            assert_eq!(hit, x == 0.);
-            assert_eq!(view.indoor_check(hit, 500 + i as i64 * 500), i == 2);
+            let house = (x == 0.).then_some(Rect::new(-20., -20., 20., 20.));
+            assert_eq!(hit, house);
+            // The way out only moves the view from the building to the player.
+            let moved = view.indoor_check(hit, 500 + i as i64 * 500);
+            assert_eq!(moved, i == 2 || i == 5);
         }
         let first = view.frame(4000, false, None, |_, _| 20.);
         assert!(!first.hud.indoor);
-        assert_eq!(first.hud.span, 96.);
-        assert!((view.ppm() - 320. / 96.).abs() < 1e-8);
+        assert!((first.hud.span - 48.).abs() < 1e-8);
+        assert!((view.ppm() - 320. / 48.).abs() < 1e-8);
     }
 
     #[test]
@@ -865,16 +876,16 @@ mod tests {
         update(&mut scene, &view);
         wait();
         update(&mut scene, &view);
-        assert!(scene.inside(&view));
+        assert!(scene.building(&view).is_some());
         assert_eq!(scene.images().next().unwrap().0, &[0, 0, 255, 255]);
         let mut tray = scene.take_buildings().unwrap();
-        assert_eq!(tray.sample(&view), Some(true));
+        assert!(tray.sample(&view).unwrap().is_some());
         assert!(scene.take_buildings().is_none());
         wait(); // Ground tile is queued when the user changes floor.
         view.set_floor(0, false);
         update(&mut scene, &view);
         assert!(scene.images().next().is_none());
-        assert!(!scene.inside(&view));
+        assert!(scene.building(&view).is_none());
         wait();
         update(&mut scene, &view);
         assert_eq!(scene.images().next().unwrap().0, &[255, 0, 0, 255]);
@@ -893,9 +904,9 @@ mod tests {
         wait();
         update(&mut scene, &view);
         assert_eq!(scene.images().next().unwrap().0, &[0, 255, 0, 255]);
-        assert!(!scene.inside(&view));
+        assert!(scene.building(&view).is_none());
         scene.clear();
         assert!(scene.ready() && scene.images().next().is_none());
-        assert!(!scene.inside(&view));
+        assert!(scene.building(&view).is_none());
     }
 }

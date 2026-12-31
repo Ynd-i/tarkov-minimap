@@ -275,7 +275,7 @@ impl Hud {
         self.follow = view.following();
         self.overview = view.overview();
         self.span = view.span();
-        self.indoor = view.zoom.inside;
+        self.indoor = view.zoom.inside.is_some();
         self.quest_count = view.contents.count;
         self.floor_name = view.floor_name(view.nav.floor).to_owned();
         self.clock_color = 0xffdfe7e4;

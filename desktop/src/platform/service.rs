@@ -711,15 +711,15 @@ impl App<'_> {
             self.timers.indoor = t + 500;
             if self.view.watching_buildings() {
                 let hit = if let Some(display) = &self.display {
-                    Some(display.scene.inside(&self.view))
+                    Some(display.scene.building(&self.view))
                 } else if self.view.camera().is_some_and(|c| c.use_svg) && !self.window.visible() {
                     self.tray_buildings
                         .get_or_insert_with(|| TrayBuildings::load(&self.session.ui["bundle"]))
                         .sample(&self.view)
                 } else {
-                    Some(false)
+                    Some(None)
                 };
-                if hit.is_some_and(|inside| self.view.indoor_check(inside, t)) {
+                if hit.is_some_and(|building| self.view.indoor_check(building, t)) {
                     self.zooms += 1;
                     self.redraw = true;
                 }

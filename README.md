@@ -85,6 +85,7 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | Lock it so clicks go to the game | `Ctrl+Alt+L` |
 | Move or resize it | Unlock it, then drag the top bar or the edges |
 | Zoom | Mouse wheel, or `Ctrl+Alt+Up` and `Ctrl+Alt+Down` |
+| Follow yourself up close outside | Turn on **Settings > Preferences > Raid zoom > Zoom in at raid start** |
 | Always see the whole map | Turn off **Settings > Preferences > Raid zoom > Auto zoom** |
 | Tick off a quest place | Right-click its marker |
 | Go to the next quest place | `Ctrl+Alt+N` |

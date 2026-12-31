@@ -1,10 +1,11 @@
 //! Parse a downloaded drawing without scripting or file / network references.
 //! Keep the spatial index for indoor zoom separate from the chosen floor's pixels.
 use super::Pixels;
+use crate::layout::{Point, Rect};
 use resvg::{tiny_skia as sk, usvg};
 use roxmltree::{Document, Node};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 mod tile;
@@ -15,32 +16,35 @@ pub struct Drawing {
     xml: String,
     pub groups: Vec<(String, Option<String>)>,
     ranges: Vec<Range<usize>>,
-    roofs: HashSet<String>,
+    /// The floor of each shape of a building, with no name for the ground.
+    rooms: HashMap<String, String>,
 }
 
-fn ground_shape(node: Node, upper: &HashSet<&str>) -> bool {
+/// The floor a shape of a building belongs to, or none for other shapes.
+fn building_floor<'a>(node: Node, upper: &HashSet<&'a str>) -> Option<&'a str> {
     if !matches!(
         node.tag_name().name(),
         "path" | "rect" | "polygon" | "circle" | "ellipse"
     ) {
-        return false;
+        return None;
     }
     let mut building = false;
+    let mut floor = "";
     for g in node.ancestors().skip(1).filter(|n| n.has_tag_name("g")) {
         building |= g
             .attribute("class")
             .unwrap_or("")
             .split_ascii_whitespace()
             .any(|s| matches!(s, "building" | "floor" | "structure"));
-        if g.parent_element().is_some_and(|p| p.has_tag_name("svg"))
-            && ["id", "data-keep-with-group"]
+        if g.parent_element().is_some_and(|p| p.has_tag_name("svg")) {
+            floor = ["id", "data-keep-with-group"]
                 .iter()
-                .any(|&a| g.attribute(a).is_some_and(|v| upper.contains(v)))
-        {
-            return false;
+                .find_map(|&a| upper.get(g.attribute(a)?))
+                .copied()
+                .unwrap_or_default();
         }
     }
-    building
+    building.then_some(floor)
 }
 
 impl Drawing {
@@ -56,7 +60,7 @@ impl Drawing {
             .flatten()
             .filter_map(|l| l["svgLayer"].as_str())
             .collect::<HashSet<_>>();
-        let mut roofs = HashSet::new();
+        let mut rooms = HashMap::new();
         let mut groups = Vec::new();
         let mut ranges = Vec::new();
         let mut xml = String::with_capacity(svg.len());
@@ -66,9 +70,12 @@ impl Drawing {
             xml.push_str(&svg[start..r.start]);
             let begin = xml.len();
             start = r.start;
-            for n in child.descendants().filter(|n| ground_shape(*n, &upper)) {
+            for n in child.descendants() {
+                let Some(floor) = building_floor(n, &upper) else {
+                    continue;
+                };
                 if let Some(id) = n.attribute("id") {
-                    roofs.insert(id.to_owned());
+                    rooms.insert(id.to_owned(), floor.to_owned());
                 } else {
                     // Give anonymous shapes an id so their computed CSS, geometry
                     // and transforms can be read from usvg's resolved tree.
@@ -77,7 +84,7 @@ impl Drawing {
                         n.range().start + svg[n.range()].find([' ', '\n', '\r', '\t', '/', '>'])?;
                     xml.push_str(&svg[start..offset]);
                     xml.push_str(&format!(" id=\"{id}\""));
-                    roofs.insert(id);
+                    rooms.insert(id, floor.to_owned());
                     start = offset;
                 }
             }
@@ -96,7 +103,7 @@ impl Drawing {
             xml,
             groups,
             ranges,
-            roofs,
+            rooms,
         })
     }
 
@@ -147,16 +154,70 @@ impl Drawing {
     pub fn indoors(&self, tree: &usvg::Tree) -> Indoors {
         let mut hit = Indoors {
             size: tree.size(),
-            paths: Vec::new(),
+            shapes: Vec::new(),
         };
-        hit.walk(tree.root(), &self.roofs);
+        hit.walk(tree.root(), &self.rooms);
         hit
     }
 }
 
 struct Shape {
+    floor: String,
     path: sk::Path,
     winding: sk::FillRule,
+}
+
+impl Shape {
+    /// The bounds of the outline around a point in the filled part.
+    fn around(&self, x: f32, y: f32) -> Option<sk::Rect> {
+        let b = self.path.bounds();
+        if x < b.left() || x > b.right() || y < b.top() || y > b.bottom() {
+            return None;
+        }
+        let mut px = [0; 4];
+        let mut target = sk::PixmapMut::from_bytes(&mut px, 1, 1).unwrap();
+        let paint = sk::Paint {
+            anti_alias: false,
+            ..Default::default()
+        };
+        let tr = sk::Transform::from_translate(0.5 - x, 0.5 - y);
+        target.fill_path(&self.path, &paint, self.winding, tr, None);
+        if px[3] == 0 {
+            return None;
+        }
+        // One path can hold several buildings, each with its yards as holes.
+        let mut outlines: Vec<Vec<sk::Point>> = vec![];
+        for segment in self.path.segments() {
+            if let sk::PathSegment::MoveTo(_) = segment {
+                outlines.push(vec![]);
+            }
+            let Some(outline) = outlines.last_mut() else {
+                continue;
+            };
+            match segment {
+                sk::PathSegment::MoveTo(p) | sk::PathSegment::LineTo(p) => outline.push(p),
+                // The control points are close enough for a view.
+                sk::PathSegment::QuadTo(a, p) => outline.extend([a, p]),
+                sk::PathSegment::CubicTo(a, b, p) => outline.extend([a, b, p]),
+                sk::PathSegment::Close => {}
+            }
+        }
+        outlines
+            .iter()
+            .filter(|outline| encloses(outline, x, y))
+            .filter_map(|outline| sk::Rect::from_points(outline))
+            .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+            .or(Some(b))
+    }
+}
+
+fn encloses(outline: &[sk::Point], x: f32, y: f32) -> bool {
+    let ends = outline.iter().cycle().skip(1);
+    let crossed = outline
+        .iter()
+        .zip(ends)
+        .filter(|(a, b)| (a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x);
+    crossed.count() % 2 == 1
 }
 
 fn winding(fill: &usvg::Fill) -> sk::FillRule {
@@ -168,22 +229,26 @@ fn winding(fill: &usvg::Fill) -> sk::FillRule {
 
 pub struct Indoors {
     size: sk::Size,
-    paths: Vec<Shape>,
+    shapes: Vec<Shape>,
 }
 
 impl Indoors {
-    fn walk(&mut self, group: &usvg::Group, ids: &HashSet<String>) {
+    fn walk(&mut self, group: &usvg::Group, rooms: &HashMap<String, String>) {
         for node in group.children() {
             match node {
-                usvg::Node::Group(g) => self.walk(g, ids),
-                usvg::Node::Path(p) if p.is_visible() && ids.contains(p.id()) => {
+                usvg::Node::Group(g) => self.walk(g, rooms),
+                usvg::Node::Path(p) if p.is_visible() => {
+                    let Some(floor) = rooms.get(p.id()) else {
+                        continue;
+                    };
                     let Some(fill) = p.fill().filter(|f| f.opacity().get() > 0.) else {
                         continue;
                     };
                     let Some(path) = p.data().clone().transform(p.abs_transform()) else {
                         continue;
                     };
-                    self.paths.push(Shape {
+                    self.shapes.push(Shape {
+                        floor: floor.clone(),
                         path,
                         winding: winding(fill),
                     });
@@ -193,29 +258,26 @@ impl Indoors {
         }
     }
 
-    /// Normalized coordinates within svgBounds. Test the original vector
-    /// fills at the player, independent of resolution or cached zoom levels.
-    pub fn contains(&self, u: f64, v: f64) -> bool {
-        let x = self.size.width() * u as f32;
-        let y = self.size.height() * v as f32;
-        for shape in &self.paths {
-            let b = shape.path.bounds();
-            if x < b.left() || x > b.right() || y < b.top() || y > b.bottom() {
-                continue;
-            }
-            let mut px = [0; 4];
-            let mut target = sk::PixmapMut::from_bytes(&mut px, 1, 1).unwrap();
-            let paint = sk::Paint {
-                anti_alias: false,
-                ..Default::default()
-            };
-            let tr = sk::Transform::from_translate(0.5 - x, 0.5 - y);
-            target.fill_path(&shape.path, &paint, shape.winding, tr, None);
-            if px[3] != 0 {
-                return true;
-            }
-        }
-        false
+    /// The outline around a point on a floor, or on the ground below it. All
+    /// coordinates are parts of svgBounds. Test the original vector fills at the
+    /// player, independent of resolution or cached zoom levels.
+    pub fn around(&self, p: Point, floor: &str) -> Option<Rect> {
+        let (w, h) = (self.size.width(), self.size.height());
+        let (x, y) = (w * p.x as f32, h * p.y as f32);
+        let on = |floor: &str| {
+            let shapes = self.shapes.iter().filter(|s| s.floor == floor);
+            shapes
+                .filter_map(|s| s.around(x, y))
+                .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        };
+        let r = on(floor).or_else(|| on(""))?;
+        let part = |v: f32, size: f32| f64::from(v / size);
+        Some(Rect::new(
+            part(r.left(), w),
+            part(r.top(), h),
+            part(r.right(), w),
+            part(r.bottom(), h),
+        ))
     }
 }
 
@@ -386,11 +448,36 @@ mod tests {
         let d = Drawing::parse(svg, &def).unwrap();
         assert_eq!(d.groups[1].1.as_deref(), Some("first"));
         let hit = d.indoors(&d.render_tree(&[]).unwrap());
-        assert!(hit.contains(0.1, 0.1));
-        assert!(hit.contains(0.3, 0.9));
-        assert!(!hit.contains(0.2, 0.2));
-        assert!(!hit.contains(0.7, 0.2));
-        assert!(!hit.contains(0.9, 0.8));
+        let at = |x, y, floor| hit.around(Point::new(x, y), floor);
+        assert!(at(0.1, 0.1, "").is_some());
+        assert!(at(0.3, 0.9, "").is_some());
+        assert!(at(0.2, 0.2, "").is_none());
+        assert!(at(0.7, 0.2, "").is_none());
+        assert!(at(0.9, 0.8, "").is_none());
+        // Upstairs the floor counts, and the ground where it has no shape.
+        assert_eq!(at(0.9, 0.8, "first"), Some(Rect::new(0., 0., 1., 1.)));
+        assert_eq!(at(0.1, 0.1, "other"), at(0.1, 0.1, ""));
+    }
+
+    #[test]
+    fn finds_the_outline_of_one_building_among_several_in_a_path() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">
+        <g id="ground" class="building"><path fill-rule="evenodd"
+        d="M10 10h20v30h-20z M15 15h10v10h-10z M17 17h4v4h-4z M60 10h30v20h-30z"/></g></svg>"##;
+        let d = Drawing::parse(svg, &Value::Null).unwrap();
+        let hit = d.indoors(&d.render_tree(&[]).unwrap());
+        let at = |x: f64, y: f64| {
+            let r = hit.around(Point::new(x / 100., y / 50.), "")?;
+            Some([r.x0 * 100., r.y0 * 50., r.x1 * 100., r.y1 * 50.].map(f64::round))
+        };
+        assert_eq!(at(12., 35.), Some([10., 10., 30., 40.]));
+        assert_eq!(
+            at(18., 18.),
+            Some([10., 10., 30., 40.]),
+            "a room in the yard"
+        );
+        assert_eq!(at(23., 23.), None);
+        assert_eq!(at(70., 20.), Some([60., 10., 90., 30.]));
     }
 
     #[test]

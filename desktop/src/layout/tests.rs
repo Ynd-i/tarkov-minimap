@@ -4,6 +4,8 @@ use serde_json::json;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 const NOW: i64 = 1_000_000;
+/// A building of 40 by 20 m around the player, on a map with one unit per metre.
+const HOUSE: Rect = Rect::new(-20., -10., 20., 10.);
 
 fn measure(label: &str, font: Font) -> f64 {
     label.encode_utf16().count() as f64 * font.size / 2.
@@ -273,12 +275,15 @@ fn measured_floors_replace_the_published_ranges_only_in_their_building() {
     ] {
         let p = at(5., y);
         assert_eq!(map.floor_for(p), floor, "{y}");
-        assert_eq!(map.indoors(p), floor >= 0, "{y}");
+        assert_eq!(map.indoors(p).is_some(), floor >= 0, "{y}");
         for n in -1..3 {
             assert_eq!(map.visible(n, p), n == floor, "{y} on {n}");
         }
     }
-    assert!(published.indoors(at(5., 2.5)), "the published block");
+    assert!(
+        published.indoors(at(5., 2.5)).is_some(),
+        "the published block"
+    );
     // On tiles alone only the published block proves that someone is inside.
     let mut tiles = bundle.clone();
     tiles["svg"] = Value::Null;
@@ -286,7 +291,7 @@ fn measured_floors_replace_the_published_ranges_only_in_their_building() {
     let tiles = Map::read(&tiles).unwrap();
     assert!(!tiles.has_svg);
     for (y, inside) in [(1., false), (2.5, false), (8., true), (25., false)] {
-        assert_eq!(tiles.indoors(at(5., y)), inside, "{y} on tiles");
+        assert_eq!(tiles.indoors(at(5., y)).is_some(), inside, "{y} on tiles");
         assert_eq!(tiles.floor_for(at(5., y)), map.floor_for(at(5., y)));
     }
     // Below the lowest floor and next to the house nothing changes.
@@ -301,7 +306,7 @@ fn measured_floors_replace_the_published_ranges_only_in_their_building() {
     // A place without a height has no floor to look up.
     let flat = Place::read(&json!({"x":5,"z":0})).unwrap();
     assert_eq!(map.floor_for(flat), published.floor_for(flat));
-    assert!(!map.indoors(flat));
+    assert!(map.indoors(flat).is_none());
     for n in -1..3 {
         assert_eq!(map.visible(n, flat), published.visible(n, flat), "{n}");
     }
@@ -498,29 +503,29 @@ fn raid_zoom_resets_saved_browsing_zoom_even_if_sized_after_load() {
 }
 
 #[test]
-fn indoor_zoom_waits_for_three_votes_scales_manual_zoom_and_defers_while_panned() {
+fn building_zoom_waits_for_three_votes_returns_to_the_own_zoom_and_defers_while_panned() {
     let mut v = view(&state(), 400., 300.);
     v.zoom_by(1.2, None);
     close(v.ppm(), 1.8);
-    assert!(!v.indoor_check(true, NOW));
-    assert!(!v.indoor_check(false, NOW + 500));
+    assert!(!v.indoor_check(Some(HOUSE), NOW));
+    assert!(!v.indoor_check(None, NOW + 500));
     for n in 2..4 {
-        assert!(!v.indoor_check(true, NOW + n * 500));
+        assert!(!v.indoor_check(Some(HOUSE), NOW + n * 500));
     }
-    assert!(v.indoor_check(true, NOW + 2000));
+    assert!(v.indoor_check(Some(HOUSE), NOW + 2000));
     let f = frame(&mut v, NOW + 2225);
     assert!(f.animating && f.hud.indoor);
-    close(f.hud.span, 110.);
-    close(v.ppm(), 1.8 * (200_f64 / 110.).sqrt());
+    close(f.hud.span, 36.);
+    close(v.ppm(), (1.8 * 400_f64 / 48.).sqrt());
     let f = frame(&mut v, NOW + 2450);
     assert!(!f.animating);
-    close(v.ppm(), 1.8 * 200. / 110.);
+    close(v.ppm(), 400. / 48.);
     v.center_on(30., 50., NOW + 2500);
     for n in 6..9 {
-        v.indoor_check(false, NOW + n * 500);
+        v.indoor_check(None, NOW + n * 500);
     }
     frame(&mut v, NOW + 6000);
-    close(v.ppm(), 1.8 * 200. / 110.);
+    close(v.ppm(), 400. / 48.);
     assert!(frame(&mut v, NOW + 10500).animating);
     frame(&mut v, NOW + 10950);
     close(v.ppm(), 1.8);
@@ -533,21 +538,25 @@ fn satellite_ignores_svg_and_height_only_floors_for_indoor_zoom() {
     s["player"]["y"] = json!(-1);
     let mut v = view(&s, 400., 300.);
     for i in 0..3 {
-        v.indoor_check(true, NOW + i * 500);
+        v.indoor_check(Some(HOUSE), NOW + i * 500);
     }
     assert!(!frame(&mut v, NOW + 1500).hud.indoor);
     s["player"]["y"] = json!(4);
     v.sync(&s, NOW + 1500);
     for i in 0..3 {
-        v.indoor_check(false, NOW + 1500 + i * 500);
+        v.indoor_check(None, NOW + 1500 + i * 500);
     }
     assert!(frame(&mut v, NOW + 3000).hud.indoor);
 }
 
 fn cross_threshold(v: &mut MapView, inside: bool, t: i64) {
-    assert!(!v.indoor_check(inside, t));
-    assert!(!v.indoor_check(inside, t + 500));
-    v.indoor_check(inside, t + 1000);
+    enter(v, inside.then_some(HOUSE), t);
+}
+
+fn enter(v: &mut MapView, house: Option<Rect>, t: i64) {
+    assert!(!v.indoor_check(house, t));
+    assert!(!v.indoor_check(house, t + 500));
+    v.indoor_check(house, t + 1000);
     frame(v, t + 1450);
 }
 
@@ -563,10 +572,10 @@ fn independent_zoom_directions_survive_repeated_crossings_and_status_updates() {
             assert_eq!(v.watching_buildings(), enter || leave);
             for t in [NOW, NOW + 4000] {
                 cross_threshold(&mut v, true, t);
-                close(v.ppm(), 320. / if enter { 96. } else { 160. });
+                close(v.ppm(), if enter { 400. / 48. } else { 2. });
                 cross_threshold(&mut v, false, t + 2000);
                 v.sync(&s, t + 3500);
-                close(v.ppm(), 320. / if enter && !leave { 96. } else { 160. });
+                close(v.ppm(), if enter && !leave { 400. / 48. } else { 2. });
             }
         }
     }
@@ -585,19 +594,19 @@ fn entry_only_does_not_compound_manual_zoom_or_cross_raid_boundaries() {
     cross_threshold(&mut v, false, NOW + 6000);
     v.zoom_by(0.5, None);
     cross_threshold(&mut v, true, NOW + 8000);
-    close(v.ppm(), 320. / 110.);
+    close(v.ppm(), 400. / 48.);
     s["raid"]["startT"] = (NOW + 10000).into();
     v.sync(&s, NOW + 10000);
     close(v.ppm(), 320. / 200.);
-    assert!(!v.zoom.inside);
-    assert!(!v.indoor_check(true, NOW + 10500));
-    assert!(!v.indoor_check(true, NOW + 11000));
+    assert!(v.zoom.inside.is_none());
+    assert!(!v.indoor_check(Some(HOUSE), NOW + 10500));
+    assert!(!v.indoor_check(Some(HOUSE), NOW + 11000));
     for name in ["map", "bundle", "raid"] {
         s[name]["key"] = "woods".into();
     }
     s["map"]["detectedKey"] = "woods".into();
     v.sync(&s, NOW + 11500);
-    assert!(!v.indoor_check(true, NOW + 11500));
+    assert!(!v.indoor_check(Some(HOUSE), NOW + 11500));
     close(v.ppm(), 320. / 295.);
 }
 
@@ -662,7 +671,7 @@ fn entering_a_small_building_can_override_a_fitted_start_and_fit_at_the_end() {
     let fitted = v.ppm();
     cross_threshold(&mut v, true, NOW);
     assert!(v.following());
-    close(v.ppm(), 4.);
+    close(v.ppm(), 340. / 48.);
     cross_threshold(&mut v, false, NOW + 2000);
     close(v.ppm(), fitted);
     s["settings"]["zoomOnStart"] = true.into();
@@ -680,12 +689,142 @@ fn entering_a_small_building_can_override_a_fitted_start_and_fit_at_the_end() {
     close(v.ppm(), manual);
 }
 
+fn on_screen(v: &MapView, r: Rect) -> Rect {
+    let c = v.camera().unwrap();
+    Rect::enclosing(r.corners().map(|p| c.to_screen(p))).unwrap()
+}
+
+#[test]
+fn a_building_fits_the_window_and_stays_put_while_the_player_walks_through_it() {
+    for rotate in [false, true] {
+        for (w, h) in [(240., 190.), (340., 322.), (640., 240.), (300., 600.)] {
+            for house in [
+                Rect::new(-2., -3., 4., 3.),
+                HOUSE,
+                Rect::new(-10., -80., 20., 30.),
+            ] {
+                let mut s = state();
+                s["settings"]["rotate"] = rotate.into();
+                let mut v = view(&s, w, h);
+                enter(&mut v, Some(house), NOW);
+                let c = v.camera().unwrap();
+                close(c.center.distance(house.center()), 0.);
+                for a in [0., 1., 2.5] {
+                    v.live_facing(&json!([0., f64::sin(a / 2.), 0., f64::cos(a / 2.)]));
+                    let r = on_screen(&v, house);
+                    assert!(r.x0 > 0. && r.y0 > 0. && r.x1 < w && r.y1 < v.viewport().y);
+                }
+                let size = v.viewport();
+                let fits = on_screen(&v, house.expand(4.));
+                if !rotate && house.height() > 20. {
+                    close((fits.width() / size.x).max(fits.height() / size.y), 1.);
+                }
+                // The map's Y axis points the other way than the game's Z axis.
+                for p in house.corners() {
+                    v.live_position(p.x, -p.y, 1.);
+                    frame(&mut v, NOW + 2000);
+                    close(v.camera().unwrap().center.distance(house.center()), 0.);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_building_wider_than_the_view_outside_only_shows_whole_from_the_whole_map() {
+    let mall = Rect::new(-150., -100., 150., 100.);
+    let mut s = state();
+    let mut v = view(&s, 400., 400.);
+    enter(&mut v, Some(mall), NOW);
+    close(v.ppm(), 2.);
+    // Follow the player, but show no more than the edge of the building.
+    for (x, center) in [(0., 0.), (30., 30.), (140., 54.), (-150., -54.)] {
+        v.live_position(x, 0., 1.);
+        close(v.camera().unwrap().center.x, center);
+    }
+    v.live_position(-190., 0., 1.);
+    close(v.camera().unwrap().screen_of(-190., 0.).x, 8.);
+
+    s["settings"]["zoomOnStart"] = false.into();
+    let mut v = view(&s, 400., 400.);
+    enter(&mut v, Some(mall), NOW);
+    close(v.ppm(), 400. / 308.);
+    v.live_position(140., 0., 1.);
+    close(v.camera().unwrap().center.x, 0.);
+}
+
+#[test]
+fn the_view_glides_between_the_whole_map_and_a_building() {
+    let house = Rect::new(180., -140., 220., -120.);
+    let mut s = state();
+    s["settings"]["zoomOnStart"] = false.into();
+    s["player"] = json!({"x":200,"y":1,"z":130,"t":NOW,"q":[0,0,0,1]});
+    let mut v = view(&s, 340., 320.);
+    let fitted = v.camera().unwrap();
+    assert!(v.overview());
+    for (house, t) in [(Some(house), NOW), (None, NOW + 5000)] {
+        for n in 0..3 {
+            assert_eq!(v.indoor_check(house, t + n * 500), n == 2);
+        }
+        let me = |v: &MapView| v.camera().unwrap().screen_of(200., 130.);
+        let mut last = me(&v);
+        let mut scale = v.ppm();
+        for ms in (10..=450).step_by(10) {
+            let f = frame(&mut v, t + 1000 + ms);
+            assert_eq!(f.animating, ms < 450);
+            assert!(me(&v).distance(last) < 8., "{ms}: {last:?} to {:?}", me(&v));
+            assert!((v.ppm() > scale) == house.is_some() || ms < 20);
+            (last, scale) = (me(&v), v.ppm());
+        }
+        assert_eq!(v.overview(), house.is_none());
+    }
+    close(v.ppm(), fitted.ppm());
+    close(v.camera().unwrap().center.distance(fitted.center), 0.);
+
+    // Dragging the map during the zoom keeps the place that was dragged to.
+    let mut v = view(&state(), 340., 320.);
+    for n in 0..3 {
+        v.indoor_check(Some(HOUSE), NOW + n * 500);
+    }
+    v.center_on(60., 50., NOW + 1100);
+    frame(&mut v, NOW + 1200);
+    frame(&mut v, NOW + 1450);
+    close(
+        v.camera().unwrap().center.distance(Point::new(60., -50.)),
+        0.,
+    );
+}
+
+#[test]
+fn an_own_zoom_lasts_from_floor_to_floor_and_small_differences_do_not_move_the_view() {
+    let mut v = view(&state(), 400., 320.);
+    v.zoom_by(1.5, None);
+    let outside = v.ppm();
+    enter(&mut v, Some(HOUSE), NOW);
+    let nearly = Rect::new(-22., -9., 23., 12.);
+    for n in 0..4 {
+        assert!(!v.indoor_check(Some(nearly), NOW + 2000 + n * 500));
+    }
+    let upper = Rect::new(-20., -40., 20., 10.);
+    enter(&mut v, Some(upper), NOW + 4000);
+    close(v.ppm(), 320. / 58.);
+    let own = v.zoom_by(1.5, None);
+    enter(&mut v, Some(HOUSE), NOW + 6000);
+    close(v.ppm(), 400. / 48.);
+    let own = v.zoom_by(own / 4., None).max(v.zoom_by(8., None));
+    enter(&mut v, Some(upper), NOW + 8000);
+    close(v.ppm(), own);
+    enter(&mut v, None, NOW + 10000);
+    close(v.ppm(), outside);
+    close(v.camera().unwrap().center.distance(Point::default()), 0.);
+}
+
 #[test]
 fn changing_modes_or_manual_zoom_cancels_pending_camera_changes() {
     let mut s = state();
     let mut v = view(&s, 340., 320.);
     for n in 0..3 {
-        v.indoor_check(true, NOW + n * 500);
+        v.indoor_check(Some(HOUSE), NOW + n * 500);
     }
     assert!(frame(&mut v, NOW + 1050).animating);
     s["settings"]["autoZoom"] = false.into();
@@ -716,10 +855,10 @@ fn changing_modes_or_manual_zoom_cancels_pending_camera_changes() {
     close(v.ppm(), manual);
     v.set_reduced_motion(true);
     for n in 0..3 {
-        v.indoor_check(true, NOW + 11000 + n * 500);
+        v.indoor_check(Some(HOUSE), NOW + 11000 + n * 500);
     }
     assert!(!frame(&mut v, NOW + 12000).animating);
-    close(v.ppm(), manual * 160. / 96.);
+    close(v.ppm(), 340. / 48.);
 }
 
 #[test]
