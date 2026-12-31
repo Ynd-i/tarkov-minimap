@@ -18,7 +18,7 @@ pub fn defaults() -> Value {
             "exitsExtra":true,"clock":true,"exitsUnlisted":false,"labels":true,"questLabels":true,
             "extractLabels":true,"trail":true,"edges":true,"walls":false,"route":true
         },
-        "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot",
+        "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot","exitLabel":"number",
         "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,"autoUpdate":true,
         "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto","renderOnCpu":false,
         "autoZoom":true,"zoomOnStart":false,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
@@ -221,6 +221,7 @@ impl Profile {
             "raidView" => json!(seconds().clamp(0, 2000)),
             "style" => json!(if value == "tile" { "tile" } else { "svg" }),
             "marker" => json!(if value == "arrow" { "arrow" } else { "dot" }),
+            "exitLabel" => json!(if value == "name" { "name" } else { "number" }),
             "language" if LANGUAGES.contains(&str_val()) || value == "auto" => value,
             "modeOverride" => json!(match str_val() {
                 "Regular" | "Pve" | "PvpSeason" => str_val(),
@@ -271,6 +272,10 @@ mod tests {
         assert!(profile.set("autoShotSeconds", json!(2)));
         assert!(!profile.set("autoShot", json!("yes")));
         assert_eq!(profile.settings["forceShot"], false);
+        assert_eq!(profile.settings["exitLabel"], "number");
+        assert!(profile.set("exitLabel", json!("name")));
+        assert!(profile.set("exitLabel", json!("other")));
+        assert_eq!(profile.settings["exitLabel"], "number");
         for (key, set, kept) in [
             ("forceInside", 1, 3),
             ("forceInside", 0, 5),

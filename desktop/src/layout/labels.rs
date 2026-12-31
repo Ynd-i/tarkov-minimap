@@ -8,6 +8,17 @@ use super::{compact_distance, Camera, Hud, MapView, Point, Rect};
 
 const LABEL_FONT: Font = Font::new(10., 600);
 const EDGE_FONT: Font = Font::new(9., 700);
+const EXIT_FONT: Font = Font::new(9., 800);
+const METERS_FONT: Font = Font::new(9., 500);
+
+/// The widths of an exit's number or name, the gap and the distance.
+fn exit_widths(code: &str, meters: &str, measure: &mut Measure<'_>) -> [f64; 3] {
+    [
+        measure(code, EXIT_FONT),
+        measure(" ", METERS_FONT),
+        measure(meters, METERS_FONT),
+    ]
+}
 
 fn sides(r: &Rect, height: f64) -> [f64; 2] {
     [r.y1 + 1., r.y0 - height - 1.]
@@ -274,93 +285,102 @@ pub(super) fn place(
         if !wanted || !space.in_view(p, numbered) {
             continue;
         }
-        let width = measure(&it.label, LABEL_FONT) + if it.kind == Kind::Place { 0. } else { 8. };
         let own = own.or_else(|| {
             dots.binary_search_by_key(&i, |(j, _)| *j)
                 .ok()
                 .map(|j| first_dot + j)
         });
         let tracked = marker.tracked && it.kind == Kind::Quest;
-        let half = width * scale.label * if tracked { 1.1 } else { 1. } / 2. + 2.;
-        let mut x = p.x;
-        if 2. * half < space.w - 4. {
-            x = x.clamp(2. + half, space.w - 2. - half);
-        }
-        let exit = matches!(it.kind, Kind::Extract | Kind::Transit);
-        let size = scale.symbol(&it.glyph);
-        let line = 14. * scale.label;
-        let below = match it.kind {
-            Kind::Quest if tracked => 11.,
-            Kind::Quest | Kind::Pack => 9.,
-            Kind::Extract | Kind::Transit => 5.,
-            Kind::Boss => 6.,
-            Kind::Start => 7.,
-            _ => 8.,
-        } * size;
-        let above = 7. * size + line;
-        let mut tops = [p.y + below, p.y - above, 0., 0.];
-        let mut n = 2;
-        if it.kind == Kind::Place {
-            tops[0] = p.y - line / 2.;
-            n = 1;
-        }
-        if exit && p.x + half > space.info_left && p.y - above < space.info_height {
-            tops[n] = p.y + 21.;
-            n += 1;
-        }
-        let grid = map.grid && exit;
-        if grid && p.y >= 32. {
-            tops[n] = p.y - 31.;
-            n += 1;
-        }
-        let shifts: &[f64] = if it.kind == Kind::Place {
-            &[0.]
-        } else {
-            &[0., -12., 12., -24., 24.]
-        };
-        let mut label = None;
-        let mut over_spawn = None;
-        let mut fallback = None;
-        'rows: for y in &tops[..n] {
-            for shift in shifts {
-                let center = x + shift;
-                if *shift != 0. && !grid && (center - p.x).abs() > half - 4. {
-                    continue;
-                }
-                let rect = Rect::new(center - half, *y, center + half, y + line);
-                if !space.fits(rect) {
-                    continue;
-                }
-                if fallback.is_none() && *shift == 0. {
-                    fallback = Some(rect);
-                }
-                if placed
-                    .iter()
-                    .enumerate()
-                    .any(|(j, b)| own != Some(j) && b.overlaps(rect))
-                {
-                    continue;
-                }
-                // Remember the first slot clear of everything except a
-                // spawn. Reuse it if no fully unobstructed slot exists.
-                if spawns.iter().any(|b| b.overlaps(rect)) {
-                    over_spawn.get_or_insert(rect);
-                    continue;
-                }
-                label = Some(rect);
-                break 'rows;
+        // A name without room gives way to the number of the exit.
+        let code = it.code().filter(|code| *code != it.label);
+        let texts = [Some(it.label.clone()), code];
+        let count = texts.iter().flatten().count();
+        for (n_text, text) in texts.into_iter().flatten().enumerate() {
+            let last = n_text + 1 == count;
+            let width = measure(&text, LABEL_FONT) + if it.kind == Kind::Place { 0. } else { 8. };
+            let half = width * scale.label * if tracked { 1.1 } else { 1. } / 2. + 2.;
+            let mut x = p.x;
+            if 2. * half < space.w - 4. {
+                x = x.clamp(2. + half, space.w - 2. - half);
             }
-        }
-        label = label.or(over_spawn);
-        if label.is_none() && numbered {
-            label = name_box(p, 2. * half, space.w, space.bottom, &placed, line, true);
-        }
-        if label.is_none() && (numbered || marker.tracked) {
-            label = fallback;
-        }
-        if let Some(b) = label {
-            marker.label = Some(b);
-            placed.push(b);
+            let exit = matches!(it.kind, Kind::Extract | Kind::Transit);
+            let size = scale.symbol(&it.glyph);
+            let line = 14. * scale.label;
+            let below = match it.kind {
+                Kind::Quest if tracked => 11.,
+                Kind::Quest | Kind::Pack => 9.,
+                Kind::Extract | Kind::Transit => 5.,
+                Kind::Boss => 6.,
+                Kind::Start => 7.,
+                _ => 8.,
+            } * size;
+            let above = 7. * size + line;
+            let mut tops = [p.y + below, p.y - above, 0., 0.];
+            let mut n = 2;
+            if it.kind == Kind::Place {
+                tops[0] = p.y - line / 2.;
+                n = 1;
+            }
+            if exit && p.x + half > space.info_left && p.y - above < space.info_height {
+                tops[n] = p.y + 21.;
+                n += 1;
+            }
+            let grid = map.grid && exit;
+            if grid && p.y >= 32. {
+                tops[n] = p.y - 31.;
+                n += 1;
+            }
+            let shifts: &[f64] = if it.kind == Kind::Place {
+                &[0.]
+            } else {
+                &[0., -12., 12., -24., 24.]
+            };
+            let mut label = None;
+            let mut over_spawn = None;
+            let mut fallback = None;
+            'rows: for y in &tops[..n] {
+                for shift in shifts {
+                    let center = x + shift;
+                    if *shift != 0. && !grid && (center - p.x).abs() > half - 4. {
+                        continue;
+                    }
+                    let rect = Rect::new(center - half, *y, center + half, y + line);
+                    if !space.fits(rect) {
+                        continue;
+                    }
+                    if fallback.is_none() && *shift == 0. {
+                        fallback = Some(rect);
+                    }
+                    if placed
+                        .iter()
+                        .enumerate()
+                        .any(|(j, b)| own != Some(j) && b.overlaps(rect))
+                    {
+                        continue;
+                    }
+                    // Remember the first slot clear of everything except a
+                    // spawn. Reuse it if no fully unobstructed slot exists.
+                    if spawns.iter().any(|b| b.overlaps(rect)) {
+                        over_spawn.get_or_insert(rect);
+                        continue;
+                    }
+                    label = Some(rect);
+                    break 'rows;
+                }
+            }
+            label = label.or(over_spawn);
+            if label.is_none() && numbered {
+                label = name_box(p, 2. * half, space.w, space.bottom, &placed, line, last);
+            }
+            if label.is_none() && last && (numbered || marker.tracked) {
+                label = fallback;
+            }
+            if let Some(b) = label {
+                marker.label = Some(b);
+                marker.text = text;
+                placed.push(b);
+                break;
+            }
         }
     }
     edges
@@ -432,7 +452,8 @@ impl Spot {
         paint: &mut Vec<Paint>,
         angle: f64,
         marker: &Marker,
-        exit: Option<&super::items::Exit>,
+        // An exit with its number or name as shown in front of the distance.
+        exit: Option<(&super::items::Exit, &str)>,
         color: Color,
         measure: &mut Measure<'_>,
     ) {
@@ -444,24 +465,19 @@ impl Spot {
                 Some(CHROME),
                 Some(Stroke::new(color, 1.6 * self.icon_scale)),
             )
-        } else if exit.is_some_and(|e| e.conditional) {
+        } else if exit.is_some_and(|(e, _)| e.conditional) {
             (None, Some(Stroke::new(color, 2. * self.icon_scale)))
         } else {
             (Some(color), Some(Stroke::new(0xb0000000, self.icon_scale)))
         };
         paint.push(Paint::polygon(shape, fill, stroke));
-        if let Some(exit) = exit {
-            let code = format!("EX{}", exit.number);
+        if let Some((_, code)) = exit {
             let meters = marker
                 .edge_text
-                .strip_prefix(&code)
+                .strip_prefix(code)
                 .unwrap_or_default()
                 .trim_start();
-            let bold = Font::new(9., 800);
-            let normal = Font::new(9., 500);
-            let a = measure(&code, bold);
-            let b = measure(meters, normal);
-            let gap = measure(" ", normal);
+            let [a, gap, b] = exit_widths(code, meters, measure);
             let width = a + gap + b;
             let x = match self.side {
                 Side::Left => self.text.x0,
@@ -470,8 +486,8 @@ impl Spot {
             };
             let first = Rect::new(x, self.text.y0, x + a, self.text.y1);
             let second = Rect::new(x + a + gap, self.text.y0, x + width, self.text.y1);
-            paint.push(Paint::label(first, code, bold, color, true));
-            paint.push(Paint::label(second, meters, normal, WHITE, true));
+            paint.push(Paint::label(first, code, EXIT_FONT, color, true));
+            paint.push(Paint::label(second, meters, METERS_FONT, WHITE, true));
         } else {
             let color = if stale {
                 STALE
@@ -645,65 +661,75 @@ fn draw_edges(
         let Some((point, q)) = perimeter.intersection(m.center, from) else {
             continue;
         };
-        let (label, color) = if m.kind == Kind::Friend {
-            let friend = &friends[i - items.len()];
-            (friend.edge.clone(), friend.color)
+        let meters = compact_distance(d);
+        // What stands in front of the distance, best first.
+        let mut names = vec![];
+        let color = if m.kind == Kind::Friend {
+            friends[i - items.len()].color
         } else {
             let it = &items[i];
-            let number = it.number();
-            let meters = compact_distance(d);
-            let label = if number > 0 {
-                format!("EX{number} {meters}")
-            } else {
-                meters
-            };
-            let color = if m.tracked && m.kind == Kind::Quest {
+            if let Some((exit, code)) = it.exit.as_ref().zip(it.code()) {
+                if it.label != code && !exit.short.is_empty() {
+                    names.push(exit.short.clone());
+                }
+                names.push(code);
+            }
+            if m.tracked && m.kind == Kind::Quest {
                 TRACKED
             } else {
                 it.color
-            };
-            (label, color)
+            }
         };
         let exit = items.get(i).and_then(|it| it.exit.as_ref());
-        let lw = measure(&label, EDGE_FONT).ceil() + 2.;
         let step = if exit.is_some() && !space.panels.is_empty() {
             2.
         } else {
             6.
         };
-        let mut spot = perimeter.free_spot(q, lw, step, rank < 0, placed);
-        if spot.is_none() && exit.is_some() {
-            let r = space.scale.edge_radius();
-            if let Some(b) = name_box(
-                point,
-                2. * r + 3. + lw,
-                space.w,
-                space.bottom,
-                placed,
-                2. * r,
-                true,
-            ) {
-                let (x, side) = if b.x0 + b.x1 < space.w {
-                    (b.x0 + r, Side::Left)
-                } else {
-                    (b.x1 - r, Side::Right)
-                };
-                spot = Some(Spot::new(
-                    Point::new(x, b.y0 + r),
-                    side,
-                    lw,
-                    space.w,
-                    space.scale,
-                ));
-            }
+        if names.is_empty() {
+            names.push(String::new());
         }
-        let Some(spot) = spot else {
-            continue;
-        };
-        placed.push(spot.bounds);
-        m.edge = Some(spot.bounds);
-        m.edge_text = label;
-        spot.emit(&mut paint, from.angle_to(m.center), m, exit, color, measure);
+        let count = names.len();
+        for (n, name) in names.into_iter().enumerate() {
+            let last = n + 1 == count;
+            let label = if m.kind == Kind::Friend {
+                friends[i - items.len()].edge.clone()
+            } else if name.is_empty() {
+                meters.clone()
+            } else {
+                format!("{name} {meters}")
+            };
+            let text = if last {
+                measure(&label, EDGE_FONT)
+            } else {
+                exit_widths(&name, &meters, measure).iter().sum()
+            };
+            let lw = text.ceil() + 2.;
+            let mut spot = perimeter.free_spot(q, lw, step, rank < 0 && last, placed);
+            if spot.is_none() && exit.is_some() {
+                let r = space.scale.edge_radius();
+                let width = 2. * r + 3. + lw;
+                let (w, bottom) = (space.w, space.bottom);
+                if let Some(b) = name_box(point, width, w, bottom, placed, 2. * r, last) {
+                    let (x, side) = if b.x0 + b.x1 < space.w {
+                        (b.x0 + r, Side::Left)
+                    } else {
+                        (b.x1 - r, Side::Right)
+                    };
+                    let at = Point::new(x, b.y0 + r);
+                    spot = Some(Spot::new(at, side, lw, space.w, space.scale));
+                }
+            }
+            let Some(spot) = spot else {
+                continue;
+            };
+            placed.push(spot.bounds);
+            m.edge = Some(spot.bounds);
+            m.edge_text = label;
+            let exit = exit.map(|e| (e, name.as_str()));
+            spot.emit(&mut paint, from.angle_to(m.center), m, exit, color, measure);
+            break;
+        }
     }
     paint
 }

@@ -2009,3 +2009,60 @@ fn forced_pictures_know_about_buildings_without_moving_the_view() {
     v.sync(&s, NOW + 5000);
     assert!(!v.watching_buildings());
 }
+
+#[test]
+fn listed_exits_show_their_name_on_request_and_their_number_without_room() {
+    let mut s = state();
+    s["bundle"]["extracts"] = json!([
+        exit("a", "Old Gas Station Gate", 0., 60.),
+        exit("b", "Railroad to Reserve", 900., 10.),
+        exit("u", "Other", 20., 40.)
+    ]);
+    s["raid"]["numbers"] = json!({"a":1,"b":2});
+    let mut v = view(&s, 400., 300.);
+    let f = frame(&mut v, NOW);
+    assert_eq!(marker(&f, "ex:a").text, "EX1");
+    assert!(marker(&f, "ex:b").edge_text.starts_with("EX2 "));
+    s["settings"]["exitLabel"] = "name".into();
+    v.sync(&s, NOW);
+    let f = frame(&mut v, NOW);
+    let near = marker(&f, "ex:a");
+    assert_eq!(near.text, "Old Gas Station Gate");
+    assert!(near.label.is_some() && text_shown(&f, "Old Gas Station Gate"));
+    // The number stays in the details.
+    let hit = f.hit(near.center).unwrap();
+    assert!(hit.detail.starts_with("EXFIL01"));
+    let far = marker(&f, "ex:b");
+    assert!(far.edge_text.starts_with("Rail to Reserve "));
+    assert!(text_shown(&f, "Rail to Reserve") && !text_shown(&f, "EX2"));
+    // Exits off the list are still left out.
+    assert!(!f.markers.iter().any(|m| m.id == "ex:u"));
+
+    // Many exits in a small window. Each keeps a label inside it.
+    let many = (0..9).map(|i| {
+        let (x, z) = (-20. + 20. * f64::from(i % 3), -20. + 20. * f64::from(i / 3));
+        exit(
+            &format!("m{i}"),
+            &format!("A rather long exit name {i}"),
+            x,
+            z,
+        )
+    });
+    s["bundle"]["extracts"] = many.collect();
+    s["raid"]["numbers"] = (0..9).map(|i| (format!("m{i}"), json!(i + 1))).collect();
+    let mut v = view(&s, 240., 190.);
+    let f = frame(&mut v, NOW);
+    let shown: Vec<_> = f
+        .markers
+        .iter()
+        .filter(|m| m.kind == Kind::Extract)
+        .collect();
+    assert_eq!(shown.len(), 9);
+    assert!(shown.iter().all(|m| m.label.is_some() || m.edge.is_some()));
+    assert!(shown.iter().any(|m| m.text.starts_with("EX")));
+    for m in &shown {
+        if let Some(b) = m.label {
+            assert!(b.x0 >= 0. && b.x1 <= 240.);
+        }
+    }
+}

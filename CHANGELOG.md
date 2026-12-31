@@ -23,6 +23,11 @@
   **Settings > Preferences > Raid zoom > Zoom in at raid start** to get this.
 - The map glides between the two instead of jumping.
 
+**Exit names or numbers**
+
+- Choose whether exits show the game's number, such as EX2, or their name, under
+  **Settings > UI > Labels > Show exits by**. It applies to the map and to the arrows at its edge.
+
 **Extra pictures when you need them**
 
 - If the minimap takes the screenshots for you, it can now take an extra one as soon as your marker may be

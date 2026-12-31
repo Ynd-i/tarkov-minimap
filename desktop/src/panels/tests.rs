@@ -826,6 +826,7 @@ fn settings_cover_all_toggles_options_and_folders() {
             "style",
             "raidView",
             "marker",
+            "exitLabel",
             "autoShotKey",
             "autoShotSeconds",
             "forceInside",

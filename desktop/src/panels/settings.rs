@@ -326,7 +326,13 @@ impl Ui<'_> {
             self.toggle("Raid clock", "show.clock");
         }
         if self.group("Labels", false) {
-            self.toggle("Exit names", "show.extractLabels");
+            self.toggle("Exit labels", "show.extractLabels");
+            self.setting_list(
+                "Show exits by",
+                "exitLabel",
+                &[("number", "Number (EX2)"), ("name", "Name")],
+            );
+            self.note("Numbers show once this raid's exit list was read or you set them under Quests › Exits. Until then exits show their name.", MUTED);
             self.toggle("Quest names", "show.questLabels");
             self.toggle("Place names", "show.labels");
             self.toggle("Place names only when zoomed in", "placeZoom");

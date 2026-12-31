@@ -113,6 +113,12 @@ impl Item {
     pub fn number(&self) -> i64 {
         self.exit.as_ref().map_or(0, |e| e.number)
     }
+    /// The game's number for this exit, such as EX2.
+    pub fn code(&self) -> Option<String> {
+        Some(self.number())
+            .filter(|n| *n > 0)
+            .map(|n| format!("EX{n}"))
+    }
     pub fn conditional(&self) -> bool {
         self.exit.as_ref().is_some_and(|e| e.conditional)
     }
@@ -450,11 +456,7 @@ impl Contents {
             };
             let mut it = Item::new(Kind::Extract, format!("ex:{id}"), place, color);
             it.title = name.to_owned();
-            it.label = if number > 0 {
-                format!("EX{number}")
-            } else {
-                name.to_owned()
-            };
+            it.label = name.to_owned();
             it.detail = notes.join(" · ");
             it.exit = Some(Exit {
                 id: id.into(),
@@ -467,6 +469,9 @@ impl Contents {
                     && side == "pmc"
                     && faction != "scav",
             });
+            if settings["exitLabel"] != "name" {
+                it.label = it.code().unwrap_or(it.label);
+            }
             self.items.push(it);
         }
     }

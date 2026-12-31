@@ -259,7 +259,9 @@ for 8 seconds before it centres on you again.
 You are the cyan dot with the view cone. Choose an arrow under **Settings > UI > Appearance**.
 While locked in a raid the window shows only the map. For exits near the edge or out of view,
 green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
-window, "EX2" appears beside the dot. A hollow arrow means you need something, such as money
+window, "EX2" appears beside the dot. To see the exit's name in both places instead, choose it under
+**Settings > UI > Labels > Show exits by**. Arrows shorten long names, and an exit whose name finds no
+room shows its number. A hollow arrow means you need something, such as money
 or a flare. Without exit numbers, a thin strip at the bottom shows each exit's arrow, short
 name and distance, with usable exits first. A dashed line points to your current destination.
 Open Quests to read the objective details. Place names appear one zoom step closer

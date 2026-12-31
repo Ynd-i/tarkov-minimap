@@ -297,6 +297,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
     let tint = |c| fade(c, alpha);
     let mut label_color = tint(it.color);
     let mut font = Font::new(10., 600);
+    let coded = it.code().is_some_and(|code| code == m.text);
     let shadow = outline(tint(0xcc000000), 1.2);
     match it.kind {
         Kind::Place => {}
@@ -385,7 +386,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
                     fill: None,
                     stroke: Some(outline(tint(it.color), 2.)),
                 });
-                if it.number() == 0 {
+                if !coded {
                     font = Font::new(10., 500);
                     label_color = fade(label_color, 0.8);
                 }
@@ -420,7 +421,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
                     });
                 }
             }
-            if it.number() > 0 {
+            if coded {
                 font = Font::new(10., 800);
             }
         }
@@ -517,7 +518,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
     }
     if let Some(rect) = m.label {
         font.size *= scale.label;
-        cmd.push(Paint::label(rect, &it.label, font, label_color, true));
+        cmd.push(Paint::label(rect, &m.text, font, label_color, true));
         if it.faded {
             let y = rect.center().y;
             cmd.push(Paint::line(
