@@ -1199,6 +1199,25 @@ fn clock_and_position_fix_obey_boundary_times_and_compact_lock() {
 }
 
 #[test]
+fn clock_repaints_on_the_second_after_late_wakes() {
+    let mut s = state();
+    s["raid"]["clockEnd"] = json!(NOW + 900_345);
+    let mut v = view(&s, 340., 372.);
+    let clock = |v: &mut MapView, t| frame(v, t).hud.clock;
+    let mut now = NOW;
+    for sec in (0..900).rev() {
+        let due = now + v.next_second(now);
+        assert_eq!(due, NOW + 900_345 - (sec + 1) * 1000 + 1);
+        assert_ne!(clock(&mut v, due - 1), clock(&mut v, due));
+        assert_eq!(clock(&mut v, due), format!("{}:{:02}", sec / 60, sec % 60));
+        now = due + sec % 16;
+    }
+    s["settings"]["show"]["clock"] = json!(false);
+    v.sync(&s, NOW);
+    assert_eq!(v.next_second(NOW), 1000);
+}
+
+#[test]
 fn hint_priority_loading_unknown_map_manual_browse_and_shot_failure() {
     let mut s = state();
     s["map"]["detectedKey"] = Value::Null;

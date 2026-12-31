@@ -340,6 +340,14 @@ impl MapView {
         self.reduced_motion = reduced;
     }
 
+    /// Time until the raid clock shows its next second. Counting from the end
+    /// of the raid keeps late repaints from adding up.
+    pub fn next_second(&self, now: i64) -> i64 {
+        self.opts
+            .clock_end
+            .map_or(1000, |end| end.saturating_sub(now).rem_euclid(1000) + 1)
+    }
+
     /// The caller can cache text widths for the lifetime of a DirectWrite
     /// font collection. Paint at 1 Hz when idle and faster while animating.
     pub fn frame(

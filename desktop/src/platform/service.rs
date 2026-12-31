@@ -743,7 +743,7 @@ impl App<'_> {
             self.want_walls();
         }
         if t >= self.timers.clock {
-            self.timers.clock = t + 1000;
+            self.timers.clock = t + self.view.next_second(t);
             let settings = &self.session.profile.settings;
             for item in std::mem::take(&mut self.recycle) {
                 if settings["trashScreenshots"] != true
