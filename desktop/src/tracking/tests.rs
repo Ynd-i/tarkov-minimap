@@ -12,6 +12,7 @@ const PRONE: u32 = 64;
 const SLOW: u32 = 128;
 const JUMP: u32 = 256;
 const AIM: u32 = 2048;
+const HANDS: u32 = 4096;
 const RUN: u32 = FORWARD | SHIFT;
 
 fn fix(t: i64, x: f64, z: f64) -> Fix {
@@ -335,6 +336,127 @@ fn stance_walk_aim_quiet_keys_and_jump_signals_follow_bindings() {
     assert_eq!(m.velocity(), [0.0, 0.0]);
 }
 
+fn click(m: &mut Tracker, key: u32, t: i64) {
+    m.keys(key, t, false);
+    m.keys(0, t + 50, false);
+}
+
+#[test]
+fn keys_that_lower_the_gun_end_a_toggled_aim() {
+    let mut m = setup(true);
+    click(&mut m, AIM, 1000);
+    assert!(m.aiming());
+    click(&mut m, HANDS, 2000);
+    assert!(!m.aiming());
+    // Clicks are repeated until the hands are free. All of them mean to aim.
+    for t in [2500, 3500, 4900, 6000] {
+        click(&mut m, AIM, t);
+        assert!(m.aiming(), "{t}");
+    }
+    click(&mut m, AIM, 8000);
+    assert!(!m.aiming());
+    // Long after a reload each click counts again.
+    click(&mut m, HANDS, 9000);
+    for (t, on) in [(12500, true), (13000, false)] {
+        click(&mut m, AIM, t);
+        assert_eq!(m.aiming(), on);
+    }
+    // The key is only seen again when the window is back.
+    click(&mut m, AIM, 14000);
+    m.keys(HANDS, 15000, true);
+    assert!(m.aiming());
+}
+
+const AIMED: f64 = 0.5 / 0.7 * 0.669;
+
+#[test]
+fn a_photo_puts_an_inverted_aim_right_in_both_directions() {
+    // The game did not follow one of the clicks. The photo of 5000 arrives
+    // half a second late, and the turns since are counted anew.
+    for (clicks, aiming) in [(&[1000][..], false), (&[1000, 2000], true)] {
+        let mut m = setup(true);
+        for t in clicks {
+            click(&mut m, AIM, *t);
+        }
+        assert_eq!(m.aiming(), !aiming);
+        let real = if aiming { AIMED } else { 1.0 };
+        m.turn(900.0, 3000);
+        m.turn(100.0, 5200);
+        let c = shot(&mut m, 5000, 90.0 * real, 0.0, 0.0, 500);
+        assert_eq!(c.check.unwrap().aim_found, Some(aiming));
+        assert_eq!(m.aiming(), aiming);
+        near(m.yaw().unwrap(), 100.0 * real);
+        near(m.turn(100.0, 5600).unwrap(), 110.0 * real);
+        // The next click is read as usual again.
+        click(&mut m, AIM, 6000);
+        assert_eq!(m.aiming(), !aiming);
+        let c = shot(&mut m, 7000, 110.0 * real, 0.0, 0.0, 0);
+        assert_eq!(c.check.unwrap().aim_found, None);
+    }
+}
+
+#[test]
+fn an_inverted_aim_is_only_corrected_until_the_next_reset() {
+    let mut m = setup(true);
+    click(&mut m, AIM, 1000);
+    m.turn(900.0, 3000);
+    m.turn(100.0, 5100);
+    m.lower(5200);
+    m.turn(100.0, 5300);
+    let c = shot(&mut m, 5000, 90.0, 0.0, 0.0, 500);
+    assert_eq!(c.check.unwrap().aim_found, Some(false));
+    assert!(!m.aiming());
+    near(m.yaw().unwrap(), 110.0);
+}
+
+#[test]
+fn a_photo_leaves_the_aim_alone_without_clear_evidence() {
+    for (raw, yaw, pressed) in [
+        // As it was read.
+        (900.0, 90.0 * AIMED, "Press"),
+        // Too little turning.
+        (60.0, 6.0, "Press"),
+        // Neither way.
+        (900.0, 170.0, "Press"),
+    ] {
+        let mut m = setup(true);
+        click(&mut m, AIM, 1000);
+        m.turn(raw, 3000);
+        let c = shot(&mut m, 5000, yaw, 0.0, 0.0, 0);
+        assert_eq!(c.check.unwrap().aim_found, None, "{pressed} {raw} {yaw}");
+        assert!(m.aiming());
+    }
+    // Small turns add up over several photos.
+    let mut m = setup(true);
+    click(&mut m, AIM, 1000);
+    let mut yaw = 0.0;
+    let found = (1..=8).find(|i| {
+        m.turn(150.0, i * 5000 - 2000);
+        yaw += 15.0;
+        let c = shot(&mut m, i * 5000, yaw, 0.0, 0.0, 0);
+        c.check.unwrap().aim_found.is_some()
+    });
+    assert!(found.is_some_and(|i| i > 1), "{found:?}");
+    assert!(!m.aiming());
+}
+
+#[test]
+fn the_player_can_switch_the_aim_and_the_arrow_follows() {
+    let mut m = setup(true);
+    m.turn(100.0, 500);
+    click(&mut m, AIM, 1000);
+    m.turn(500.0, 2000);
+    near(m.yaw().unwrap(), 10.0 + 50.0 * AIMED);
+    assert_eq!(m.flip_aim(2500), Some(false));
+    near(m.yaw().unwrap(), 60.0);
+    // The photo agrees, so nothing is switched back.
+    let c = shot(&mut m, 3000, 60.0, 0.0, 0.0, 0);
+    assert_eq!(c.check.unwrap().aim_found, None);
+    assert_eq!(m.flip_aim(4000), Some(true));
+    near(m.yaw().unwrap(), 60.0);
+    assert!(m.aiming());
+}
+
 #[test]
 fn release_or_second_tap_rearms_sprint_after_manual_wall_contact() {
     let mut m = manual(true, 1.0);
@@ -595,6 +717,50 @@ fn a_speed_set_by_hand_applies_at_once_and_late_fixes_still_line_up() {
     near(c.check.unwrap().err.unwrap(), 0.0);
     near(c.estimate.unwrap().z, 5.0);
     assert_eq!(m.status()["motion"]["using"]["walk"], 2.0);
+}
+
+#[test]
+fn lying_down_turns_at_its_own_speed_until_the_player_gets_up() {
+    let mut m = setup(false);
+    m.configure(&json!({"proneTurn":60}));
+    near(m.turn(100.0, 100).unwrap(), 10.0);
+    // Prone is read on release here.
+    m.keys(PRONE, 200, false);
+    m.keys(0, 250, false);
+    near(m.turn(100.0, 300).unwrap(), 16.0);
+    m.keys(DUCK, 400, false);
+    m.keys(0, 450, false);
+    near(m.turn(100.0, 500).unwrap(), 26.0);
+    m.configure(&json!({"proneTurn":80,"normalTurn":90}));
+    near(m.yaw().unwrap(), 26.0);
+    m.configure(&json!({"proneTurn":0}));
+    near(m.yaw().unwrap(), 30.0);
+    // The keys are not followed, so lying down cannot be told apart.
+    m.keys(PRONE, 600, false);
+    m.keys(0, 650, false);
+    m.configure(&json!({"proneTurn":60,"liveMove":false}));
+    let before = m.yaw().unwrap();
+    near(m.turn(100.0, 700).unwrap(), before + 10.0);
+}
+
+#[test]
+fn aiming_slows_the_turn_of_either_stance_by_the_same_share() {
+    let mut m = setup(false);
+    let auto = m.status()["facing"]["aim"].as_f64().unwrap();
+    near(auto, 0.5 / 0.7 * 0.669);
+    m.configure(&json!({"proneTurn":30}));
+    // Aim is toggled here.
+    m.keys(AIM, 100, false);
+    m.keys(0, 150, false);
+    near(m.turn(100.0, 200).unwrap(), 10.0 * auto);
+    m.configure(&json!({"proneTurn":30,"aimTurn":40}));
+    near(m.yaw().unwrap(), 4.0);
+    m.keys(PRONE, 300, false);
+    m.keys(0, 350, false);
+    near(m.turn(100.0, 400).unwrap(), 4.0 + 1.2);
+    m.keys(AIM, 500, false);
+    m.keys(0, 550, false);
+    near(m.turn(100.0, 600).unwrap(), 4.0 + 1.2 + 3.0);
 }
 
 #[test]

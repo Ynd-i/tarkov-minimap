@@ -28,6 +28,19 @@ your position is estimated between screenshots and where that goes wrong.
   dashed ring around the arrow is how far off the estimate is likely to be by now; it grows as you
   move and closes at the next screenshot. Its size is not fixed: it is scaled so that the real
   position fell inside it in about three of the last four checks.
+- **Aiming.** If the game's **Aim** setting is Continuous, the button itself shows when you aim. With
+  Press or Release each click switches it, and the minimap can only count along. One click the game
+  ignores would leave it the wrong way round, so three things put it right:
+  - Reloading, changing weapons, grenades and quick slots end the aim, as do sprinting, the inventory
+    and leaving the game's window. A click in the 3 seconds after such a key counts as wanting to aim,
+    because the game may have ignored the ones before.
+  - Each screenshot shows how far you really turned, and aiming turns you about half as far. If the
+    turns only fit the other way round, the minimap switches the aim and corrects the arrow. It needs
+    enough turning to be sure, sometimes over several screenshots.
+  - Your marker has a narrow beam while the minimap takes you to be aiming. `Ctrl+Alt+A` switches the aim
+    by hand.
+- **Changed controls.** The minimap checks the game's `Control.ini` every five seconds. When you save new
+  keys or press types in the game, it takes them over and says so. You don't have to restart it.
 - **When and why it was wrong**: whenever a screenshot shows the arrow was far off (facing by more
   than 25 degrees, or the position outside the ring), the minimap works out which other reading of
   the same mouse and key activity would have been right (not sprinting after all, turning at half
@@ -102,7 +115,9 @@ your position is estimated between screenshots and where that goes wrong.
 
 It only reads those files and listens: to sideways mouse movement, to whether those nine movement
 keys and the aim button are held, and to presses of the "drop backpack" key and the key for the
-game's exit list, all only while the game is the window in front. It sees no other keys. It does not read the game's memory, inject anything or capture the
+game's exit list, all only while the game is the window in front. If aiming is switched by each click
+instead of held, it also listens to the keys for reloading, weapons, grenades and quick slots, because
+these end the aim. It sees no other keys. It does not read the game's memory, inject anything or capture the
 screen, and it sends no input unless automatic screenshots are switched on. Each kind of listening
 can be switched off under Settings.
 
@@ -112,6 +127,16 @@ For a quick check, stand still, take a screenshot, turn about 90 degrees without
 pause briefly and take another. **Settings > Advanced > Facing & movement** shows the last heading error.
 Three closely matching ordinary turns can refine a saved calibration. Use **Measure again**
 after a large sensitivity change. Sprinting and aiming need movement tracking enabled.
+
+If the arrow still turns too far or not far enough, set the speed yourself in
+**Settings > Advanced > Turn speed**, separately for normal and prone. Both are percentages of the
+measured speed. Prone follows normal until you set it. Aiming multiplies the speed of the stance you
+are in: with prone at 50% and aiming at 40%, aiming while prone turns at 20%. Its automatic value
+comes from the two sensitivities in the game's settings. Prone and aiming need movement tracking.
+
+To tune one, take a screenshot, turn that way without taking another, and change the percentage
+until the arrow points where you look. Set the stance first and then the aiming. While normal is set
+by you, the minimap keeps the last measurement. **Measure again** returns normal to automatic.
 
 The tracker uses dead reckoning between fixes. It timestamps input on a dedicated thread, closes
 each movement interval before a turn, and applies the screenshot at capture time. It then
@@ -331,7 +356,9 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
   turn: the same standing, crouched and walking; 0.478 of that while aiming (sensitivities 0.7 and
   0.5, field of view 75, a sight that does not magnify); half while sprinting, with a limit of
   roughly 420 degrees per second. Lying down has a limit as well, but none that was tried fitted, so
-  turning fast while prone is overestimated. Magnifying scopes were not measured.
+  turning fast while prone is overestimated. A lower prone speed under **Settings > Advanced > Turn
+  speed** makes up for that, but no single percentage fits both slow and fast turns. Magnifying
+  scopes were not measured.
 - A bush, an unmapped wall or running out of breath ends a sprint without any key being pressed. The minimap
   then still counts you as sprinting (turning you half as far as you really turn) until you let go
   of forward, tap sprint again or the next picture comes. A jump sometimes ends a sprint too. The

@@ -592,6 +592,10 @@ impl MapView {
         }
     }
 
+    pub fn set_aiming(&mut self, on: bool) {
+        self.opts.aiming = on;
+    }
+
     pub fn set_look(&mut self, on: bool) {
         self.opts.look = on;
     }

@@ -1,16 +1,12 @@
 use super::*;
 use crate::layout::MapView;
-use crate::tracking::{Estimate, EXITS_BIT, PACK_BIT};
+use crate::tracking::{Estimate, Groups, EXITS_BIT, PACK_BIT};
 
 /// Maps with next to nothing under the open sky.
 const ALL_INDOORS: [&str; 3] = ["factory", "the-lab", "the-labyrinth"];
 
 impl Session {
-    pub fn bind_controls(
-        &mut self,
-        controls: Result<Controls, &'static str>,
-        now: i64,
-    ) -> [Vec<u16>; 12] {
+    pub fn bind_controls(&mut self, controls: Result<Controls, &'static str>, now: i64) -> Groups {
         let s = &self.profile.settings;
         self.shots.clear_panel();
         if !self.isolated {
@@ -27,6 +23,12 @@ impl Session {
             s["packMark"] != false,
             s["exitRead"] != false,
         )
+    }
+
+    /// Whether the player has changed the controls in the game. A file that
+    /// cannot be read, such as while the game writes it, changes nothing.
+    pub fn controls_changed(&self, read: &Result<Controls, &'static str>) -> bool {
+        read.as_ref().is_ok_and(|c| *c != self.controls)
     }
 
     pub fn watched(&self) -> bool {
@@ -108,6 +110,35 @@ impl Session {
         }
         self.facing(view, tracking::quat_of_yaw(yaw));
         true
+    }
+
+    /// Turn the arrow to where a changed turning speed puts it.
+    pub fn refresh_facing(&mut self, view: &mut MapView) {
+        let on = self.profile.settings["liveFacing"] == true && !self.ui["player"].is_null();
+        if let Some(yaw) = self.tracker.yaw().filter(|_| on) {
+            self.facing(view, tracking::quat_of_yaw(yaw));
+        }
+    }
+
+    /// Show on the map whether the player is taken to be aiming.
+    pub fn show_aim(&mut self, view: &mut MapView) -> bool {
+        let on = self.tracker.aiming();
+        if self.ui["aiming"] == on {
+            return false;
+        }
+        self.ui["aiming"] = on.into();
+        view.set_aiming(on);
+        true
+    }
+
+    pub fn flip_aim(&mut self, view: &mut MapView, t: i64) {
+        let text = match self.tracker.flip_aim(t) {
+            Some(true) => "Aiming",
+            Some(false) => "Not aiming",
+            None => "Only needed while the game switches aiming with each click",
+        };
+        self.refresh_facing(view);
+        self.notice(text.into(), 2000);
     }
 
     pub fn facing(&mut self, view: &mut MapView, q: [f64; 4]) {

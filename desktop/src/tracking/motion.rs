@@ -1,7 +1,8 @@
 //! Integrate timestamped input. A late position rewinds the complete steps
 //! after capture, splits a straddling step and replays against the new fix.
-use super::controls::{Action, Behavior, AIM};
-use super::facing::{Counts, Facing, Mode};
+use super::aiming::{Aiming, Kind};
+use super::controls::{Action, Behavior, AIM, HANDS};
+use super::facing::{Counts, Facing, Leg, Mode};
 use super::learning::{Learning, Portion, CROUCH, SPRINT, WALK};
 use super::solid::Assist;
 use super::walls::Walls;
@@ -25,6 +26,12 @@ const HISTORY_MS: i64 = 20000;
 const VAULT_MS: i64 = 1500;
 /// A photo sooner than this after a tap says little about the present pace.
 const SETTLED_MS: i64 = 4000;
+/// Aiming slows walking to this.
+const AIM_PACE: f64 = 0.59;
+/// Clicks this soon after a reload, a weapon change or an item are often
+/// ignored and repeated, so they are read as wanting to aim.
+const BUSY_MS: i64 = 3000;
+const REPEAT_MS: i64 = 1500;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Parts {
@@ -66,6 +73,9 @@ pub struct Check {
     /// The photo showed that the toggled sprint was the other way round.
     pub sprint_ended: bool,
     pub sprint_found: bool,
+    /// The photo showed that the toggled aim was the other way round. This is
+    /// whether the player was aiming.
+    pub aim_found: Option<bool>,
 }
 
 #[derive(Default)]
@@ -181,6 +191,9 @@ pub(super) struct Motion {
     stance: Stance,
     slow: bool,
     aim_on: bool,
+    aim: Aiming,
+    /// Until when the game may ignore a click because the hands are busy.
+    busy_until: i64,
     pose_set_at: i64,
     sprint_on: bool,
     sprint: Option<Sprint>,
@@ -205,14 +218,18 @@ impl Motion {
     pub fn new(saved: &Value, walls: Walls) -> Self {
         let mut learning = Learning::new(&saved["motion"]);
         learning.configure(saved);
+        let mut facing = Facing::new(saved["facing"]["k"].as_f64());
+        facing.configure(saved);
         Self {
-            facing: Facing::new(saved["facing"]["k"].as_f64()),
+            facing,
             learning,
             walls,
             controls: Behavior::default(),
             stance: Stance::Stand,
             slow: false,
             aim_on: false,
+            aim: Aiming::default(),
+            busy_until: 0,
             pose_set_at: 0,
             sprint_on: false,
             sprint: None,
@@ -249,6 +266,8 @@ impl Motion {
         self.stance = Stance::Stand;
         self.slow = false;
         self.aim_on = false;
+        self.aim.reset();
+        self.busy_until = 0;
     }
 
     pub fn configure(&mut self, settings: &Value) {
@@ -256,6 +275,7 @@ impl Motion {
             self.keys(0, self.last.unwrap_or_default(), false);
         }
         self.learning.configure(settings);
+        self.facing.configure(settings);
         self.configure_geometry(settings, false);
     }
 
@@ -271,11 +291,19 @@ impl Motion {
             self.taps.clear();
             self.sprint = None;
         }
+        if self.controls.aim != c.aim {
+            self.aim_on = false;
+            self.aim.reset();
+        }
         self.controls = c;
     }
 
     pub fn sprint_toggles(&self) -> bool {
         self.controls.sprint_toggles()
+    }
+
+    pub fn aim_toggles(&self) -> bool {
+        self.controls.aim_toggles()
     }
 
     pub fn moving(&self) -> bool {
@@ -317,7 +345,7 @@ impl Motion {
             * if self.slow {
                 0.3
             } else if self.aiming() {
-                0.59
+                AIM_PACE
             } else {
                 1.0
             }
@@ -334,14 +362,36 @@ impl Motion {
         } else {
             Mode::Normal
         };
+        self.facing.prone = movement && self.stance == Stance::Prone;
         self.facing.turn(counts, t, mode, 1.0);
     }
 
     pub fn lower(&mut self, t: i64) {
         if self.aim_on {
             self.advance(t);
-            self.aim_on = false;
         }
+        self.set_aim(t, Kind::Reset, false);
+    }
+
+    fn set_aim(&mut self, t: i64, kind: Kind, on: bool) {
+        if self.controls.aim_toggles() {
+            self.aim.mark(t, kind, self.aim_on, on);
+        }
+        self.aim_on = on;
+    }
+
+    /// The player corrects a toggled aim that is the wrong way round. It has
+    /// been so at least since the last key that had to do with it.
+    pub fn flip_aim(&mut self, t: i64) -> bool {
+        if !self.controls.aim_toggles() {
+            return false;
+        }
+        self.advance(t);
+        let since = self.aim.flip().or(self.facing.since()).unwrap_or(t);
+        let steps = self.steps.iter_mut().map(|s| (s.t, &mut s.counts));
+        self.facing.switch_aim(since, t, steps);
+        self.aim_on = !self.aim_on;
+        true
     }
 
     fn start_sprint(&mut self, at: i64) {
@@ -375,7 +425,7 @@ impl Motion {
         self.advance(t);
         let was_sprinting = self.sprinting();
         let was = self.keys;
-        self.keys = mask & (511 | AIM);
+        self.keys = mask & (511 | AIM | HANDS);
         let ctl = self.controls;
         let toggles = ctl.sprint_toggles();
         if !toggles && self.keys & SHIFT == 0 {
@@ -406,8 +456,17 @@ impl Motion {
             if ctl.walk.fired(was, self.keys, SLOW) {
                 self.slow = !self.slow;
             }
+            if self.keys & !was & HANDS != 0 {
+                self.set_aim(t, Kind::Down, false);
+                self.busy_until = t.saturating_add(BUSY_MS);
+            }
             if ctl.aim.fired(was, self.keys, AIM) {
-                self.aim_on = !self.aim_on;
+                if t < self.busy_until {
+                    self.busy_until = self.busy_until.max(t.saturating_add(REPEAT_MS));
+                    self.set_aim(t, Kind::BusyClick, true);
+                } else {
+                    self.set_aim(t, Kind::Click, !self.aim_on);
+                }
                 if self.aim_on && toggles {
                     self.sprint_on = false;
                     self.sprint = None;
@@ -440,7 +499,9 @@ impl Motion {
         }
         if self.sprinting() {
             self.stance = Stance::Stand;
-            self.aim_on = false;
+            if self.aim_on || !was_sprinting {
+                self.set_aim(t, Kind::Reset, false);
+            }
             self.slow = false;
         }
         if self.stance != stance || self.slow != slow {
@@ -861,6 +922,7 @@ impl Motion {
             assisted: self.run.assist.is_some_and(|a| a.contact),
             sprint_ended: false,
             sprint_found: false,
+            aim_found: None,
         };
         if est.r0 > 0.0 && check.moved >= 5.0 && check.secs <= 40.0 {
             self.learning.record_error(err, est.r0);
@@ -887,7 +949,8 @@ impl Motion {
                 self.start_sprint(fix.t);
                 self.stance = Stance::Stand;
                 self.slow = false;
-                self.aim_on = false;
+                let now = self.last.unwrap_or(fix.t).max(fix.t);
+                self.set_aim(now, Kind::Reset, false);
             }
             let pace = self.pace(WALK);
             for s in late.iter_mut().filter(|s| s.forward > 0.0) {
@@ -913,6 +976,23 @@ impl Motion {
         check
     }
 
+    /// Switch the aim if the photos show that it is the wrong way round.
+    fn check_aim(&mut self, at: i64, leg: Option<Leg>, late: &mut VecDeque<Step>) -> Option<bool> {
+        let (aimed, until) = self.aim.check(at, leg, &self.facing, self.aim_on)?;
+        let steps = late.iter_mut().map(|s| (s.t, &mut s.counts));
+        self.facing.switch_aim(at, until, steps);
+        if until == i64::MAX {
+            self.aim_on = !self.aim_on;
+        }
+        if !self.slow {
+            let change = if aimed { AIM_PACE } else { 1.0 / AIM_PACE };
+            for s in late.iter_mut().filter(|s| s.kind == WALK && s.t <= until) {
+                s.next_pace = Some(s.next_pace.unwrap_or(s.pace) * change);
+            }
+        }
+        Some(aimed)
+    }
+
     pub fn fix(&mut self, fix: Fix, new_heading: bool, photo: bool) -> Option<Check> {
         if self.last.is_none_or(|t| fix.t > t) {
             self.advance(fix.t);
@@ -923,7 +1003,13 @@ impl Motion {
             return None;
         }
         let mut late = self.rewind(fix.t);
-        let check = self.measure(fix, new_heading, &mut late);
+        let mut check = self.measure(fix, new_heading, &mut late);
+        if new_heading && self.controls.aim_toggles() {
+            // A sprint read wrongly already explains the turn.
+            let sprint = check.sprint_ended || check.sprint_found;
+            let leg = self.facing.leg.take().filter(|_| !sprint);
+            check.aim_found = self.check_aim(fix.t, leg, &mut late);
+        }
         self.walls.select(fix, photo);
         self.anchor = Some(fix);
         self.pos = Some(fix.position());

@@ -71,7 +71,9 @@ Between screenshots your position is an estimate. In recorded raids it was typic
 10 seconds and 20 m after a minute.
 
 For the best results, set **Sprint** to **Continuous** (hold) in the game's control settings. If you
-tap to sprint, the minimap can mistake walking for sprinting until the next screenshot.
+tap to sprint, the minimap can mistake walking for sprinting until the next screenshot. The same goes
+for **Aim**: with Continuous the minimap always knows when you are aiming. It notices the change by
+itself after a few seconds.
 
 Your marker stops at walls. The minimap gets them from your own game files the first time you play or open
 a map, which usually takes less than a minute. You don't have to do anything, and the game can keep
@@ -94,6 +96,7 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | Correct your character | **Quests > Exits > Character this raid** |
 | Change your spawn side | `Ctrl+Alt+E`, or click it in the bottom line |
 | Find your backpack | Drop it as usual and follow the orange mark. Right-click the mark to remove it. |
+| Correct the narrow beam of your marker if it shows without aiming, or is missing while you aim | `Ctrl+Alt+A` |
 | Fix a marker that runs ahead or falls behind | **Settings > Preferences > Movement speed** |
 
 You can change the hotkeys under **Settings > UI > Hotkeys**.

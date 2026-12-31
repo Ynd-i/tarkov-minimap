@@ -57,6 +57,7 @@ impl App<'_> {
                 self.watch_walls();
             }
             "liveGeometry" => self.watch_walls(),
+            "normalTurn" | "proneTurn" | "aimTurn" => self.session.refresh_facing(&mut self.view),
             "liveFacing" | "packMark" | "exitRead" => self.controls(),
             k if k.starts_with("hotkeys.") => self.hotkeys(),
             _ => {}
@@ -211,6 +212,11 @@ impl App<'_> {
                 self.set("walkSpeed", 0.into());
                 self.set("sprintSpeed", 0.into());
             }
+            "autoTurn" => {
+                self.set("normalTurn", 0.into());
+                self.set("proneTurn", 0.into());
+                self.set("aimTurn", 0.into());
+            }
             "navigate" => self.view.navigate(id),
             "fit" => self.view.fit(),
             "open" if !self.options.isolated => system::open_link(self.window.hwnd, id),
@@ -335,6 +341,10 @@ impl App<'_> {
                 self.redraw = true;
             }
             "side" => self.command("exitSide", &json!([])),
+            "aim" => {
+                self.session.flip_aim(&mut self.view, t);
+                self.redraw = true;
+            }
             _ => {}
         }
     }

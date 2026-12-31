@@ -624,15 +624,18 @@ impl App<'_> {
     }
 
     pub(super) fn refresh_binding(&mut self) {
-        if self.options.isolated {
-            return;
-        }
         self.timers.bind = ticks() + 5000;
         let controls = read_controls(&self.control_file());
-        self.session.shots.bind(
-            controls.as_ref().map_err(|e| *e),
-            &self.session.profile.settings,
-        );
+        if self.session.controls_changed(&controls) {
+            self.controls();
+            self.notify("New controls read from the game", 3000);
+            self.sync();
+        } else if !self.options.isolated {
+            self.session.shots.bind(
+                controls.as_ref().map_err(|e| *e),
+                &self.session.profile.settings,
+            );
+        }
     }
 
     fn auto_shot(&mut self, t: i64) {
@@ -688,6 +691,7 @@ impl App<'_> {
             self.apply_input(at, sample);
         }
         self.results(t);
+        self.redraw |= self.session.show_aim(&mut self.view);
         let moving = self.session.tracker.moving();
         if (moving || self.was_moving) && t >= self.timers.movement {
             self.redraw |= self.session.tick(&mut self.view, t);
@@ -700,11 +704,12 @@ impl App<'_> {
             self.party_tick(t);
         }
         let automatic = self.session.profile.settings["autoShot"] == true;
-        if !self.options.isolated && (t >= self.timers.bind || automatic) {
-            // Manual mode still displays the current key and console warning.
-            if t >= self.timers.bind {
-                self.refresh_binding();
-            }
+        // Manual mode still displays the current key and console warning.
+        let due = t >= self.timers.bind;
+        if due {
+            self.refresh_binding();
+        }
+        if !self.options.isolated && (due || automatic) {
             if automatic {
                 self.auto_shot(t);
             }

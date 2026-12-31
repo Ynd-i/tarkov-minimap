@@ -386,6 +386,27 @@ fn svg_group_companions_tile_fallback_and_base_dimming() {
 }
 
 #[test]
+fn a_narrow_beam_shows_that_the_player_is_aiming() {
+    let cones = |marker: &str| {
+        let mut s = state();
+        s["settings"]["marker"] = marker.into();
+        let mut v = view(&s, 340., 372.);
+        v.live_facing(&json!([0, 0, 0, 1]));
+        [false, true, false].map(|aiming| {
+            v.set_aiming(aiming);
+            frame(&mut v, NOW).paint.iter().find_map(|p| match p {
+                Paint::Cone { half_angle, .. } => Some(*half_angle),
+                _ => None,
+            })
+        })
+    };
+    let [wide, beam, after] = cones("dot");
+    close(beam.unwrap(), 0.3 * wide.unwrap());
+    assert_eq!(after, wide);
+    assert_eq!(cones("arrow"), [None, beam, None]);
+}
+
+#[test]
 fn rotating_camera_has_lookahead_and_exact_inverse() {
     let mut s = state();
     s["settings"]["rotate"] = json!(true);

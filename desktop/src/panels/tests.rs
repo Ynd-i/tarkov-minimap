@@ -65,7 +65,7 @@ fn data() -> Value {
             "logFolders":4,"hotkeys":{"lock":"ok","toggle":"failed"},"customControls":true,
             "controlsPath":"X:\\Game\\Control.ini","exitRead":{"on":true,"key":"O","double":true,"shots":true,
                 "last":{"state":"unknown","text":"Read was incomplete","t":NOW}},
-            "facing":{"on":true,"helper":"listening","calibrated":true,"lastError":2.5},
+            "facing":{"on":true,"helper":"listening","calibrated":true,"lastError":2.5,"aim":0.478},
             "motion":{"on":true,"speeds":{"sprint":6.2},"using":{"walk":3.0,"sprint":6.2},"check":{"off":5,"moved":25},"ring":0.96},
             "corrections":{"checks":20,"last":{"t":NOW-10,"why":"aim","facingOff":-31,"whyPos":"slower","off":7},"causes":{"pos:slower":3,"heading:aim":2}},
             "geometry":{"count":2,"preset":"city-day","partial":true,"state":"active","root":"X:\\Maps"},
@@ -437,6 +437,7 @@ fn expanded_settings(s: &Value) -> Panels {
                 "Screenshots",
                 "Facing & movement",
                 "How tracking works",
+                "Turn speed",
                 "Local walls",
                 "Automatic screenshots",
                 "Data",
@@ -739,7 +740,7 @@ fn settings_cover_all_toggles_options_and_folders() {
     }
     for control in &controls {
         match &control.op {
-            Op::Run(Action::Set(k, v)) if k.ends_with("Speed") => {
+            Op::Run(Action::Set(k, v)) if k.ends_with("Speed") || k.ends_with("Turn") => {
                 assert!(v.is_f64() && setting(&s, k).is_number());
             }
             Op::Run(Action::Set(k, v)) => {
@@ -839,7 +840,15 @@ fn settings_cover_all_toggles_options_and_folders() {
     );
     assert_eq!(
         hotkeys,
-        BTreeSet::from(["toggle", "lock", "zoomIn", "zoomOut", "nextTarget", "side"])
+        BTreeSet::from([
+            "toggle",
+            "lock",
+            "zoomIn",
+            "zoomOut",
+            "nextTarget",
+            "side",
+            "aim"
+        ])
     );
     assert_eq!(
         dirs,
@@ -1180,6 +1189,22 @@ fn only_a_tapped_sprint_gets_a_hint_about_ignored_taps() {
 }
 
 #[test]
+fn only_a_toggled_aim_gets_a_hint_about_counting_clicks() {
+    let mut s = data();
+    let mut m = panel(Panel::Settings);
+    click(&mut m, &s, "Advanced");
+    if !labels(&frame(&mut m, &s, ROOM)).contains("Aiming multiplier") {
+        click(&mut m, &s, "Turn speed");
+    }
+    for toggles in [false, true] {
+        s["status"]["motion"]["aimToggles"] = toggles.into();
+        let body = labels(&frame(&mut m, &s, ROOM));
+        assert!(body.contains("Aiming multiplier"));
+        assert_eq!(body.contains("Set Aim to Continuous"), toggles);
+    }
+}
+
+#[test]
 fn movement_speeds_step_from_the_measured_value_and_return_to_automatic() {
     let mut s = data();
     let mut m = panel(Panel::Settings);
@@ -1204,6 +1229,50 @@ fn movement_speeds_step_from_the_measured_value_and_return_to_automatic() {
         click(&mut m, &s, "Measure automatically"),
         command("autoSpeed", json!([]))
     );
+}
+
+#[test]
+fn turn_speeds_step_from_the_automatic_ones_and_prone_follows_normal_until_set() {
+    let mut s = data();
+    let mut m = expanded_settings(&s);
+    let set = |key: &str, v: f64| vec![Action::Set(key.into(), json!(v))];
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert_eq!(body.matches("100% auto").count(), 2);
+    assert!(body.contains("48% auto") && !body.contains("Reset turn speeds"));
+    assert_eq!(
+        click(&mut m, &s, "Aiming multiplier: slower"),
+        set("aimTurn", 47.)
+    );
+    s["settings"]["aimTurn"] = json!(40);
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("40%") && body.contains("Reset turn speeds"));
+    assert_eq!(
+        click(&mut m, &s, "Prone turn speed: much slower"),
+        set("proneTurn", 90.)
+    );
+    s["settings"]["normalTurn"] = json!(104);
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("104% auto") && !body.contains("100% auto"));
+    assert_eq!(
+        click(&mut m, &s, "Prone turn speed: slower"),
+        set("proneTurn", 103.)
+    );
+    s["settings"]["proneTurn"] = json!(12);
+    assert_eq!(
+        click(&mut m, &s, "Prone turn speed: much slower"),
+        set("proneTurn", 10.)
+    );
+    assert_eq!(
+        click(&mut m, &s, "Normal turn speed: faster"),
+        set("normalTurn", 105.)
+    );
+    assert_eq!(
+        click(&mut m, &s, "Reset turn speeds"),
+        command("autoTurn", json!([]))
+    );
+    assert!(!labels(&frame(&mut m, &s, ROOM)).contains("need movement tracking"));
+    s["settings"]["liveMove"] = json!(false);
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("need movement tracking"));
 }
 
 #[test]

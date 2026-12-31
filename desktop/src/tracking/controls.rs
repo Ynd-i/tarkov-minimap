@@ -5,6 +5,29 @@ use std::path::Path;
 pub const PACK_BIT: u32 = 1 << 9;
 pub const EXITS_BIT: u32 = 1 << 10;
 pub(super) const AIM: u32 = 1 << 11;
+/// Any key that makes the game lower the gun by itself.
+pub(super) const HANDS: u32 = 1 << 12;
+const LOWERS: [&str; 16] = [
+    "ReloadWeapon",
+    "QuickReloadWeapon",
+    "PrimaryWeaponFirst",
+    "PrimaryWeaponSecond",
+    "SecondaryWeapon",
+    "QuickSecondaryWeapon",
+    "Knife",
+    "QuickKnife",
+    "ThrowGrenade",
+    "Slot4",
+    "Slot5",
+    "Slot6",
+    "Slot7",
+    "Slot8",
+    "Slot9",
+    "Slot0",
+];
+
+/// The watched keys. The bit for each group is 1 << index.
+pub type Groups = [Vec<u16>; 13];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
@@ -46,7 +69,7 @@ impl Action {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(super) struct Behavior {
     /// Held while the key is down, or switched by each press or release.
     pub sprint: Action,
@@ -61,9 +84,12 @@ impl Behavior {
     pub fn sprint_toggles(&self) -> bool {
         matches!(self.sprint, Action::Press | Action::Release)
     }
+    pub fn aim_toggles(&self) -> bool {
+        matches!(self.aim, Action::Press | Action::Release)
+    }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Controls {
     pub sensitivity: Option<f64>,
     pub aiming_sensitivity: Option<f64>,
@@ -71,10 +97,10 @@ pub struct Controls {
     pub pack: Option<Binding>,
     pub exits: Option<Binding>,
     pub(super) behavior: Behavior,
-    groups: [Vec<u16>; 12],
+    groups: Groups,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct ShotKey {
     name: String,
     vk: u16,
@@ -342,11 +368,19 @@ impl Controls {
                 }
             }
         }
+        // A held aim button already tells everything.
+        if behavior.aim_toggles() && !groups[11].is_empty() {
+            for key in LOWERS.iter().filter_map(|name| find(name)) {
+                for v in list(key, "variants").iter().filter(|v| !is_axis(v)) {
+                    push_key(&mut groups[12], v);
+                }
+            }
+        }
         Ok(controls)
     }
 
-    /// The bit for each group is 1 << index. Defaults cover movement only.
-    pub fn groups(&self, live_move: bool, pack: bool, exits: bool) -> [Vec<u16>; 12] {
+    /// Defaults cover movement only.
+    pub fn groups(&self, live_move: bool, pack: bool, exits: bool) -> Groups {
         let mut out = if live_move {
             self.groups.clone()
         } else {
@@ -499,7 +533,8 @@ mod tests {
                 vec![],
                 vec![90],
                 vec![79],
-                vec![2]
+                vec![2],
+                vec![]
             ]
         );
         assert!(c.groups(false, false, false).iter().all(Vec::is_empty));
@@ -514,6 +549,28 @@ mod tests {
             assert_eq!(tap.press(t), hit);
         }
         assert!(DoubleTap::new(c.exits.as_ref()).press(5));
+    }
+
+    #[test]
+    fn follows_the_keys_that_lower_the_gun_only_while_the_aim_is_a_toggle() {
+        for (kind, watched) in [
+            ("Press", vec![82, 49, 52]),
+            ("Release", vec![82, 49, 52]),
+            ("Continuous", vec![]),
+        ] {
+            let c = Controls::from_json(&json!({"keyBindings":[
+                {"keyName":"Aim","pressType":kind,"variants":[{"keyCode":["Mouse1"]}]},
+                {"keyName":"Slot4","pressType":"Release","variants":[{"keyCode":["Alpha4"]}]},
+                {"keyName":"PrimaryWeaponFirst","pressType":"Press","variants":[{"keyCode":["Alpha1"]}]},
+                {"keyName":"SecondaryWeapon","pressType":"DoubleClick","variants":[{"keyCode":["Alpha1"]}]},
+                {"keyName":"QuickKnife","pressType":"Release","variants":[{"keyCode":["Alpha2","Menu"]}]},
+                {"keyName":"ReloadWeapon","pressType":"Release","variants":[{"keyCode":["R"]}]},
+                {"keyName":"Inventory","pressType":"Press","variants":[{"keyCode":["Tab"]}]}
+            ]}))
+            .unwrap();
+            assert_eq!(c.groups(true, true, true)[12], watched, "{kind}");
+            assert!(c.groups(false, true, true)[12].is_empty());
+        }
     }
 
     #[test]

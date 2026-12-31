@@ -1,4 +1,5 @@
 //! Device-independent tracking from timestamped mouse counts, keys and true positions.
+mod aiming;
 mod controls;
 mod diagnostics;
 mod facing;
@@ -18,9 +19,9 @@ mod track;
 mod walls;
 
 pub use controls::{
-    read_controls, sync_binding, Binding, Controls, DoubleTap, EXITS_BIT, PACK_BIT,
+    read_controls, sync_binding, Binding, Controls, DoubleTap, Groups, EXITS_BIT, PACK_BIT,
 };
-pub use facing::{quat_of_yaw, yaw_of, Turn, SHOT_LAG_MS};
+pub use facing::{quat_of_yaw, turn_range, yaw_of, Turn, SHOT_LAG_MS};
 pub use floorplan::{floorplan, source as floorplan_source, Floor, VERSION as FLOORPLAN_VERSION};
 pub use learning::speed_range;
 pub use library::Library;
@@ -255,6 +256,11 @@ impl Tracker {
     pub fn aiming(&self) -> bool {
         self.live_move && self.motion.aiming()
     }
+    /// The player says that the aim is the other way round. Returns what it is
+    /// now, or nothing if the button itself shows it.
+    pub fn flip_aim(&mut self, t: i64) -> Option<bool> {
+        (self.live_move && self.motion.flip_aim(t)).then(|| self.motion.aiming())
+    }
     pub fn estimate(&self) -> Option<Estimate> {
         self.motion.estimate()
     }
@@ -280,7 +286,7 @@ impl Tracker {
     fn sample(&mut self, t: i64) -> Option<Estimate> {
         let est = self.estimate()?;
         self.track
-            .add(Xz::new(est.x, est.z), t, self.motion.facing.counts.travel);
+            .add(Xz::new(est.x, est.z), t, self.motion.facing.counts.travel());
         Some(est)
     }
 
@@ -375,11 +381,13 @@ impl Tracker {
         let d = &self.diagnostics;
         json!({
             "facing":{"on":self.live_facing,"calibrated":self.motion.facing.k.is_some(),
-                "lastError":self.motion.facing.last_error,"k":self.motion.facing.k,"sens":self.sensitivity},
+                "lastError":self.motion.facing.last_error,"k":self.motion.facing.k,"sens":self.sensitivity,
+                "aim":self.motion.facing.aim_ratio()},
             "motion":{"on":self.live_move,"speeds":self.motion.learning.measured(),
                 "using":{"walk":self.motion.learning.speed(0),"sprint":self.motion.learning.speed(1)},
                 "ring":self.motion.learning.scale,"check":d.last_check,
-                "sprintToggles":self.motion.sprint_toggles()},
+                "sprintToggles":self.motion.sprint_toggles(),
+                "aimToggles":self.motion.aim_toggles()},
             "geometry":self.motion.walls.status(),
             "corrections":{"last":d.big,"causes":d.whys,"checks":d.checks},
             "checks":d.checks,"big":d.big,"whys":d.whys,
