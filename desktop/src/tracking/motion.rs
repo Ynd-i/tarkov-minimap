@@ -23,6 +23,8 @@ const SPRINT_DELAY_MS: i64 = 150;
 const SPRINT_SIDE: f64 = 0.4;
 const HISTORY_MS: i64 = 20000;
 const VAULT_MS: i64 = 1500;
+/// A photo sooner than this after a tap says little about the present pace.
+const SETTLED_MS: i64 = 4000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Parts {
@@ -57,7 +59,9 @@ pub struct Check {
     pub parts: Parts,
     pub collided: bool,
     pub assisted: bool,
+    /// The photo showed that the toggled sprint was the other way round.
     pub sprint_ended: bool,
+    pub sprint_found: bool,
 }
 
 #[derive(Default)]
@@ -106,6 +110,7 @@ struct Step {
     jumped_at: Option<i64>,
     sprint: Option<Sprint>,
     counts: Counts,
+    yaw: f64,
     unit: Xz,
     // Kept so that a step is undone at the speed it was made with.
     speed: f64,
@@ -143,6 +148,7 @@ impl Step {
             return;
         };
         self.blind = false;
+        self.yaw = yaw;
         self.unit = displacement(yaw, self.forward, self.side, self.kind, self.dt * self.pace);
         let doubt = facing.doubt(self.counts).clamp(0.0, 180.0);
         self.turn = 2.0 * (doubt * std::f64::consts::PI / 360.0).sin();
@@ -176,6 +182,9 @@ pub(super) struct Motion {
     sprint: Option<Sprint>,
     sprint_serial: u64,
     sprint_set_at: i64,
+    /// Taps since forward was pressed. The player walks until the first one,
+    /// so a toggled sprint can only be misread from there on.
+    taps: Vec<i64>,
     armed_at: Option<i64>,
     breath: f64,
     keys: u32,
@@ -205,6 +214,7 @@ impl Motion {
             sprint: None,
             sprint_serial: 0,
             sprint_set_at: 0,
+            taps: Vec::new(),
             armed_at: None,
             breath: 0.0,
             keys: 0,
@@ -228,6 +238,7 @@ impl Motion {
         self.learning.slow_sample = None;
         self.jumped_at = None;
         self.sprint_on = false;
+        self.taps.clear();
         self.armed_at = None;
         self.breath = 0.0;
         self.sprint = None;
@@ -251,11 +262,16 @@ impl Motion {
     }
 
     pub fn set_controls(&mut self, c: Behavior) {
-        if self.controls.sprint_toggle != c.sprint_toggle {
+        if self.controls.sprint != c.sprint {
             self.sprint_on = false;
+            self.taps.clear();
             self.sprint = None;
         }
         self.controls = c;
+    }
+
+    pub fn sprint_toggles(&self) -> bool {
+        self.controls.sprint_toggles()
     }
 
     pub fn moving(&self) -> bool {
@@ -267,7 +283,7 @@ impl Motion {
     fn sprinting(&self) -> bool {
         self.forward()
             && self.sprint.is_none_or(|s| s.stop.is_none())
-            && if self.controls.sprint_toggle {
+            && if self.controls.sprint_toggles() {
                 self.sprint_on
             } else {
                 self.keys & SHIFT != 0
@@ -357,7 +373,8 @@ impl Motion {
         let was = self.keys;
         self.keys = mask & (511 | AIM);
         let ctl = self.controls;
-        if !ctl.sprint_toggle && self.keys & SHIFT == 0 {
+        let toggles = ctl.sprint_toggles();
+        if !toggles && self.keys & SHIFT == 0 {
             self.sprint = None;
         }
         let (stance, slow) = (self.stance, self.slow);
@@ -387,12 +404,12 @@ impl Motion {
             }
             if ctl.aim.fired(was, self.keys, AIM) {
                 self.aim_on = !self.aim_on;
-                if self.aim_on && ctl.sprint_toggle {
+                if self.aim_on && toggles {
                     self.sprint_on = false;
                     self.sprint = None;
                 }
             }
-            if ctl.sprint_toggle && self.sprinting() && self.keys & SHIFT != 0 && was & SHIFT == 0 {
+            if self.sprinting() && ctl.sprint.fired(was, self.keys, SHIFT) {
                 unsure.get_or_insert("sprint");
             }
         }
@@ -407,7 +424,7 @@ impl Motion {
         if ctl.walk == Action::Hold {
             self.slow = self.keys & SLOW != 0;
         }
-        if ctl.sprint_toggle {
+        if toggles {
             self.sprint_keys(was, t, quiet);
         }
         if !self.sprinting() {
@@ -430,7 +447,7 @@ impl Motion {
 
     fn sprint_keys(&mut self, was: u32, t: i64, quiet: bool) {
         let forward = self.forward();
-        let tapped = !quiet && self.keys & SHIFT != 0 && was & SHIFT == 0;
+        let tapped = !quiet && self.controls.sprint.fired(was, self.keys, SHIFT);
         if (!forward || tapped) && self.sprint.is_some_and(|s| s.stop.is_some()) {
             self.sprint_on = false;
             self.sprint = None;
@@ -464,6 +481,11 @@ impl Motion {
         if tapped || self.sprint_on != before {
             self.sprint_set_at = t;
         }
+        if !forward {
+            self.taps.clear();
+        } else if tapped || self.sprint_on && self.taps.is_empty() {
+            self.taps.push(t);
+        }
     }
 
     /// Apply log-confirmed pace to subsequent steps, never to the part of
@@ -495,7 +517,7 @@ impl Motion {
                 }
             }
         }
-        let Some(kind) = kind.filter(|_| self.controls.sprint_toggle && self.sprint_set_at <= t)
+        let Some(kind) = kind.filter(|_| self.controls.sprint_toggles() && self.sprint_set_at <= t)
         else {
             return;
         };
@@ -766,6 +788,37 @@ impl Motion {
         late
     }
 
+    /// The game can ignore a sprint tap or end a sprint by itself, and every
+    /// later tap is then read the wrong way round until forward is released.
+    /// Check whether the other pace since one of the taps, or for the whole
+    /// stretch, would explain the photo much better.
+    fn misread(&self, since: i64, t: i64, mut gap: Xz, error: f64) -> bool {
+        let Some(from) = self.taps.first().copied().filter(|at| *at <= t) else {
+            return false;
+        };
+        if !self.controls.sprint_toggles()
+            || !self.forward()
+            || t.saturating_sub(self.sprint_set_at) < SETTLED_MS
+        {
+            return false;
+        }
+        let error = error.min(gap.length());
+        let mut best = f64::INFINITY;
+        for s in self.steps.iter().rev() {
+            if self.taps.contains(&s.t) {
+                best = best.min(gap.length());
+            }
+            if s.t <= from.max(since) || s.forward <= 0.0 {
+                break;
+            }
+            let other = 1 - s.kind;
+            let unit = displacement(s.yaw, s.forward, s.side, other, s.dt);
+            gap = gap + unit * self.learning.speed(other) - s.unit * s.speed;
+        }
+        best = best.min(gap.length());
+        error >= 5.0 && best <= 0.3 * error
+    }
+
     fn measure(&mut self, fix: Fix, new_heading: bool, late: &mut VecDeque<Step>) -> Check {
         let (Some(anchor), Some(then), Some(est)) = (self.anchor, self.pos, self.estimate()) else {
             return Check::default();
@@ -800,48 +853,49 @@ impl Motion {
             collided: self.run.contacts > 0,
             assisted: self.run.assist.is_some_and(|a| a.contact),
             sprint_ended: false,
+            sprint_found: false,
         };
         if est.r0 > 0.0 && check.moved >= 5.0 && check.secs <= 40.0 {
             self.learning.record_error(err, est.r0);
         }
 
-        // A tap sprint can stay latched after exhaustion. Only end the same
-        // tap when a straight stretch fits ordinary running much better.
-        let sprint = self.run.portions[SPRINT];
-        let walk_distance =
-            said - (self.learning.speed(SPRINT) - self.learning.speed(WALK)) * sprint.unit.length();
-        if !check.collided
-            && new_heading
-            && self.controls.sprint_toggle
-            && self.sprinting()
-            && fix.t.saturating_sub(self.sprint_set_at) >= 4000
+        if new_heading
+            && !check.collided
             && check.secs <= 20.0
-            && sprint.time >= 0.7 * check.secs
             && self.run.parts.blind < 0.5
-            && said >= 20.0
-            && said >= 0.85 * self.run.length
-            && bend.is_some_and(|a| a.abs() <= 15.0)
-            && went < 0.65 * said
-            && (went - walk_distance).abs() <= 0.3 * (said - went)
+            && self.misread(anchor.t, fix.t, predicted - actual, err)
         {
-            self.sprint_on = false;
+            let sprinting = !self.sprint_on;
+            self.sprint_on = sprinting;
             self.sprint = None;
             self.sprint_set_at = fix.t;
             self.breath = 0.0;
             self.facing.replay_sprint(
                 fix.t,
                 late.iter_mut().map(|s| (s.t, &mut s.counts)),
-                false,
+                sprinting,
                 None,
             );
-            let pace = self.pace(WALK);
-            for s in late.iter_mut().filter(|s| s.kind == SPRINT) {
-                s.sprint = None;
-                s.end_sprint(pace);
+            if sprinting {
+                self.start_sprint(fix.t);
+                self.stance = Stance::Stand;
+                self.slow = false;
+                self.aim_on = false;
             }
-            check.sprint_ended = true;
+            let pace = self.pace(WALK);
+            for s in late.iter_mut().filter(|s| s.forward > 0.0) {
+                s.sprint = self.sprint;
+                if sprinting {
+                    s.next_kind = Some(SPRINT);
+                    s.next_pace = Some(1.0);
+                } else {
+                    s.end_sprint(pace);
+                }
+            }
+            check.sprint_ended = !sprinting;
+            check.sprint_found = sprinting;
         }
-        if !check.sprint_ended
+        if !(check.sprint_ended || check.sprint_found)
             && !check.collided
             && self.run.odd == 0.0
             && self.run.winded == 0.0

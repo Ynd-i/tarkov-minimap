@@ -4,7 +4,8 @@
 use super::geometry::Surface;
 use super::tgeo::{Triangles, Vertex};
 use super::Xz;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::io;
 
 /// Heights of the two cuts above the floor. Only obstacles that also reach
@@ -20,10 +21,15 @@ const VIEW: f64 = 8.0;
 const RECENTER: f64 = 3.0;
 const STEP_UP: f64 = 0.55;
 const FALL: f64 = 8.0;
-/// How far along a wall to look for an opening.
-const DOOR: f64 = 2.0;
-/// Walking on this far into an obstacle shows that the player is not there.
-const GIVE_UP: f64 = 6.0;
+/// How long a way round an obstacle may be, at first and at most. A player who
+/// keeps walking into one has probably passed it on a longer way.
+const DETOUR: f64 = 2.0;
+const LONG_DETOUR: f64 = 6.0;
+/// The grid on which to look for it, and the room to leave beside obstacles.
+const CELL: f64 = 0.2;
+const MARGIN: f64 = 0.17;
+/// Turning further than this (as a cosine) gives up the way round.
+const SAME_WAY: f64 = 0.7;
 const SLACK: f64 = 1e-9;
 
 #[derive(Clone, Copy, Debug)]
@@ -127,28 +133,143 @@ fn slide(lines: &[Line], mut p: Xz, mut d: Xz) -> (Xz, Option<Xz>) {
     (p, wall)
 }
 
-/// The nearest place along the wall from which the way ahead is clear.
-fn opening(lines: &[Line], p: Xz, ahead: Xz, wall: Xz, reach: f64) -> Option<Xz> {
-    const STEP: f64 = 0.2;
-    let along = wall.normal();
-    // Look first towards the side the player is already heading to.
-    let first = if along.dot(ahead) < 0.0 { -1.0 } else { 1.0 };
-    let mut sides = [(first, p, true), (-first, p, true)];
-    for _ in 0..(reach / STEP).round() as usize {
-        for (sign, at, open) in &mut sides {
-            if !*open {
-                continue;
-            }
-            let (next, _) = slide(lines, *at, along * (*sign * STEP));
-            *open = (next - *at).length() > 0.5 * STEP;
-            *at = next;
-            let (end, _) = slide(lines, next, ahead * 1.2);
-            if (end - next).dot(ahead) > 1.0 {
-                return Some(next);
+/// Free space around the marker, for finding a way round an obstacle.
+struct Grid {
+    center: Xz,
+    blocked: Vec<bool>,
+}
+
+impl Grid {
+    const HALF: i32 = 22;
+    const SIDE: i32 = 2 * Self::HALF + 1;
+
+    fn new(lines: &[Line], center: Xz) -> Self {
+        let mut grid = Self {
+            center,
+            blocked: vec![false; (Self::SIDE * Self::SIDE) as usize],
+        };
+        let range = |a: f64, b: f64, mid: f64| {
+            let cell = |v: f64| ((v - mid) / CELL).round().clamp(-99.0, 99.0) as i32;
+            let (low, high) = (cell(a.min(b) - MARGIN), cell(a.max(b) + MARGIN));
+            low.max(-Self::HALF)..=high.min(Self::HALF)
+        };
+        for line in lines {
+            for x in range(line.a.x, line.b.x, center.x) {
+                for z in range(line.a.z, line.b.z, center.z) {
+                    if line.distance(grid.place(x, z)) < MARGIN {
+                        let i = Self::index(x, z).unwrap();
+                        grid.blocked[i] = true;
+                    }
+                }
             }
         }
+        grid
     }
-    None
+
+    fn index(x: i32, z: i32) -> Option<usize> {
+        let ok = |v: i32| (-Self::HALF..=Self::HALF).contains(&v);
+        (ok(x) && ok(z)).then(|| ((z + Self::HALF) * Self::SIDE + x + Self::HALF) as usize)
+    }
+
+    fn place(&self, x: i32, z: i32) -> Xz {
+        self.center + Xz::new(f64::from(x), f64::from(z)) * CELL
+    }
+
+    fn free(&self, x: i32, z: i32) -> bool {
+        Self::index(x, z).is_some_and(|i| !self.blocked[i])
+    }
+
+    /// Nothing but free cells from p along d. Beyond the grid is not known.
+    fn clear(&self, p: Xz, d: Xz) -> bool {
+        let steps = (d.length() / (0.5 * CELL)).ceil() as i32;
+        (1..=steps).all(|i| {
+            let q = p + d * (f64::from(i) / f64::from(steps)) - self.center;
+            Self::index((q.x / CELL).round() as i32, (q.z / CELL).round() as i32)
+                .is_none_or(|i| !self.blocked[i])
+        })
+    }
+
+    /// The shortest way from the center to the nearest place that will do, as
+    /// places to pass from the last to the first.
+    fn route(&self, lines: &[Line], reach: f64, done: impl Fn(Xz) -> bool) -> Option<Vec<Xz>> {
+        const NEAR: [(i32, i32); 8] = [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ];
+        let mut best = vec![u32::MAX; self.blocked.len()];
+        let mut from = vec![(0, 0); self.blocked.len()];
+        let mut queue = BinaryHeap::from([Reverse((0u32, 0i32, 0i32))]);
+        best[Self::index(0, 0).unwrap()] = 0;
+        while let Some(Reverse((cost, x, z))) = queue.pop() {
+            if cost > best[Self::index(x, z).unwrap()] {
+                continue;
+            }
+            if done(self.place(x, z)) {
+                let mut path = vec![];
+                let (mut x, mut z) = (x, z);
+                while (x, z) != (0, 0) {
+                    path.push(self.place(x, z));
+                    (x, z) = from[Self::index(x, z).unwrap()];
+                }
+                return Some(path);
+            }
+            for (dx, dz) in NEAR {
+                let (nx, nz) = (x + dx, z + dz);
+                if !self.free(nx, nz) {
+                    continue;
+                }
+                let aslant = dx != 0 && dz != 0;
+                // The marker itself may stand closer to a wall than the margin.
+                if cost == 0 {
+                    let step = self.place(nx, nz) - self.center;
+                    if (slide(lines, self.center, step).0 - self.place(nx, nz)).length() > 1e-6 {
+                        continue;
+                    }
+                } else if aslant && !(self.free(x + dx, z) && self.free(x, z + dz)) {
+                    continue;
+                }
+                let next = cost + if aslant { 14 } else { 10 };
+                let i = Self::index(nx, nz).unwrap();
+                if next < best[i] && f64::from(next) * 0.1 * CELL <= reach {
+                    best[i] = next;
+                    from[i] = (x, z);
+                    queue.push(Reverse((next, nx, nz)));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The nearest place from which the way ahead leads straight past this wall,
+/// and the first straight part of the walk there.
+fn way_round(lines: &[Line], p: Xz, ahead: Xz, wall: Xz, reach: f64) -> Option<(Xz, Xz)> {
+    const PAST: f64 = 1.2;
+    let grid = Grid::new(lines, p);
+    let through = wall * -1.0;
+    let path = grid.route(lines, reach, |q| {
+        // Going sideways is not getting past, so measure behind the wall too.
+        let back = p - q;
+        let run = (back.dot(ahead).max(0.0) + PAST)
+            .max((back.dot(through) + 0.5 * PAST) / ahead.dot(through).max(0.5));
+        let run = ahead * run;
+        grid.clear(q, run) && (slide(lines, q, run).0 - (q + run)).length() < 0.3
+    })?;
+    Some((*path.first()?, first_leg(lines, p, &path)?))
+}
+
+/// The furthest place on the way that can be walked to in a straight line.
+fn first_leg(lines: &[Line], p: Xz, path: &[Xz]) -> Option<Xz> {
+    path.iter()
+        .copied()
+        .find(|q| (slide(lines, p, *q - p).0 - *q).length() < 1e-6)
+        .or(path.last().copied())
 }
 
 struct Ground {
@@ -282,8 +403,13 @@ pub(super) struct Assist {
     pub floor: f64,
     pub contact: bool,
     pub blocked: bool,
-    /// Metres walked into an obstacle without getting anywhere.
+    /// Metres walked into an obstacle without getting anywhere. This widens
+    /// the search for a way round. It never lets the marker through.
     lost: f64,
+    /// Where a way round leads, and the direction walked when it was chosen.
+    round: Option<(Xz, Xz)>,
+    /// Metres to catch up after a way round, in the direction walked.
+    behind: Option<(f64, Xz)>,
 }
 
 pub(super) struct Solid {
@@ -331,31 +457,55 @@ impl Solid {
         let window = self.window(index, shown, next.floor)?;
         let lines = if jumping { &window.tall } else { &window.waist };
         let ahead = delta * (1.0 / distance);
-        let (mut end, wall) = slide(lines, shown, delta);
-        let gained = (end - shown).dot(ahead).clamp(0.0, distance);
-        if let Some(wall) = wall {
-            next.contact = true;
-            next.blocked = true;
-            next.lost += distance - gained;
-            if gained < 0.5 * distance {
-                if let Some(door) = opening(lines, shown, ahead, wall, DOOR) {
-                    let way = door - shown;
-                    let far = way.length();
-                    if far > 1e-6 {
-                        end = slide(lines, shown, way * (distance / far).min(1.0)).0;
-                    }
-                } else if next.lost > GIVE_UP {
-                    // The player walked on, so the way was free after all.
-                    let beyond = shown + ahead * next.lost;
-                    if lines.iter().all(|l| l.distance(beyond) >= RADIUS) {
-                        end = beyond;
-                        next.lost = 0.0;
+        next.round = next.round.filter(|(_, way)| way.dot(ahead) >= SAME_WAY);
+        next.behind = next.behind.filter(|(_, way)| way.dot(ahead) >= SAME_WAY);
+        let catch_up = next.behind.map_or(0.0, |(d, _)| d.min(0.5 * distance));
+        let mut leg = next.round.and_then(|(goal, _)| {
+            let grid = Grid::new(lines, shown);
+            let path = grid.route(lines, 2.0 * LONG_DETOUR, |q| (q - goal).length() <= CELL)?;
+            first_leg(lines, shown, &path)
+        });
+        let (mut end, mut wall) = (shown, None);
+        if leg.is_none() {
+            if next.round.take().is_some() {
+                // Arrived. The player did not lose any time here, but never
+                // get ahead of where the keys lead.
+                let late = next.lost.min(-next.offset.dot(ahead)).max(0.0);
+                next.behind = Some((late, ahead));
+                next.lost = 0.0;
+            }
+            (end, wall) = slide(lines, shown, delta + ahead * catch_up);
+            let gained = (end - shown).dot(ahead).clamp(0.0, distance);
+            if let Some(wall) = wall {
+                next.contact = true;
+                next.lost += distance - gained;
+                next.behind = None;
+                if gained < 0.5 * distance {
+                    let reach = (DETOUR + 0.5 * next.lost).min(LONG_DETOUR);
+                    if let Some((goal, first)) = way_round(lines, shown, ahead, wall, reach) {
+                        next.round = Some((goal, ahead));
+                        leg = Some(first);
                     }
                 }
+            } else {
+                next.lost = (next.lost - distance).max(0.0);
+                if let Some((d, _)) = &mut next.behind {
+                    *d -= catch_up;
+                }
             }
-        } else {
-            next.lost = (next.lost - distance).max(0.0);
         }
+        if let Some(to) = leg {
+            let way = to - shown;
+            let far = way.length();
+            end = if far > 1e-9 {
+                slide(lines, shown, way * (distance / far).min(1.0)).0
+            } else {
+                shown
+            };
+            next.lost += distance - (end - shown).dot(ahead);
+            wall = None;
+        }
+        next.blocked = wall.is_some();
         if let Some(y) = window.under(end, next.floor) {
             next.floor = y;
         }
@@ -398,16 +548,24 @@ pub(super) fn outlines(
     Ok(lines)
 }
 
-/// How often a path passes through an outline, for the replay report.
+/// How often a path passes through an outline, for the replay report. Steps
+/// marked as a jump may pass over the low ones.
 #[cfg(test)]
-pub(super) fn crossings(index: &mut impl Triangles, floor: f64, path: &[Xz]) -> io::Result<usize> {
+pub(super) fn crossings(
+    index: &mut impl Triangles,
+    floor: f64,
+    path: &[Xz],
+    jumps: &[bool],
+) -> io::Result<usize> {
     let mut guide = Solid::new(floor);
     let mut y = floor;
     let mut n = 0;
-    for step in path.windows(2) {
+    for (i, step) in path.windows(2).enumerate() {
         let window = guide.window(index, step[0], y)?;
         let d = step[1] - step[0];
-        n += usize::from(window.waist.iter().any(|l| {
+        let jump = jumps.get(i + 1).is_some_and(|j| *j);
+        let lines = if jump { &window.tall } else { &window.waist };
+        n += usize::from(lines.iter().any(|l| {
             let e = l.b - l.a;
             let den = d.cross(e);
             let rel = l.a - step[0];
@@ -454,7 +612,7 @@ mod tests {
         }
         let end = path.last().unwrap();
         assert!(end.x > 5.0 && end.z > 1.5, "{end:?}");
-        assert_eq!(crossings(&mut mesh, 0.0, &path).unwrap(), 0);
+        assert_eq!(crossings(&mut mesh, 0.0, &path, &[]).unwrap(), 0);
     }
 
     #[test]
@@ -463,7 +621,7 @@ mod tests {
         let mut mesh = Mesh([ground(), wall(-9.0, 1.0), wall(2.0, 9.0)].concat());
         let path = walk(&mut mesh, Xz::default(), AHEAD, 6.0, false);
         assert!(path.last().unwrap().z > 3.0);
-        assert_eq!(crossings(&mut mesh, 0.0, &path).unwrap(), 0);
+        assert_eq!(crossings(&mut mesh, 0.0, &path, &[]).unwrap(), 0);
     }
 
     #[test]
@@ -482,13 +640,68 @@ mod tests {
     }
 
     #[test]
-    fn walking_on_shows_that_the_way_was_open_and_later_walls_still_hold() {
-        let wall = |z| cuboid([-9.0, 9.0, 0.0, 3.0, z, z + 0.2]);
-        let mut mesh = Mesh([ground(), wall(1.0), wall(12.0)].concat());
-        let path = walk(&mut mesh, Xz::default(), AHEAD, 16.0, false);
-        assert_eq!(crossings(&mut mesh, 0.0, &path).unwrap(), 1);
+    fn no_amount_of_walking_on_takes_the_marker_through_a_wall() {
+        let wall = cuboid([-29.0, 29.0, 0.0, 3.0, 1.0, 1.2]);
+        let mut mesh = Mesh([ground(), wall].concat());
+        for heading in [AHEAD, Xz::new(0.2, 1.0), Xz::new(-0.1, 1.0)] {
+            let path = walk(&mut mesh, Xz::default(), heading, 100.0, false);
+            assert_eq!(crossings(&mut mesh, 0.0, &path, &[]).unwrap(), 0);
+            let end = path.last().unwrap();
+            assert!((end.z - (1.0 - RADIUS)).abs() < 1e-9, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_way_round_leads_out_of_a_corner_and_makes_up_the_lost_time() {
+        // A nook open towards the player: walls ahead and on both sides.
+        let nook = [
+            cuboid([-1.0, 1.0, 0.0, 3.0, 2.0, 2.2]),
+            cuboid([-1.2, -1.0, 0.0, 3.0, 0.5, 2.2]),
+            cuboid([1.0, 1.2, 0.0, 3.0, 0.5, 2.2]),
+        ]
+        .concat();
+        let mut mesh = Mesh([ground(), nook].concat());
+        let path = walk(&mut mesh, Xz::default(), AHEAD, 24.0, false);
+        assert_eq!(crossings(&mut mesh, 0.0, &path, &[]).unwrap(), 0);
         let end = path.last().unwrap();
-        assert!((end.z - (12.0 - RADIUS)).abs() < 1e-9, "{end:?}");
+        assert!((23.0..=24.0 + 1e-9).contains(&end.z), "{end:?}");
+        // It never moves faster than half as fast again.
+        for w in path.windows(2) {
+            assert!((w[1] - w[0]).length() <= 0.15 * 1.5 + 1e-9);
+        }
+    }
+
+    #[test]
+    fn turning_away_gives_up_the_way_round() {
+        let wall = cuboid([-1.5, 9.0, 0.0, 3.0, 1.0, 1.2]);
+        let mut mesh = Mesh([ground(), wall].concat());
+        let mut guide = Solid::new(0.0);
+        let (mut pos, mut assist) = (Xz::default(), None);
+        let mut go = |step: Xz, n: usize| {
+            for _ in 0..n {
+                assist = Some(guide.step(&mut mesh, pos, step, assist, false).unwrap());
+                pos = pos + step;
+            }
+            assist.unwrap()
+        };
+        assert!(go(AHEAD * 0.15, 9).round.is_some());
+        let before = go(AHEAD * -0.15, 1);
+        assert!(before.round.is_none() && before.behind.is_none());
+        let after = go(AHEAD * -0.15, 9);
+        assert!((after.offset - before.offset).length() < 1e-9);
+    }
+
+    #[test]
+    fn walking_on_looks_further_along_the_wall_for_a_way_round() {
+        let wall = |left, right| cuboid([left, right, 0.0, 3.0, 1.0, 1.2]);
+        let mut mesh = Mesh([ground(), wall(-9.0, 2.6), wall(3.8, 9.0)].concat());
+        let end = |mesh: &mut Mesh, metres| {
+            let path = walk(mesh, Xz::default(), AHEAD, metres, false);
+            assert_eq!(crossings(mesh, 0.0, &path, &[]).unwrap(), 0);
+            path.last().unwrap().z
+        };
+        assert!(end(&mut mesh, 2.0) < 1.0);
+        assert!(end(&mut mesh, 12.0) > 3.0);
     }
 
     #[test]

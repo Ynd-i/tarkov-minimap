@@ -48,12 +48,19 @@ impl Action {
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct Behavior {
-    pub sprint_toggle: bool,
+    /// Held while the key is down, or switched by each press or release.
+    pub sprint: Action,
     pub duck: Action,
     pub prone: Action,
     pub walk: Action,
     pub jump: Action,
     pub aim: Action,
+}
+
+impl Behavior {
+    pub fn sprint_toggles(&self) -> bool {
+        matches!(self.sprint, Action::Press | Action::Release)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -295,7 +302,7 @@ impl Controls {
             }
         }
         let behavior = &mut controls.behavior;
-        behavior.sprint_toggle = find("Sprint").is_some_and(|k| field(k, "pressType") == "Press");
+        behavior.sprint = find("Sprint").map_or(Action::Hold, Action::from_key);
         for key in keys {
             let action = Action::from_key(key);
             let slot = match field(key, "keyName").as_str() {
@@ -475,7 +482,7 @@ mod tests {
             (c.sensitivity, c.aiming_sensitivity),
             (Some(0.7), Some(0.5))
         );
-        assert!(c.behavior.sprint_toggle);
+        assert!(c.behavior.sprint_toggles());
         assert_eq!(c.behavior.aim, Action::Hold);
         assert_eq!(c.shots[0].vk, 123);
         assert_eq!(

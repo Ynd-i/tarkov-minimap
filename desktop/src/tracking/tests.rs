@@ -221,6 +221,62 @@ fn stuck_tap_requires_walk_distance_and_replays_a_later_flick() {
 }
 
 #[test]
+fn a_photo_puts_an_inverted_sprint_right_in_both_directions() {
+    // Forward is held for 10 s with one or two taps. The photo at 9 s arrives
+    // late, so the last second is replayed at the pace it revealed.
+    let run = |taps: &[i64], went: f64| {
+        let mut m = setup(true);
+        m.keys(FORWARD, 0, false);
+        for t in (50..=10000).step_by(50) {
+            m.tick(t);
+            if taps.contains(&t) {
+                m.keys(RUN, t, false);
+                m.keys(FORWARD, t, false);
+            }
+        }
+        let c = shot(&mut m, 9000, 0.0, 0.0, went, 1000);
+        let speed = m.velocity()[1];
+        near(c.estimate.unwrap().z, went + speed);
+        let check = c.check.unwrap();
+        let turned = m.turn(100.0, 10000).unwrap();
+        (check.sprint_ended, check.sprint_found, speed, turned)
+    };
+    // The game ignored the only tap.
+    assert_eq!(run(&[1000], 9.0 * 3.0), (true, false, 3.0, 10.0));
+    // It ignored the first, so the second did not stop the sprint but start it.
+    assert_eq!(run(&[1000, 3000], 9.0 + 6.0 * 6.0), (false, true, 6.0, 5.0));
+    // The taps were right. Nothing can be told from one just before the photo,
+    // nor was there a sprint to find without any.
+    for (taps, went) in [
+        (&[1000][..], 50.0),
+        (&[1000, 3000], 32.0),
+        (&[1000, 7000], 54.0),
+        (&[], 54.0),
+    ] {
+        let (ended, found, ..) = run(taps, went);
+        assert!(!ended && !found, "{taps:?}");
+    }
+}
+
+#[test]
+fn a_sprint_bound_to_release_switches_when_the_key_goes_up() {
+    let mut m = setup(true);
+    m.set_controls(
+        &Controls::from_json(&json!({"keyBindings":[{"keyName":"Sprint","pressType":"Release"}]}))
+            .unwrap(),
+    );
+    m.keys(RUN, 0, false);
+    m.tick(1000);
+    near(m.velocity()[1], 3.0);
+    for (t, speed) in [(1000, 6.0), (2000, 3.0)] {
+        m.keys(RUN, t, false);
+        m.keys(FORWARD, t + 100, false);
+        m.tick(t + 500);
+        near(m.velocity()[1], speed);
+    }
+}
+
+#[test]
 fn a_sprint_tap_after_a_jump_runs_on_and_the_next_one_stops() {
     let sprint_after = |taps: &[u32]| {
         let mut m = setup(true);
@@ -428,7 +484,7 @@ fn manual_contacts_override_log_pace_and_rounded_fixes_stay_blocked() {
 }
 
 #[test]
-fn walls_hold_the_marker_without_stopping_a_sprint_until_the_way_proves_open() {
+fn walls_hold_the_marker_for_as_long_as_it_takes_without_stopping_a_sprint() {
     let f = Fixture::new();
     f.factory();
     let mut m = Tracker::new(
@@ -443,20 +499,16 @@ fn walls_hold_the_marker_without_stopping_a_sprint_until_the_way_proves_open() {
     };
     m.screenshot(p, quat_of_yaw(0.0), 0, false, true, 0);
     m.keys(RUN, 0, false);
-    for t in (50..=1500).step_by(50) {
+    for t in (50..=15000).step_by(50) {
         let e = m.tick(t).unwrap();
-        if (250..=1100).contains(&t) {
+        if t >= 250 {
             near(e.z, 0.75);
-            assert!(e.blocked);
+            assert!(e.blocked && e.moved > 1.0);
             near(m.velocity()[1], 0.0);
-        }
-        if t == 1500 {
-            near(e.z, e.moved);
-            near(m.velocity()[1], 6.5);
         }
     }
     let before = m
-        .game_position(fix(300, 0.0, 0.75), "Run", None, true, 1500)
+        .game_position(fix(300, 0.0, 0.75), "Run", None, true, 15000)
         .unwrap();
     let check = before.check.unwrap();
     assert!(check.assisted && !check.collided);

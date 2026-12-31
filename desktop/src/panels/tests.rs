@@ -1090,6 +1090,17 @@ fn hotkeys_require_modifiers_except_function_keys_and_numpad() {
 }
 
 #[test]
+fn only_a_tapped_sprint_gets_a_hint_about_ignored_taps() {
+    let mut s = data();
+    let mut m = panel(Panel::Settings);
+    for toggles in [false, true] {
+        s["status"]["motion"]["sprintToggles"] = toggles.into();
+        let body = labels(&frame(&mut m, &s, ROOM));
+        assert_eq!(body.contains("Set Sprint to Continuous"), toggles);
+    }
+}
+
+#[test]
 fn movement_speeds_step_from_the_measured_value_and_return_to_automatic() {
     let mut s = data();
     let mut m = panel(Panel::Settings);

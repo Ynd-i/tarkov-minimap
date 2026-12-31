@@ -12,6 +12,9 @@ struct Row {
     went: f64,
     error: f64,
     through: usize,
+    /// Straight stretches covered at clearly the wrong pace.
+    off_pace: bool,
+    flipped: bool,
     slowest: Duration,
 }
 
@@ -36,6 +39,8 @@ fn replay(trace: &str, saved: &Value, lags: &[(i64, i64)], preset: &str, root: &
     let (mut tick, mut gate, mut active, mut keys, mut ignored) = (None, 0, false, 0, 0);
     let mut last: Option<(Xz, f64)> = None;
     let mut path: Vec<Xz> = vec![];
+    // Where a jump or vault may have taken the player over something low.
+    let (mut jump, mut vaults): (i64, Vec<bool>) = (i64::MIN / 2, vec![]);
     let mut rows = vec![];
     let mut slowest = Duration::ZERO;
     for line in trace.lines() {
@@ -71,6 +76,7 @@ fn replay(trace: &str, saved: &Value, lags: &[(i64, i64)], preset: &str, root: &
             slowest = slowest.max(begin.elapsed());
             if let Some(e) = estimate {
                 path.push(Xz::new(e.x, e.z));
+                vaults.push(at - jump <= 1600 || keys & 256 != 0);
             }
             at += 50;
         }
@@ -97,12 +103,20 @@ fn replay(trace: &str, saved: &Value, lags: &[(i64, i64)], preset: &str, root: &
                 rows.push(Row {
                     went: (fix.position() - from).length(),
                     error,
-                    through: crossings(&mut index, y - 1.6, &path).unwrap(),
+                    off_pace: check.is_some_and(|c| {
+                        c.secs <= 20.0
+                            && c.said.max(c.went) >= 10.0
+                            && (c.said - c.went).abs() > 0.3 * c.said
+                            && c.bend.is_some_and(|b| b.abs() < 15.0)
+                    }),
+                    flipped: check.is_some_and(|c| c.sprint_ended || c.sprint_found),
+                    through: crossings(&mut index, y - 1.6, &path, &vaults).unwrap(),
                     slowest: std::mem::take(&mut slowest),
                 });
             }
             last = Some((fix.position(), p[1]));
             path.clear();
+            vaults.clear();
             continue;
         }
         let on = input[5] != 0;
@@ -124,6 +138,9 @@ fn replay(trace: &str, saved: &Value, lags: &[(i64, i64)], preset: &str, root: &
             m.turn(input[7] as f64, t);
         }
         if mask != keys {
+            if mask & 256 != keys & 256 {
+                jump = t;
+            }
             m.keys(mask, t, t - gate < 80);
             keys = mask;
         }
@@ -197,10 +214,12 @@ fn report(name: &str, on: bool, rows: &[Row]) {
             .unwrap_or_default()
     };
     println!(
-        "{name:18} walls {on:5} pairs {:3} moves {:3} p50 {:5.2} p90 {:6.2} mean {:5.2} | through walls {:4} in {:3} stretches | slowest update {:.1?}",
+        "{name:18} walls {on:5} pairs {:3} moves {:3} p50 {:5.2} p90 {:6.2} mean {:5.2} | through walls {:4} in {:3} stretches | off pace {} corrected {} | slowest update {:.1?}",
         rows.len(), e.len(), at(0.5), at(0.9), e.iter().sum::<f64>() / e.len().max(1) as f64,
         rows.iter().map(|r| r.through).sum::<usize>(),
         rows.iter().filter(|r| r.through > 0).count(),
+        rows.iter().filter(|r| r.off_pace).count(),
+        rows.iter().filter(|r| r.flipped).count(),
         rows.iter().map(|r| r.slowest).max().unwrap_or_default(),
     );
 }

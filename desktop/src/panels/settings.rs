@@ -115,6 +115,9 @@ impl Ui<'_> {
             self.single_button("Measure automatically", Op::command("autoSpeed", json!([])));
         }
         self.note("If your marker runs ahead of you, lower the speed. If it falls behind, raise it. Automatic speeds are measured from your screenshots.", MUTED);
+        if self.state["status"]["motion"]["sprintToggles"] == true {
+            self.note("Your game switches sprint on and off with each tap. If it ignores a tap, your marker moves at the wrong pace until the next screenshot puts it right. Set Sprint to Continuous in the game’s controls to avoid this.", MUTED);
+        }
     }
 
     fn speed(&mut self, label: &str, id: &str, key: &str) {
@@ -463,7 +466,7 @@ impl Ui<'_> {
             self.floor_plan_status();
             self.geometry_status();
             self.dir_pair("geometry", "Auto");
-            self.note("Walls and other large obstacles stop your marker. It slides along them and looks for a doorway nearby. Small objects and doors are ignored. If you walk on for 6 m, it takes the way as open and follows. A fresh screenshot resets the estimate.", MUTED);
+            self.note("Walls and other large obstacles stop your marker. It slides along them and looks for a way round, such as a doorway. If there is none, it waits there until the next screenshot. Small objects and doors are ignored.", MUTED);
         }
         if self.group("Automatic screenshots", false) {
             self.automatic_screenshots();
@@ -499,7 +502,7 @@ impl Ui<'_> {
         if self.group("How tracking works", false) {
             self.note("Each screenshot fixes your facing. Between shots the arrow follows horizontal mouse movement. Screenshots calibrate how far each step turns you. The game turns half as far while sprinting and slightly less than half while aiming. A magnifying scope or an interrupted sprint can cause drift until the next shot.", MUTED);
             self.note("Movement uses time spent going forward, back, left, right, sprinting, crouching, prone, walking slowly, jumping and aiming. The dashed ring uses recent errors. The actual position was inside roughly three times out of four. Corrections over 25° or outside the ring appear above with their time and likely cause.", MUTED);
-            self.note("The minimap listens for mouse movement. With the game in front, it also follows the nine movement keys, aim and the drop backpack key if enabled. No other keys are tracked for movement. In two recorded raids, waiting for drift matched the accuracy of a shot every 10 s with 11–39% fewer shots. A minute without a shot typically means a 20 m error. A quick double tap can confuse toggle sprint. Hold to sprint gives a clearer signal.", MUTED);
+            self.note("The minimap listens for mouse movement. With the game in front, it also follows the nine movement keys, aim and the drop backpack key if enabled. No other keys are tracked for movement. In two recorded raids, waiting for drift matched the accuracy of a shot every 10 s with 11–39% fewer shots. A minute without a shot typically means a 20 m error. If you tap to sprint, a tap the game ignores can swap walking and sprinting until the next screenshot. Holding a key to sprint avoids this.", MUTED);
         }
     }
 
