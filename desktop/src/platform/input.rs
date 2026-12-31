@@ -1,5 +1,6 @@
 //! Windows input for the selected game controls. No keyboard hooks. Poll only
 //! the configured bindings while the target window is in the foreground.
+use crate::tracking::Groups;
 use std::mem::size_of;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, RECT},
@@ -136,7 +137,7 @@ impl Motion {
         }
     }
 
-    pub fn sample(&mut self, groups: &[Vec<u16>; 12]) -> Sample {
+    pub fn sample(&mut self, groups: &Groups) -> Sample {
         let dx = std::mem::take(&mut self.counts);
         let raw = std::mem::take(&mut self.raw);
         let Some(hwnd) = game_window() else {

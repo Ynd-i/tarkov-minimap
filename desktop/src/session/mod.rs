@@ -179,7 +179,15 @@ impl Session {
         }
         if matches!(
             path,
-            "liveMove" | "liveGeometry" | "liveFacing" | "show.walls" | "walkSpeed" | "sprintSpeed"
+            "liveMove"
+                | "liveGeometry"
+                | "liveFacing"
+                | "show.walls"
+                | "walkSpeed"
+                | "sprintSpeed"
+                | "normalTurn"
+                | "proneTurn"
+                | "aimTurn"
         ) {
             self.tracker.configure(&self.profile.settings);
             if path == "show.walls" && self.profile.settings["show"]["walls"] == false {
@@ -456,6 +464,9 @@ impl Session {
             "facing-reset" => {
                 self.tracker.clear_calibration();
                 self.profile.settings["facing"] = json!({"k":null,"sens":null});
+                // It was a share of the speed that is now measured again.
+                self.profile.settings["normalTurn"] = json!(0);
+                self.tracker.configure(&self.profile.settings);
                 self.save_settings();
                 let message = if self.profile.settings["autoShot"] == true
                     && crate::layout::shot_error(text(&self.shots.info["state"])).is_none()

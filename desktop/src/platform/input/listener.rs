@@ -2,6 +2,7 @@
 //! dialog on the UI thread must not change when a turn or tap happened.
 use super::{Motion, Sample};
 use crate::imagery::scene::Wake;
+use crate::tracking::Groups;
 use std::io::{self, Write};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -64,7 +65,7 @@ impl Source {
 
     fn listen(
         &self,
-        groups: &[Vec<u16>; 12],
+        groups: &Groups,
         stop: &AtomicBool,
         mut receive: impl FnMut(Sample, bool) -> bool,
     ) {
@@ -134,7 +135,7 @@ pub(in crate::platform) struct Listener {
 }
 
 impl Listener {
-    pub fn start(groups: [Vec<u16>; 12], facing: bool, wake: Wake) -> Option<Self> {
+    pub fn start(groups: Groups, facing: bool, wake: Wake) -> Option<Self> {
         let (ready, start) = mpsc::sync_channel(0);
         let (send, samples) = mpsc::sync_channel(256);
         let stop = Arc::new(AtomicBool::new(false));

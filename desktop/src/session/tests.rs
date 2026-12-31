@@ -51,6 +51,61 @@ fn measure_facing(s: &mut Session) {
 }
 
 #[test]
+fn only_a_readable_change_of_the_controls_counts() {
+    exercise("controls", |s| {
+        let read = |aim: &str, other: &str| {
+            Controls::from_json(&json!({"MouseSensitivity":0.7,"keyBindings":[
+                {"keyName":"Aim","pressType":aim,"variants":[{"keyCode":["Mouse1"]}]},
+                {"keyName":"Mumble","pressType":"Press","variants":[{"keyCode":[other]}]}
+            ]}))
+        };
+        s.bind_controls(read("Press", "Y"), 1000);
+        assert!(!s.controls_changed(&read("Press", "Y")));
+        // A key the minimap does not use, and a file the game is writing.
+        assert!(!s.controls_changed(&read("Press", "U")));
+        assert!(!s.controls_changed(&Err("invalid")));
+        assert!(s.controls_changed(&read("Continuous", "Y")));
+        s.bind_controls(read("Continuous", "Y"), 2000);
+        assert!(!s.controls_changed(&read("Continuous", "Y")));
+        assert!(s.controls_changed(&read("Press", "Y")));
+    });
+}
+
+#[test]
+fn the_aim_is_shown_and_can_be_switched_by_the_player() {
+    exercise("aim", |s| {
+        let mut view = MapView::default();
+        let bind = |s: &mut Session, kind: &str| {
+            let controls = Controls::from_json(&json!({"MouseSensitivity":0.7,
+                "MouseAimingSensitivity":0.5,"keyBindings":[
+                {"keyName":"Aim","pressType":kind,"variants":[{"keyCode":["Mouse1"]}]},
+                {"keyName":"ReloadWeapon","pressType":"Release","variants":[{"keyCode":["R"]}]}
+            ]}))
+            .unwrap();
+            s.bind_controls(Ok(controls), 1000)
+        };
+        let groups = bind(s, "Press");
+        assert_eq!((&groups[11], &groups[12]), (&vec![2], &vec![82]));
+        s.show_aim(&mut view);
+        for (mask, t, on) in [(1 << 11, 2000, true), (1 << 12, 3000, false)] {
+            s.keys(mask, t);
+            assert!(s.show_aim(&mut view));
+            assert!(!s.show_aim(&mut view));
+            assert_eq!(s.ui["aiming"], on);
+            s.keys(0, t + 100);
+        }
+        s.flip_aim(&mut view, 4000);
+        assert!(s.show_aim(&mut view));
+        assert_eq!(s.ui["aiming"], true);
+        // A button that is held shows the aim by itself.
+        assert!(bind(s, "Continuous")[12].is_empty());
+        s.flip_aim(&mut view, 5000);
+        s.show_aim(&mut view);
+        assert_eq!(s.ui["aiming"], false);
+    });
+}
+
+#[test]
 fn manual_capture_shows_live_options_and_rejects_an_unbound_preference() {
     exercise("screenshot-keys", |s| {
         s.isolated = false;
@@ -148,6 +203,33 @@ fn facing_notice_only_on_new_measurement() {
         loaded.sync(false);
         assert_eq!(loaded.ui["status"]["facing"]["calibrated"], true);
         assert!(loaded.effects.is_empty());
+    });
+}
+
+#[test]
+fn a_changed_turn_speed_moves_the_arrow_and_measuring_again_clears_the_normal_one() {
+    exercise("turn-speed", |s| {
+        let mut view = MapView::default();
+        s.replay(history());
+        s.photo(photo(11000, 0.), false, 11000);
+        s.tracker.turn(900., 12000);
+        let mut turned = photo(13000, 0.);
+        turned.q = tracking::quat_of_yaw(90.);
+        s.photo(turned, false, 13000);
+        s.sync(false);
+        let arrow = |s: &Session| {
+            let q = serde_json::from_value(s.ui["player"]["q"].clone()).unwrap();
+            tracking::yaw_of(q).unwrap().round()
+        };
+        assert!(s.turn(&mut view, 500., 14000));
+        assert_eq!(arrow(s), 140.);
+        assert!(s.set("normalTurn", json!(80.)));
+        s.refresh_facing(&mut view);
+        assert_eq!(arrow(s), 130.);
+        assert!(s.set("proneTurn", json!(60.)));
+        s.edit("facing-reset", "", &Value::Null, 15000);
+        let saved = Profile::load(s.profile.root.clone()).unwrap().settings;
+        assert_eq!([&saved["normalTurn"], &saved["proneTurn"]], [0, 60]);
     });
 }
 

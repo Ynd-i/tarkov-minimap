@@ -39,6 +39,10 @@ impl Diagnostics {
             rec["turned"] = json!(round(c.turned) as i64);
             rec["facingOff"] = json!(one(c.off));
         }
+        if let Some(aimed) = check.and_then(|c| c.aim_found) {
+            // The aim was read the wrong way round until this photo.
+            rec["aimFound"] = json!(aimed);
+        }
         let why = turn.and_then(|c| c.why);
         let why_pos = moved
             .filter(|c| one(c.err.unwrap()) > one(c.r).max(5.0))

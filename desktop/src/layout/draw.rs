@@ -219,6 +219,17 @@ pub(super) fn map(
         let center = camera.game(p);
         let mut me = Marker::at("player".into(), Kind::Player, center, String::new());
         let angle = view.heading().map(|a| a + camera.theta);
+        // A narrow beam shows that the player is taken to be aiming.
+        let aiming = view.opts.aiming;
+        if let Some(angle) = angle.filter(|_| aiming || !view.opts.arrow) {
+            let half_angle = 35.7_f64.atan2(45.7);
+            cmd.push(Paint::Cone {
+                center,
+                angle,
+                half_angle: if aiming { 0.3 * half_angle } else { half_angle },
+                radius: 72.5 * icon,
+            });
+        }
         if let Some(angle) = angle.filter(|_| view.opts.arrow) {
             sector(
                 cmd,
@@ -241,14 +252,6 @@ pub(super) fn map(
                 Some(Stroke::new(0xff05262a, 1.3 * 1.25 * icon)),
             ));
         } else {
-            if let Some(angle) = angle {
-                cmd.push(Paint::Cone {
-                    center,
-                    angle,
-                    half_angle: 35.7_f64.atan2(45.7),
-                    radius: 72.5 * icon,
-                });
-            }
             me.icon = Some(Rect::at(center, 15.4 * icon, 15.4 * icon));
             cmd.push(Paint::Circle {
                 center,

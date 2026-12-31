@@ -24,11 +24,12 @@ pub fn defaults() -> Value {
         "autoZoom":true,"zoomOnStart":true,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
         "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,"walkSpeed":0,"sprintSpeed":0,
+        "normalTurn":0,"proneTurn":0,"aimTurn":0,
         "liveGeometry":true,"floorPlans":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,
         "autoShotSmart":true,"autoShotTrash":true,
         "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
         "hotkeys":{"toggle":"Ctrl+Alt+M","lock":"Ctrl+Alt+L","zoomIn":"Ctrl+Alt+Up",
-            "zoomOut":"Ctrl+Alt+Down","nextTarget":"Ctrl+Alt+N","side":"Ctrl+Alt+E"}
+            "zoomOut":"Ctrl+Alt+Down","nextTarget":"Ctrl+Alt+N","side":"Ctrl+Alt+E","aim":"Ctrl+Alt+A"}
     })
 }
 
@@ -205,6 +206,16 @@ impl Profile {
                     (numeric().clamp(low, high) * 10.).round() / 10.
                 })
             }
+            // Percent of the measured turning speed, and of either stance for
+            // aiming. Zero is automatic.
+            "normalTurn" | "proneTurn" | "aimTurn" => {
+                let [low, high] = crate::tracking::turn_range();
+                json!(if seconds() <= 0 {
+                    0
+                } else {
+                    seconds().clamp(low, high)
+                })
+            }
             "spawnSeconds" => json!(seconds().clamp(0, 3600)),
             "raidView" if value == "auto" => value,
             "raidView" => json!(seconds().clamp(0, 2000)),
@@ -264,6 +275,12 @@ mod tests {
         assert!(profile.set("sprintSpeed", json!(50)));
         assert_eq!(profile.settings["sprintSpeed"], 9.0);
         assert!(profile.set("walkSpeed", json!(0)));
+        assert!(profile.set("proneTurn", json!(72.0)));
+        assert_eq!(profile.settings["proneTurn"], 72);
+        assert!(profile.set("normalTurn", json!(1)));
+        assert_eq!(profile.settings["normalTurn"], 10);
+        assert!(profile.set("normalTurn", json!(-5)));
+        assert_eq!(profile.settings["normalTurn"], 0);
         assert!(!profile.set("hotkeys.unknown", json!("Ctrl+Alt+X")));
         assert_eq!(profile.settings["autoShotSeconds"], 5);
         profile.save_settings().unwrap();

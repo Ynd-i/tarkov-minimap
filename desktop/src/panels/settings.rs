@@ -31,6 +31,7 @@ const HOTKEYS: &[(&str, &str)] = &[
     ("zoomOut", "Zoom out"),
     ("nextTarget", "Next quest place"),
     ("side", "Exits · switch spawn side"),
+    ("aim", "Aiming · switch on / off"),
 ];
 
 impl Ui<'_> {
@@ -139,24 +140,94 @@ impl Ui<'_> {
             format!("{now:.1} auto")
         };
         let [low, high] = crate::tracking::speed_range(id == "sprint");
-        let r = self.labeled_field(label, 126.);
+        let step = |change: f64| (((now + change) * 10.).round() / 10.).clamp(low, high);
+        self.stepper(
+            label,
+            key,
+            (&shown, fixed > 0.),
+            &[("−", "slower", step(-0.1))],
+            &[("+", "faster", step(0.1))],
+        );
+    }
+
+    fn turn_speeds(&mut self) {
+        let s = &self.state["settings"];
+        let [normal, prone, aim] = ["normalTurn", "proneTurn", "aimTurn"].map(|key| num(&s[key]));
+        let upright = if normal > 0. { normal } else { 100. };
+        let ratio = self.state["status"]["facing"]["aim"].as_f64();
+        self.turn_speed("Normal turn speed", "normalTurn", normal, upright);
+        self.turn_speed("Prone turn speed", "proneTurn", prone, upright);
+        self.turn_speed(
+            "Aiming multiplier",
+            "aimTurn",
+            aim,
+            (100. * ratio.unwrap_or(1.)).round(),
+        );
+        if normal > 0. || prone > 0. || aim > 0. {
+            self.single_button("Reset turn speeds", Op::command("autoTurn", json!([])));
+        }
+        self.note("100% is the speed measured from your screenshots. If the arrow turns further than you did, lower it. If it falls short, raise it. The arrow moves as you change it. Normal also covers crouching and sprinting. Prone follows Normal until you set it. While Normal is set by you, measuring is paused.", MUTED);
+        self.note("While you aim, the speed of your stance is multiplied by the aiming one. With Prone at 50% and Aiming at 40% you turn at 20%. Automatic uses the sensitivities in the game’s settings. A magnifying scope may need less.", MUTED);
+        if self.state["status"]["motion"]["aimToggles"] == true {
+            self.note("Your game switches aiming on and off with each click, so the minimap has to count along. A narrow beam on the map shows that it takes you to be aiming. If that is the wrong way round, press the “Aiming” hotkey. Reloading, changing weapons and using items end the aim, and screenshots correct the rest. Set Aim to Continuous in the game’s controls to avoid this.", MUTED);
+        }
+        if s["liveMove"] != true {
+            self.note("Prone and aiming need movement tracking. The minimap cannot tell either without it.", AMBER);
+        }
+    }
+
+    fn turn_speed(&mut self, label: &str, key: &str, fixed: f64, auto: f64) {
+        let now = if fixed > 0. { fixed } else { auto };
+        let shown = if fixed > 0. {
+            format!("{now:.0}%")
+        } else {
+            format!("{now:.0}% auto")
+        };
+        let [low, high] = crate::tracking::turn_range().map(|v| v as f64);
+        let step = |change: f64| (now + change).clamp(low, high);
+        self.stepper(
+            label,
+            key,
+            (&shown, fixed > 0.),
+            &[
+                ("−10", "much slower", step(-10.)),
+                ("−1", "slower", step(-1.)),
+            ],
+            &[
+                ("+1", "faster", step(1.)),
+                ("+10", "much faster", step(10.)),
+            ],
+        );
+    }
+
+    /// A value between buttons that set it to the given ones.
+    fn stepper(
+        &mut self,
+        label: &str,
+        key: &str,
+        (shown, fixed): (&str, bool),
+        down: &[(&str, &str, f64)],
+        up: &[(&str, &str, f64)],
+    ) {
+        const GAP: f64 = 2.;
+        let button = if down.len() > 1 { 31. } else { 26. };
+        let side = |n: usize| n as f64 * (button + GAP) - GAP;
+        let r = self.labeled_field(label, 74. + side(down.len()) + side(up.len()));
         self.center(
             r.expand(-4.),
-            &shown,
+            shown,
             NORMAL,
-            if fixed > 0. { TEXT } else { MUTED },
+            if fixed { TEXT } else { MUTED },
         );
-        for (x, sign, change, name) in [
-            (r.x0, "−", -0.1, "slower"),
-            (r.x1 - 26., "+", 0.1, "faster"),
-        ] {
-            let next = ((now + change) * 10.).round() / 10.;
-            self.step_button(
-                box_at(x, r.y0, 26., r.height()),
-                sign,
-                &format!("{label}: {name}"),
-                Op::set(key, next.clamp(low, high)),
-            );
+        for (from, steps) in [(r.x0, down), (r.x1 - side(up.len()), up)] {
+            for (i, &(sign, name, value)) in steps.iter().enumerate() {
+                self.step_button(
+                    box_at(from + i as f64 * (button + GAP), r.y0, button, r.height()),
+                    sign,
+                    &format!("{label}: {name}"),
+                    Op::set(key, value),
+                );
+            }
         }
     }
 
@@ -458,6 +529,9 @@ impl Ui<'_> {
         if self.group("Facing & movement", false) {
             self.tracking();
         }
+        if self.group("Turn speed", false) {
+            self.turn_speeds();
+        }
         if self.group("Local walls", false) {
             self.toggle("Use local walls to guide my marker", "liveGeometry");
             self.toggle(
@@ -507,7 +581,7 @@ impl Ui<'_> {
         if self.group("How tracking works", false) {
             self.note("Each screenshot fixes your facing. Between shots the arrow follows horizontal mouse movement. Screenshots calibrate how far each step turns you. The game turns half as far while sprinting and slightly less than half while aiming. A magnifying scope or an interrupted sprint can cause drift until the next shot.", MUTED);
             self.note("Movement uses time spent going forward, back, left, right, sprinting, crouching, prone, walking slowly, jumping and aiming. The dashed ring uses recent errors. The actual position was inside roughly three times out of four. Corrections over 25° or outside the ring appear above with their time and likely cause.", MUTED);
-            self.note("The minimap listens for mouse movement. With the game in front, it also follows the nine movement keys, aim and the drop backpack key if enabled. No other keys are tracked for movement. In two recorded raids, waiting for drift matched the accuracy of a shot every 10 s with 11–39% fewer shots. A minute without a shot typically means a 20 m error. If you tap to sprint, a tap the game ignores can swap walking and sprinting until the next screenshot. Holding a key to sprint avoids this.", MUTED);
+            self.note("The minimap listens for mouse movement. With the game in front, it also follows the nine movement keys, aim and the drop backpack key if enabled. If aiming switches with each click, it follows the keys for reloading, weapons, grenades and quick slots too, because they end it. No other keys are tracked for movement. In two recorded raids, waiting for drift matched the accuracy of a shot every 10 s with 11–39% fewer shots. A minute without a shot typically means a 20 m error. If you tap to sprint, a tap the game ignores can swap walking and sprinting until the next screenshot. Holding a key to sprint avoids this.", MUTED);
         }
     }
 

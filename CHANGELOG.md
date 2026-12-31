@@ -10,6 +10,22 @@
 - After a game update it gets them again.
 - **Settings > Advanced > Local walls** shows how far it is and where the files go.
 
+**Turn speed**
+
+- You can set how fast your arrow turns yourself, separately for normal and prone, under
+  **Settings > Advanced > Turn speed**. A multiplier for aiming applies to both. The arrow moves as
+  you change them.
+
+**Aiming**
+
+- If your game switches aiming with each click, the minimap could take aiming for not aiming and the
+  other way round. Reloading, changing weapons, grenades and quick slots now end the aim on the minimap
+  too, and your screenshots reveal when it is still the wrong way round.
+- When you change your controls in the game, the minimap follows within a few seconds. Before, it
+  needed a restart.
+- Your marker has a narrow beam while the minimap takes you to be aiming. If that is wrong, press
+  `Ctrl+Alt+A`.
+
 **Floor names**
 
 - Fixed the floor name in many buildings. For example, the third storey of a Streets block was called

@@ -356,10 +356,17 @@ fn log_to_session_to_saved_profile() {
         normalize(&mut state);
         assert_eq!(state.as_object().unwrap().len(), want.len());
         for (key, value) in &want {
-            // The recording covers the settings that existed at the time.
+            // The recording covers the settings and hotkeys that existed at the time.
             if let ("settings", Some(settings)) = (key.as_str(), value.as_object()) {
                 for (id, value) in settings {
-                    assert_eq!(&state[key][id], value, "{name}: settings.{id}");
+                    let now = &state[key][id];
+                    if let ("hotkeys", Some(hotkeys)) = (id.as_str(), value.as_object()) {
+                        for (action, value) in hotkeys {
+                            assert_eq!(&now[action], value, "{name}: hotkeys.{action}");
+                        }
+                    } else {
+                        assert_eq!(now, value, "{name}: settings.{id}");
+                    }
                 }
             } else {
                 assert_eq!(&state[key], value, "{name}: {key}");
