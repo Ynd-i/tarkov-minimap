@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.2.1
+## 0.2.2
+
+Version 0.2.1 was never published, so this is everything new since 0.2.0. It is also the first version that
+updates itself.
 
 **Walls by themselves**
 
@@ -38,6 +41,10 @@
 - Outside you see the whole map by default. If you already used the minimap, you keep your setting. Turn off
   **Settings > Preferences > Raid zoom > Zoom in at raid start** to get this.
 - The map glides between the two instead of jumping.
+
+**Raid clock**
+
+- The raid clock changes exactly on the second. Before, it could be up to a second late.
 
 **Exit names or numbers**
 
