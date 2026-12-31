@@ -1,5 +1,3 @@
 node_modules/
 dist/
-# helpers are built from native/ on first start (and fresh by scripts/package.js)
-bin/
 *.lnk

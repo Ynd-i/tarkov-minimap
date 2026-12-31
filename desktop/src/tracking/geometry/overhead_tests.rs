@@ -7,7 +7,6 @@ use crate::tracking::{
         Face,
     },
 };
-use serde_json::json;
 
 // The lip projects five centimetres past the fix. Its underside shares an
 // oppositely wound edge with the front wall (faces 2 and 3 of the cuboid).
@@ -284,30 +283,19 @@ fn decision(mesh: &mut Mesh, steps: [[f64; 2]; 5], photo: bool, y: f64) -> Decis
     ))
 }
 
-fn reference_decisions(cases: &[serde_json::Value]) -> Vec<Decision> {
-    use std::process::{Command, Stdio};
-
-    let mut node = Command::new("node")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/overhead-reference.cjs"
-        ))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    serde_json::to_writer(node.stdin.take().unwrap(), cases).unwrap();
-    let output = node.wait_with_output().unwrap();
-    assert!(output.status.success());
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
 #[test]
-#[ignore = "requires Node.js and the Electron reference sources"]
-fn compare_overhead_with_javascript() {
+fn overhead_decisions_match_the_recorded_reference() {
+    // overhead.json holds the earlier Electron client's decision for every case
+    // below, in order, as an index into its distinct answers.
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        answers: Vec<Decision>,
+        cases: Vec<usize>,
+    }
+    let reference: Reference =
+        serde_json::from_str(include_str!("../../../tests/overhead.json")).unwrap();
     // Compare each first step independently, including ambiguous starts,
     // wrong-facing steps and float32 rounding on a rotated lip.
-    let mut cases = Vec::new();
     let mut actual = Vec::new();
     for angle in [0.0_f64, 0.27, 1.31, 2.77] {
         let (s, c) = angle.sin_cos();
@@ -334,23 +322,15 @@ fn compare_overhead_with_javascript() {
                     if missing {
                         mesh.0.remove(2);
                     }
-                    let faces = mesh
-                        .0
-                        .iter()
-                        .map(|t| t.map(|v| [v.pos.x, v.y, v.pos.z]))
-                        .collect::<Vec<_>>();
                     for (photo, y) in [(false, 0.0), (true, 1.55), (true, 2.0)] {
-                        cases.push(json!({"faces": faces, "steps": steps, "photo": photo, "y": y}));
                         actual.push(decision(&mut mesh, steps, photo, y));
                     }
                 }
             }
         }
     }
-    let expected = reference_decisions(&cases);
-    assert_eq!(expected.len(), cases.len());
-    assert!(expected.iter().flatten().any(|d| d.1));
-    for (i, (rust, js)) in actual.iter().zip(&expected).enumerate() {
-        assert_eq!(rust, js, "case {i}: {}", cases[i]);
+    assert_eq!(actual.len(), reference.cases.len());
+    for (i, (decision, answer)) in actual.iter().zip(&reference.cases).enumerate() {
+        assert_eq!(decision, &reference.answers[*answer], "case {i}");
     }
 }

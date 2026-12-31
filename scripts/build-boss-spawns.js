@@ -5,8 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { cluster, NAMES, apiBosses } = require('../src/bosses');
-const { MODES } = require('../src/data');
+const { cluster, NAMES, apiBosses } = require('./lib/bosses');
 const norm = (s) => String(s || '').trim().toLowerCase();
 
 function build(files) {
@@ -75,7 +74,7 @@ function build(files) {
 async function main() {
   const dir = process.argv[2];
   const out = { source: 'json.tarkov.dev maps', built: new Date().toISOString().slice(0, 10) };
-  for (const mode of MODES) {
+  for (const mode of ['regular', 'pve', 'pvp-season']) {
     let source;
     if (dir) source = JSON.parse(fs.readFileSync(path.join(dir, mode + '-maps.json'), 'utf8'));
     else {

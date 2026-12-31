@@ -7,7 +7,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Worker, isMainThread, workerData, parentPort } = require('node:worker_threads');
 const { CELL, GLOBAL, MIN_CELL, MAX_CELL, HEADER, HASH, PAGE, ID_PAGE, MAX_CELLS, MAX_IDS,
-  hash, cellKey, paths, read, source, layout } = require('../../src/tgeo-index').format;
+  hash, cellKey, paths, read, source, layout } = require('./lib/tgeo-index').format;
 
 function build(fd, info) {
   const { vertices, triangles, mtime } = info;
@@ -121,7 +121,7 @@ function runWorker(root, preset, expected) {
   });
 }
 
-const usage = 'Usage: node scripts/lab/index-tgeo.js [import-dir] [--map preset ...] [--jobs 1-4]';
+const usage = 'Usage: npm run geometry:index -- [import-dir] [--map preset ...] [--jobs 1-4]';
 async function main(args) {
   const requested = new Set();
   let dir, jobs = 2;
@@ -134,7 +134,7 @@ async function main(args) {
     else dir = arg;
   }
   if (!Number.isInteger(jobs) || jobs < 1 || jobs > 4) throw new Error(usage);
-  const root = dir ? path.resolve(dir) : path.resolve(__dirname, '../../dist/lab/import');
+  const root = dir ? path.resolve(dir) : path.resolve(__dirname, '../dist/lab/import');
   const file = path.join(root, 'manifest.json');
   if (fs.statSync(file).size > 16 * 1024 * 1024) throw new Error('TGEO manifest exceeds 16 MiB');
   const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));

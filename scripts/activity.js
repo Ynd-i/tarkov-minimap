@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { listFolders, tsOf } = require('../src/logs.js');
+const { listFolders, tsOf } = require('./lib/logs.js');
 
 const usage = 'Usage: node scripts/activity.js [Logs-directory] [--once] [--logs-only]\n       node scripts/activity.js --packets';
 

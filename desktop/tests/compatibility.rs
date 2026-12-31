@@ -1,12 +1,12 @@
-//! Offline compatibility checks. With Node installed, run the original Electron
-//! session logic too: cargo test --test compatibility -- --ignored
-//! Set TARKOV_TEST_MAPDATA to a public map cache to compare its variants as well.
+//! Plays a raid's logs, screenshots and edits through the session and compares
+//! every checkpoint with session.json: the answers the earlier Electron client
+//! gave to the same sequence. Each entry lists what changed since the previous
+//! one. Times are "@" plus milliseconds since the start of the fixture.
 use chrono::{Local, TimeZone};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use tarkov_minimap::{
     content::exits::visible,
     ingest::{LogWatcher, Photo},
@@ -28,22 +28,15 @@ fn at(second: i64) -> i64 {
         + second * 1000
 }
 
-fn fixture(root: &Path, cache: Option<&Path>) {
+fn fixture(root: &Path) {
     fs::create_dir_all(root.join(FOLDER)).unwrap();
     let dir = root.join("mapdata");
-    let mut settings = json!({
+    let settings = json!({
         "raidView":160, "show":{"future":true}, "manualMap":"removed", "liveGeometry":false,
         "exitRead":false, "zoom":{"factory":1.25}, "renderOnCpu":false,
         "walkSpeed":0, "sprintSpeed":0,
         "autoZoom":true, "zoomOnStart":true, "outdoorZoom":true, "zoomOnEnd":false, "autoShotKey":""
     });
-    if let Some(cache) = cache {
-        fs::create_dir(&dir).unwrap();
-        for file in ["mapdefs.json", "meta.json", "dataset_regular.json"] {
-            fs::copy(cache.join(file), dir.join(file)).unwrap();
-        }
-        settings["language"] = read_json(&dir.join("meta.json")).unwrap()["lang"].clone();
-    }
     write_json(&root.join("settings.json"), &settings).unwrap();
     let mut quests = json!({"future":{"untouched":true}});
     for field in [
@@ -57,9 +50,6 @@ fn fixture(root: &Path, cache: Option<&Path>) {
         quests[field] = json!({"Regular":{}, "Pve":{}, "PvpSeason":{}});
     }
     write_json(&root.join("quests.json"), &quests).unwrap();
-    if cache.is_some() {
-        return;
-    }
     let ts = "2026-01-15 12:00:00.000|1|Info|application|";
     fs::write(
         root.join(FOLDER).join("test application.log"),
@@ -110,14 +100,11 @@ fn boot(root: &Path) -> (Session, LogWatcher) {
     (app, logs)
 }
 
-// The same sequence goes to both runtimes. Only the observations and user
-// actions are shared. Each side parses its own files and saves its own profile.
 struct Run {
     root: PathBuf,
-    cache: Option<PathBuf>,
     app: Session,
     logs: LogWatcher,
-    steps: Vec<Value>,
+    seen: Vec<(String, Value)>,
     now: i64,
 }
 
@@ -128,17 +115,16 @@ impl Drop for Run {
 }
 
 impl Run {
-    fn new(name: &str, cache: Option<PathBuf>) -> Self {
+    fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!("mm-compat-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        fixture(&root, cache.as_deref());
+        fixture(&root);
         let (app, logs) = boot(&root);
         Self {
             root,
-            cache,
             app,
             logs,
-            steps: vec![],
+            seen: vec![],
             now: at(0),
         }
     }
@@ -149,12 +135,11 @@ impl Run {
         fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.root.join(&file))
+            .open(self.root.join(file))
             .unwrap()
             .write_all(line.as_bytes())
             .unwrap();
         self.now = self.now.max(at(second));
-        self.steps.push(json!(["log", file, line, self.now]));
         for event in self.logs.poll() {
             self.app.event(event, self.now);
         }
@@ -180,13 +165,11 @@ impl Run {
         self.now = self.now.max(t);
         self.app
             .photo(Photo::parse(&file, t).unwrap(), false, self.now);
-        self.steps.push(json!(["photo", file, t, self.now]));
     }
 
     fn edit(&mut self, second: i64, action: &str, id: &str, value: Value) {
         let t = at(second);
         self.now = t;
-        self.steps.push(json!(["edit", action, id, value, t]));
         match action {
             "set" => assert!(self.app.set(id, value)),
             "select-map" => assert!(self.app.select(Some(id))),
@@ -199,7 +182,6 @@ impl Run {
     fn restart(&mut self) {
         self.app.flush();
         (self.app, self.logs) = boot(&self.root);
-        self.steps.push(json!(["restart"]));
     }
 
     fn check(&mut self, name: &str) {
@@ -223,20 +205,7 @@ impl Run {
         for k in ["name", "bosses", "spawns", "extracts", "transits"] {
             state[k] = ui["bundle"][k].clone();
         }
-        self.steps.push(json!(["check", name, state]));
-    }
-
-    fn compare(&self) {
-        let root = self.root.join("reference");
-        fixture(&root, self.cache.as_deref());
-        let mut node = Command::new("node")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference.cjs"))
-            .arg(root)
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("offline comparison requires Node");
-        serde_json::to_writer(node.stdin.take().unwrap(), &self.steps).unwrap();
-        assert!(node.wait().unwrap().success());
+        self.seen.push((name.into(), state));
     }
 }
 
@@ -342,72 +311,66 @@ fn play(run: &mut Run) {
     let cached_map = run.app.ui["bundle"].clone();
     run.edit(21, "set", "language", json!("en"));
     run.restart();
-    // Deliberate difference: Electron loses the map on this restart. Native
-    // retains the saved names while the selected language is unavailable.
+    // Keep the saved names while the selected language is unavailable.
     run.app.sync(true);
     assert_eq!(run.app.ui["status"]["requestedLang"], "en");
     assert_eq!(run.app.data.lang, "es");
     assert_eq!(run.app.detected["apiMapId"], "night");
     assert_eq!(run.app.ui["bundle"], cached_map);
-    run.steps
-        .push(json!(["uncached-language", run.app.profile.settings]));
     run.edit(22, "set", "language", json!("auto"));
     run.restart();
     run.check("original cache restored");
     assert_eq!(run.app.detected["apiMapId"], "night");
 }
 
-#[test]
-fn log_to_session_to_saved_profile() {
-    play(&mut Run::new("native", None));
+/// Write times relative to the fixture, so that the time zone does not matter,
+/// and whole numbers as JavaScript does: 1 rather than 1.0.
+fn normalize(value: &mut Value) {
+    match value {
+        Value::Array(list) => list.iter_mut().for_each(normalize),
+        Value::Object(map) => map.values_mut().for_each(normalize),
+        _ => {
+            if let Some(n) = value.as_f64().filter(|n| n.fract() == 0.0) {
+                let t = n as i64 - at(0);
+                *value = if t.abs() < 86_400_000 {
+                    format!("@{t}").into()
+                } else {
+                    (n as i64).into()
+                };
+            }
+        }
+    }
 }
 
 #[test]
-#[ignore = "requires Node to run the original desktop session offline"]
-fn compare_with_javascript() {
-    let mut run = Run::new("node", None);
+fn log_to_session_to_saved_profile() {
+    let mut run = Run::new("native");
     play(&mut run);
-    run.compare();
-    if let Some(cache) = std::env::var_os("TARKOV_TEST_MAPDATA") {
-        let mut run = Run::new("maps", Some(cache.into()));
-        let ds = run.app.data.dataset("regular").expect("public map data");
-        let maps = ds.maps.as_object().unwrap().clone();
-        let tasks = run.app.data.quest_index("regular");
-        for (i, map) in maps.values().enumerate() {
-            let second = i as i64;
-            let name = map["nameId"].as_str().unwrap();
-            run.application(
-                second,
-                &format!("scene preset path: {}", map["scenePath"].as_str().unwrap()),
-            );
-            run.application(
-                second,
-                &format!("TRACE-NetworkGameCreate Profileid: {PROFILE} Location: {name}"),
-            );
-            run.application(second, "GameStarted:1");
-            let key = run.app.map_key();
-            if let Some(task) = tasks
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["maps"][0] == key)
-            {
-                run.edit(
-                    second,
-                    "quest-active",
-                    task["id"].as_str().unwrap(),
-                    json!(true),
-                );
+    let expected: Vec<(String, serde_json::Map<String, Value>)> =
+        serde_json::from_str(include_str!("session.json")).unwrap();
+    assert_eq!(run.seen.len(), expected.len());
+    let mut want = serde_json::Map::new();
+    for ((name, mut state), (label, changes)) in run.seen.drain(..).zip(expected) {
+        assert_eq!(name, label);
+        want.extend(changes);
+        normalize(&mut state);
+        assert_eq!(state.as_object().unwrap().len(), want.len());
+        for (key, value) in &want {
+            // The recording covers the settings that existed at the time.
+            if let ("settings", Some(settings)) = (key.as_str(), value.as_object()) {
+                for (id, value) in settings {
+                    assert_eq!(&state[key][id], value, "{name}: settings.{id}");
+                }
+            } else {
+                assert_eq!(&state[key], value, "{name}: {key}");
             }
-            run.check(name);
         }
-        run.compare();
     }
 }
 
 #[test]
 fn replacing_a_quest_also_retires_saved_corrections() {
-    let mut run = Run::new("wipe", None);
+    let mut run = Run::new("wipe");
     run.chat(1, 10, "first");
     run.edit(2, "quest-active", TASK, json!(false));
     run.edit(2, "objective-done", "plant", json!(true));

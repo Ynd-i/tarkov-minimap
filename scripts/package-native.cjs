@@ -1,6 +1,6 @@
 'use strict';
-// npm start and npm run package use the native app on Windows.
-// For cross builds, use npm run package:native -- --target x86_64-pc-windows-gnu.
+// Runs or packages the Windows app. For cross builds, use
+// npm run package -- --target x86_64-pc-windows-gnu.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -11,20 +11,16 @@ const windows = process.platform === 'win32';
 const cargo = ['--release', '--manifest-path', 'desktop/Cargo.toml', '--bin', pkg.name];
 const args = process.argv.slice(2);
 
-if (args[0] === 'start' || args[0] === 'start:native') {
-  const native = args.shift() === 'start:native' || windows;
-  const result = native
-    ? spawnSync('cargo', ['run', ...cargo, '--', ...args], {
-        cwd: root, stdio: 'inherit',
-        env: { ...process.env, TARKOV_MINIMAP_SOURCE_GEOMETRY: path.join(root, 'dist', 'lab', 'import') },
-      })
-    : spawnSync(require('electron'), ['.', ...args], { cwd: root, stdio: 'inherit' });
+const command = args.shift();
+
+if (command === 'start') {
+  const result = spawnSync('cargo', ['run', ...cargo, '--', ...args], {
+    cwd: root, stdio: 'inherit',
+    env: { ...process.env, TARKOV_MINIMAP_SOURCE_GEOMETRY: path.join(root, 'dist', 'lab', 'import') },
+  });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
-} else if (args[0] === 'package' && !windows) {
-  require('./package.js');
 } else {
-  if (args[0] === 'package') args.shift();
   const exe = build(args.filter((arg) => arg !== '--no-zip'));
   stage(exe, !args.includes('--no-zip'));
 }
@@ -48,7 +44,7 @@ function build(options) {
 
 function stage(exe, zip) {
   const dist = path.join(root, 'dist');
-  const name = pkg.productName + ' Native ' + pkg.version;
+  const name = pkg.productName + ' ' + pkg.version;
   const out = path.join(dist, name);
   const binary = pkg.productName + '.exe';
   fs.mkdirSync(out, { recursive: true });

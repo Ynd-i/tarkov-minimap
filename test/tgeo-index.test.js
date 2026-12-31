@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { openIndex } = require('../src/tgeo-index');
-const { buildIndex } = require('../scripts/lab/index-tgeo');
+const { openIndex } = require('../scripts/lib/tgeo-index');
+const { buildIndex } = require('../scripts/index-geometry');
 
 function fixture(t, points = [[0, 0, 0], [1, 0, 0], [0, 0, 1]], faces = [[0, 1, 2]]) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tgeo index '));
@@ -59,21 +59,6 @@ test('matches a full X/Z scan including cell edges, all heights, slopes and very
   }
   reader.close();
   assert.throws(() => reader.queryFaces(0, 0, 0, () => {}), /closed/);
-});
-
-test('the lab scores wall contact at the same precision as an indexed TGEO', t => {
-  const { trials, runTrial } = require('../scripts/lab/guidance-check');
-  const trial = trials.find(row => row.name === 'wall' && row.fixMs === 1000);
-  const { root, open } = fixture(t, [
-    [-40, 0, -40], [-40, 0, 40], [40, 0, 40], [40, 0, -40],
-    [-40, 0, 2.4], [-40, 2, 2.4], [40, 2, 2.4], [40, 0, 2.4],
-  ], [[0, 1, 2], [2, 3, 0], [4, 5, 6], [6, 7, 4]]);
-  buildIndex(root, 'yard');
-  const reader = open();
-  const indexed = runTrial(trial, reader);
-  reader.close();
-  assert.ok(indexed.summary.contacts > 0);
-  assert.deepEqual(runTrial(trial).checks, indexed.checks);
 });
 
 test('walks multiple pages of IDs, distant vertices and the final short page without reading unrelated pages', t => {
@@ -177,7 +162,7 @@ test('CLI indexes complete and partial maps, skips absent maps and reports misma
   fs.copyFileSync(map, path.join(root, 'maps/yard-alt.bin'));
   const invoke = (...args) => {
     fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify(manifest));
-    return spawnSync(process.execPath, [require.resolve('../scripts/lab/index-tgeo'), root, ...args], { encoding: 'utf8' });
+    return spawnSync(process.execPath, [require.resolve('../scripts/index-geometry'), root, ...args], { encoding: 'utf8' });
   };
   const result = invoke('--jobs', '2');
   assert.equal(result.status, 0, result.stderr);

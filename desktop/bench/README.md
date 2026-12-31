@@ -338,15 +338,11 @@ four settings tabs, zoom while a panel is open, manual screenshot selection, who
 size of the player at two zoom levels in a 240 × 240 window.
 
 From the repository root, `cargo test --locked --manifest-path desktop/Cargo.toml`
-runs the portable tests plus platform tests on Windows. The separate
-`cargo test --locked --manifest-path desktop/Cargo.toml --test compatibility -- --ignored`
-uses Node.js to replay the same session through the original Electron handlers.
-Set `TARKOV_TEST_MAPDATA` to the clean public map cache to include map variants.
-For a separate Electron revision, set `TARKOV_TEST_ELECTRON_ROOT` to a trusted
-local checkout of that revision before running the compatibility test.
-Run `cargo test --locked --manifest-path desktop/Cargo.toml --lib compare_overhead_with_javascript -- --ignored`
-to check 864 combinations of camera height, ledge shape, edge continuity and
-orientation against the 0.1.8 JavaScript tracking functions.
+runs the portable tests plus platform tests on Windows. Two of them compare the
+app with answers recorded from the Electron client before it was removed:
+`desktop/tests/session.json` for a whole session and `desktop/tests/overhead.json`
+for 864 combinations of camera height, ledge shape, edge continuity and
+orientation.
 
 ## Regression checks
 

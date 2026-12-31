@@ -8,7 +8,7 @@ Geometry Exporter for Windows x64
 3. Leave the console open through the final ZIP verification. Large maps
    may use several GB of temporary storage and memory. Each map runs in
    its own process. You can use --map to retry individual maps.
-4. Bring back only Exports\Tarkov-geometry-*.zip for the local tracking lab.
+4. Bring back only Exports\Tarkov-geometry-*.zip for the minimap.
    Keep the ZIP private. It contains numerical collision data and a report.
    Even if a map fails, keep the ZIP for the report in manifest.json.
 
