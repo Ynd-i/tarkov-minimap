@@ -52,7 +52,12 @@ impl App<'_> {
             }
             "language" => self.refresh(true),
             "autoShot" | "autoShotKey" => self.refresh_binding(),
-            "liveFacing" | "liveMove" | "packMark" | "exitRead" => self.controls(),
+            "liveMove" => {
+                self.controls();
+                self.watch_walls();
+            }
+            "liveGeometry" => self.watch_walls(),
+            "liveFacing" | "packMark" | "exitRead" => self.controls(),
             k if k.starts_with("hotkeys.") => self.hotkeys(),
             _ => {}
         }
@@ -104,7 +109,7 @@ impl App<'_> {
         let (field, title, base) = match kind.trim_end_matches("-default") {
             "geometry" => (
                 "geometryDir",
-                "Choose the indexed geometry folder",
+                "Choose where to keep the walls",
                 s["geometry"]["root"].as_str().map(PathBuf::from),
             ),
             "controls" => (
@@ -139,25 +144,14 @@ impl App<'_> {
                 );
                 return;
             }
-            if kind == "geometry" && tracking::catalog(&dir).is_none() {
-                self.notify(
-                    "Choose the indexed geometry folder with manifest.json, maps and index.",
-                    6000,
-                );
-                return;
-            }
             json!(dir)
         };
         self.session.profile.settings[field] = next;
         self.session.save_settings();
         match field {
             "geometryDir" => {
-                self.session
-                    .tracker
-                    .reload_geometry(&self.session.profile.settings);
-                self.session.ui["wallLayer"] = Value::Null;
-                self.view.set_walls(&Value::Null);
-                self.plans.clear();
+                self.reload_walls();
+                self.watch_walls();
             }
             "controlsDir" => self.controls(),
             "screenshotsDir" => self.start_screens(),
@@ -228,6 +222,8 @@ impl App<'_> {
                 self.report_refresh = true;
                 self.refresh(true);
             }
+            "checkUpdate" => self.check_update(),
+            "installUpdate" => self.install_update(),
             "rescanLogs" if !self.rescan => self.rescan_logs(),
             "party" => {
                 if self.options.offline {

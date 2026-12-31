@@ -1,9 +1,11 @@
-use super::background::{Files, Inspection};
+use super::background::{Files, Inspection, Wanted};
 use super::*;
 use crate::{
     ocr,
     tracking::{read_controls, Controls},
 };
+
+const UPDATE_EVERY: i64 = 6 * 3_600_000;
 
 impl App<'_> {
     pub(super) fn refresh(&mut self, update: bool) {
@@ -119,7 +121,64 @@ impl App<'_> {
                 }
             }
             Files::Photo(photo) => self.session.photo(photo, false, t),
+            Files::Preparing(done, total) => {
+                self.session.ui["status"]["wallSetup"] = json!({"done":done,"total":total});
+            }
+            Files::Walls(ready) => {
+                self.session.ui["status"]["wallSetup"] = Value::Null;
+                if let Some(count) = ready {
+                    self.session.ui["status"]["wallError"] = Value::Null;
+                    self.reload_walls();
+                    if count > 0 {
+                        self.notify("Walls loaded".to_owned(), 3000);
+                    }
+                }
+            }
+            Files::Reading(map, done, total) => {
+                self.session.ui["status"]["wallSetup"] =
+                    json!({"map":map,"done":done,"total":total});
+            }
+            Files::Unreadable(map, unknown) => {
+                self.session.ui["status"]["wallSetup"] = Value::Null;
+                self.session.ui["status"]["wallError"] = json!({"map":map,"unknown":unknown});
+            }
         }
+    }
+
+    /// Follow the folders that can hold walls while they are switched on.
+    pub(super) fn watch_walls(&mut self) {
+        self.session.ui["status"]["wallSetup"] = Value::Null;
+        self.walls =
+            self.session.tracker.wall_folders().map(|folders| {
+                Watcher::walls(self.window.wake(), folders, self.wall_target.clone())
+            });
+    }
+
+    /// Get walls for the map of the raid first, then for the one on screen.
+    pub(super) fn want_walls(&mut self) {
+        let status = &self.session.ui["status"];
+        let logs = status["paths"]["logs"].as_str().map(Path::new);
+        let mut maps = vec![];
+        let shown = self.session.map_key();
+        for map in [self.session.detected["preset"].as_str(), Some(shown)] {
+            maps.extend(map.filter(|m| !m.is_empty()).map(str::to_owned));
+        }
+        maps.dedup();
+        let game = logs.and_then(crate::extract::data_folder);
+        let mut target = self.wall_target.lock().unwrap();
+        let wanted = Wanted { game, maps };
+        if *target != wanted {
+            *target = wanted;
+        }
+    }
+
+    pub(super) fn reload_walls(&mut self) {
+        self.session
+            .tracker
+            .reload_geometry(&self.session.profile.settings);
+        self.session.ui["wallLayer"] = Value::Null;
+        self.view.set_walls(&Value::Null);
+        self.plans.clear();
     }
 
     fn panel_identity(&self) -> Value {
@@ -294,6 +353,97 @@ impl App<'_> {
         self.redraw |= self.panels.open() == Some(Panel::Settings);
     }
 
+    /// Say how the last update went, and clean up after it.
+    pub(super) fn updated(&mut self) {
+        let Some(exe) = &self.program else {
+            self.session.ui["status"]["update"] = json!({"state":"off"});
+            return;
+        };
+        update::tidy(exe);
+        let version = env!("CARGO_PKG_VERSION");
+        if let Some(failed) = self.options.get("update-failed") {
+            let error = format!("Version {failed} did not start, so you still have {version}.");
+            self.session.ui["status"]["update"] = json!({"state":"failed","error":error});
+            self.notify(error, 8000);
+        } else if self.options.has("updated") {
+            self.session.ui["status"]["update"] = json!({"state":"current"});
+            self.notify(format!("Updated to version {version}"), 6000);
+        } else {
+            return;
+        }
+        // Whatever the release contains, it can't restart the app in a loop.
+        self.timers.update = ticks() + UPDATE_EVERY;
+    }
+
+    pub(super) fn check_update(&mut self) {
+        let status = &mut self.session.ui["status"]["update"];
+        let Some(exe) = self
+            .program
+            .clone()
+            .filter(|_| status["state"] != "checking")
+        else {
+            return;
+        };
+        *status = json!({"state":"checking"});
+        self.update = None;
+        self.timers.update = ticks() + UPDATE_EVERY;
+        background::find_update(exe, self.jobs.post.clone());
+        self.redraw |= self.panels.open() == Some(Panel::Settings);
+    }
+
+    fn update_result(&mut self, result: Result<Option<update::Update>, String>) {
+        self.session.ui["status"]["update"] = match &result {
+            Ok(Some(update)) => json!({"state":"ready","version":update.version}),
+            Ok(None) => json!({"state":"current"}),
+            Err(error) => {
+                self.timers.update = ticks() + 1_800_000;
+                json!({"state":"failed","error":error})
+            }
+        };
+        self.update = result.ok().flatten();
+        self.redraw |= self.panels.open() == Some(Panel::Settings);
+    }
+
+    /// Close this version and start the new one.
+    pub(super) fn install_update(&mut self) {
+        if let Some(update) = self.update.take() {
+            self.restart = Some(Restart {
+                update,
+                visible: self.window.visible(),
+            });
+            self.quit = true;
+        }
+    }
+
+    /// From the loading screen to the end of the raid. A raid that never
+    /// starts, such as cancelled matching, stops counting after a while.
+    fn raiding(&self) -> bool {
+        let raid = &self.session.raid;
+        let loading = raid.data["sceneT"].as_i64().unwrap_or_default() + 900_000;
+        raid.started() || raid.data["startT"].is_null() && now() < loading
+    }
+
+    /// Update between raids, and never while the player is using the window.
+    fn update_tick(&mut self, t: i64) {
+        if self.session.profile.settings["autoUpdate"] != true
+            || self.session.ui["ready"] != true
+            || self.raiding()
+        {
+            return;
+        }
+        if self.update.is_some() {
+            let busy = self.panels.open().is_some()
+                || self.pointer.map_down
+                || self.pressed.is_some()
+                || self.refreshing;
+            if !busy {
+                self.install_update();
+            }
+        } else if self.program.is_some() && t >= self.timers.update {
+            self.check_update();
+        }
+    }
+
     fn results(&mut self, t: i64) {
         let mut changed = false;
         while let Ok(event) = self.logs.read.try_recv() {
@@ -301,6 +451,10 @@ impl App<'_> {
             changed = true;
         }
         while let Some(event) = self.screens.as_ref().and_then(|w| w.read.try_recv().ok()) {
+            self.files(event, t);
+            changed = true;
+        }
+        while let Some(event) = self.walls.as_ref().and_then(|w| w.read.try_recv().ok()) {
             self.files(event, t);
             changed = true;
         }
@@ -377,6 +531,7 @@ impl App<'_> {
                     self.attach_drawings(t);
                 }
                 Background::Plan(result) => self.plan_result(result),
+                Background::Update(result) => self.update_result(result),
                 Background::Offline { tiles, done } => {
                     self.prefetching = false;
                     self.session.ui["status"]["offline"] = json!({"tiles":tiles,"done":done})
@@ -571,6 +726,7 @@ impl App<'_> {
             }
             self.redraw |= self.session.update_walls(&mut self.view);
             self.floor_plan();
+            self.want_walls();
         }
         if t >= self.timers.clock {
             self.timers.clock = t + 1000;
@@ -614,6 +770,7 @@ impl App<'_> {
                 self.refresh(true);
             }
         }
+        self.update_tick(t);
         if self.notice.as_ref().is_some_and(|(_, due)| t >= *due) {
             self.notice = None;
             self.redraw = true;

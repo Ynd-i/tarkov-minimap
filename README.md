@@ -22,8 +22,9 @@ It follows the map, the raid and PvP, PvE or seasonal mode by itself. You need n
 
 ## Is it safe to use?
 
-The minimap reads two things the game writes to your disk: the **file names of screenshots**, which
-contain your coordinates, and the game's **text logs**. While Tarkov is in front it also listens to
+The minimap reads three things on your disk: the **file names of screenshots**, which contain your
+coordinates, the game's **text logs**, and the game's **map files**, for the walls. You can switch the walls
+off under **Settings > Advanced > Local walls**. While Tarkov is in front it also listens to
 sideways mouse movement and to a few game keys, such as movement, aim and "drop backpack". It doesn't
 read the game's memory, inject anything or change game files, and it never shows enemies.
 
@@ -46,8 +47,12 @@ The EXE isn't signed, so Windows may show "Windows protected your PC". Every rel
 [built on GitHub](https://github.com/Ynd-i/tarkov-minimap/actions) from the source you see here, and
 its page lists the ZIP's SHA-256.
 
-**To update,** quit the old version from its tray icon and open the new one. Your settings and quest
-progress stay in `%APPDATA%\Tarkov Minimap`.
+**Updates install by themselves.** The minimap asks GitHub for a new version when it starts and every six
+hours. It checks the download against the SHA-256 on GitHub, then replaces its own EXE and opens again. It
+never does this during a raid. You can turn it off or check yourself under
+**Settings > Preferences > Updates**. Your settings and quest progress stay in `%APPDATA%\Tarkov Minimap`.
+
+Version 0.2.0 and older can't do this. Quit them from the tray icon and open the new version once.
 
 **To uninstall,** turn off **Settings > Preferences > Startup > Start with Windows** if you use it. Then
 delete the app's folder and `%APPDATA%\Tarkov Minimap`.
@@ -67,6 +72,10 @@ Between screenshots your position is an estimate. In recorded raids it was typic
 
 For the best results, set **Sprint** to **Continuous** (hold) in the game's control settings. If you
 tap to sprint, the minimap can mistake walking for sprinting until the next screenshot.
+
+Your marker stops at walls. The minimap gets them from your own game files the first time you play or open
+a map, which usually takes less than a minute. You don't have to do anything, and the game can keep
+running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/docs/local-walls.md)
 
 ## Everyday use
 
@@ -118,8 +127,9 @@ so look before you shoot.
 | Screenshots don't move the marker | Use the game's screenshot key, not another program's. Check the folder under **Settings > Advanced > Screenshots**. |
 | The exit numbers aren't read | Windows needs a language with text recognition. English has it. You can also set PMC numbers under **Quests > Exits**. |
 | The map hides behind the game | Set Tarkov to **Borderless**. |
-| The marker walks through walls | [Load the walls from your own game files](https://github.com/Ynd-i/tarkov-minimap/blob/main/docs/local-walls.md). This is optional and takes some setup. |
+| The marker walks through walls | **Settings > Advanced > Local walls** shows whether the walls of this map are loaded. The minimap needs the right game folder under **Settings > Advanced > Game logs**. |
 | The game needs more GPU time | **Settings > UI > Window > Render the map on the CPU** |
+| It doesn't update | Look under **Settings > Preferences > Updates**. The minimap has to be in a folder it can write to, so not in `Program Files`. |
 | A friend is missing | Both of you need the same code, the same map and one screenshot after spawning. |
 
 Still stuck? [Open an issue](https://github.com/Ynd-i/tarkov-minimap/issues). Never post your invitation

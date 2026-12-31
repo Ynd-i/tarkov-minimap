@@ -1,14 +1,13 @@
 {
   "name": "tarkov-minimap",
   "productName": "Tarkov Minimap",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Floating minimap for Escape from Tarkov driven by screenshot filenames and game logs",
   "private": true,
   "scripts": {
     "start": "node scripts/package-native.cjs start",
     "package": "node scripts/package-native.cjs package",
-    "test": "node --test test/build-data.test.js test/tgeo-index.test.js desktop/bench/benchmark.test.cjs",
-    "geometry:index": "node scripts/index-geometry.js"
+    "test": "node --test test/build-data.test.js desktop/bench/benchmark.test.cjs"
   },
   "engines": {
     "node": ">=20"

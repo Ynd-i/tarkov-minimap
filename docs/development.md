@@ -54,17 +54,29 @@ push and pull request, and keeps the ZIP on the run's page. A version tag also p
 
 The workflow stops if the tag, the two versions or the changelog don't match.
 
+**A release reaches players by itself.** From 0.2.1 on, every running minimap installs the latest release
+within about six hours, so try the ZIP before you push the tag. Drafts and pre-releases are ignored. To
+withdraw a bad release, mark it as a pre-release. That stops new installs, but players who already have it
+need a higher version.
+
+[`update.rs`](../desktop/src/platform/update.rs) looks for `Tarkov-Minimap-<version>.zip` in the release and
+`Tarkov Minimap.exe` in the ZIP, so keep those names. It only accepts a download that matches the SHA-256
+GitHub lists for it. That protects against a damaged download, not against someone who can publish releases
+in this repository. Builds that Cargo names `tarkov-minimap.exe`, such as `npm start`, never update
+themselves.
+
 ## Replay recorded raids
 
 This runs the app's own tracker on recorded keys, mouse movement and screenshots, and compares each
 estimate with the next real position. The app doesn't record raids, so this only works with recordings
 you already have. The folder needs `recordings/<session>/trace.log`, `accuracy.jsonl`, `settings.json`
-and a `sessions.json` that maps each recording to its export, for example
-`{"test-run":"factory-night"}`. You also need an [indexed export](local-walls.md).
+and a `sessions.json` that names the map of each recording, for example
+`{"test-run":"factory-night"}`. You also need the [walls](local-walls.md) of those
+maps, after the minimap has prepared them.
 
 ```powershell
 $env:MINIMAP_REPLAY = 'C:\path\to\recordings-folder'
-$env:MINIMAP_GEOMETRY = 'C:\path\to\export'
+$env:MINIMAP_GEOMETRY = "$env:APPDATA\Tarkov Minimap\geometry"
 cargo test --release --lib --manifest-path desktop/Cargo.toml -- --ignored --nocapture recorded_raids
 ```
 

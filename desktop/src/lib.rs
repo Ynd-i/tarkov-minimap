@@ -1,6 +1,7 @@
 #![recursion_limit = "512"]
 
 pub mod content;
+pub mod extract;
 pub mod imagery;
 pub mod ingest;
 pub mod layout;

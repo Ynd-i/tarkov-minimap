@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.1
+
+**Walls by themselves**
+
+- Your marker now stops at walls without any setup. The minimap gets the walls of the map you play or
+  open from your own game files, in the background and while the game is running. The buildings and rooms
+  on the map come with them.
+- After a game update it gets them again.
+- **Settings > Advanced > Local walls** shows how far it is and where the files go.
+
+**Floor names**
+
+- Fixed the floor name in many buildings. For example, the third storey of a Streets block was called
+  Ground.
+
+**Updates by itself**
+
+- The minimap installs new versions from GitHub between raids and opens again where it was. If a new
+  version can't start, it goes back to the one you had.
+- You can turn this off or check yourself under **Settings > Preferences > Updates**.
+
 ## 0.2.0
 
 The app is rewritten in Rust and no longer contains a browser. It keeps your settings and quest

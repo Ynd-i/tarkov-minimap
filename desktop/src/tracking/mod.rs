@@ -6,6 +6,7 @@ mod floorplan;
 #[cfg_attr(not(test), allow(dead_code))]
 mod geometry;
 mod learning;
+mod library;
 #[cfg_attr(not(test), allow(dead_code))]
 mod low_prop;
 mod motion;
@@ -22,15 +23,16 @@ pub use controls::{
 pub use facing::{quat_of_yaw, yaw_of, Turn, SHOT_LAG_MS};
 pub use floorplan::{floorplan, source as floorplan_source, Floor, VERSION as FLOORPLAN_VERSION};
 pub use learning::speed_range;
+pub use library::Library;
 pub use motion::{Check, Estimate, Parts};
 pub use track::{extend_trail, Leg, Point};
-pub use walls::{catalog, event_base, preset_for, Catalog, MapRow, WallLayer};
+pub use walls::{bundle_for, catalog, event_base, preset_for, Catalog, MapRow, WallLayer};
 
 use diagnostics::Diagnostics;
 use motion::Motion;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use track::{Look, Track};
 use walls::Walls;
 
@@ -162,6 +164,12 @@ impl Tracker {
     /// Explicit folder selection also retries a repaired export at the same path.
     pub fn reload_geometry(&mut self, settings: &Value) {
         self.motion.configure_geometry(settings, true);
+    }
+
+    /// The folders that can hold an export, or none while walls are off.
+    pub fn wall_folders(&self) -> Option<Vec<PathBuf>> {
+        let walls = &self.motion.walls;
+        walls.enabled().then(|| walls.sources().to_vec())
     }
 
     pub fn set_controls(&mut self, controls: &Controls) {

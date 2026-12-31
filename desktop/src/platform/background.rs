@@ -1,9 +1,13 @@
 //! Blocking file scans, image recognition, and reference downloads stay off
 //! the window thread. Each watcher owns its own receiver, so changing a folder
 //! also retires any old results still in transit.
-use super::{now, system, ticks};
+use super::{
+    now, system, ticks,
+    update::{self, Update},
+};
 use crate::{
     content::{update_plan, DataStore},
+    extract,
     imagery::{
         scene::{offline_jobs, Wake},
         tiles::Cache,
@@ -11,14 +15,16 @@ use crate::{
     },
     ingest::{LogWatcher, Photo, Photos},
     ocr,
+    tracking::Library,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, SyncSender},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant, SystemTime};
 
@@ -74,7 +80,24 @@ pub(super) enum Files {
         latest: Option<Photo>,
     },
     Photo(Photo),
+    /// Walls being prepared, as maps done and maps to do.
+    Preparing(usize, usize),
+    /// Finished looking. Holds the number of maps if there is something to load.
+    Walls(Option<usize>),
+    /// The walls of a map being read from the game, as scenes done and in all.
+    Reading(String, usize, usize),
+    /// A map without readable walls, and whether its format is unknown.
+    Unreadable(String, bool),
 }
+
+/// The game's folder and the maps that need walls, the most important first.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Wanted {
+    pub game: Option<PathBuf>,
+    pub maps: Vec<String>,
+}
+
+pub(super) type Target = Arc<Mutex<Wanted>>;
 
 pub(super) struct Watcher {
     pub read: Receiver<Files>,
@@ -149,6 +172,61 @@ impl Watcher {
         })
     }
 
+    /// Get the walls of the maps in `target` from the game, one at a time, and
+    /// announce all walls as soon as they are ready. Also picks up maps that
+    /// something else puts in one of the folders.
+    pub fn walls(wake: Wake, folders: Vec<PathBuf>, target: Target) -> Self {
+        Self::start(wake, move |post, quit| {
+            step_aside();
+            let running = || quit.try_recv() == Err(mpsc::TryRecvError::Empty);
+            let first = folders[0].clone();
+            let mut library = Library::new(folders);
+            // Each map gets one try, until the game changes.
+            let mut tried = HashMap::new();
+            loop {
+                let mut busy = false;
+                let changed = library.refresh(|done, total| {
+                    busy = true;
+                    running() && post.send(Files::Preparing(done, total))
+                });
+                if (busy || changed) && !post.send(Files::Walls(changed.then(|| library.len()))) {
+                    break;
+                }
+                let Wanted { game, maps } = &target.lock().unwrap().clone();
+                let root = library.root().unwrap_or(&first).to_owned();
+                let next = game.as_ref().and_then(|game| {
+                    let version = extract::version(game).ok()?;
+                    let map = maps.iter().find(|map| {
+                        tried.get(*map) != Some(&version)
+                            && (extract::wanted(game, &root, map) || library.damaged(&root, map))
+                    })?;
+                    Some((game, map, version))
+                });
+                if let Some((game, map, version)) = next {
+                    tried.insert(map.clone(), version);
+                    let result = extract::export(game, map, &root, |done, total| {
+                        running() && post.send(Files::Reading(map.clone(), done, total))
+                    });
+                    match result {
+                        Ok(_) => continue,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
+                        Err(e) => {
+                            eprintln!("Could not read the walls of {map}: {e}");
+                            let unknown = e.kind() == io::ErrorKind::Unsupported;
+                            if !post.send(Files::Unreadable(map.clone(), unknown)) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if quit.recv_timeout(Duration::from_secs(2)) != Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    break;
+                }
+            }
+        })
+    }
+
     pub fn screens(wake: Wake, dir: PathBuf, start: Option<i64>) -> Self {
         Self::start(wake, move |post, quit| {
             let valid = dir.is_dir();
@@ -206,6 +284,7 @@ pub(super) enum Background {
     Retry(Recycle),
     Drawing(String),
     Plan(io::Result<bool>),
+    Update(Result<Option<Update>, String>),
 }
 
 pub(super) fn refresh(
@@ -242,13 +321,35 @@ pub(super) fn refresh(
 }
 
 /// Reading a whole map takes some seconds. The game goes first.
-pub(super) fn plan(root: PathBuf, cache: PathBuf, def: Value, post: Post<Background>) {
+/// Only use the processor and the disk while the game leaves them idle.
+fn step_aside() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    };
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+}
+
+fn yield_to_game() {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
     };
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+}
+
+pub(super) fn plan(root: PathBuf, cache: PathBuf, def: Value, post: Post<Background>) {
     std::thread::spawn(move || {
-        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+        yield_to_game();
         post.send(Background::Plan(update_plan(&root, &cache, &def)));
+    });
+}
+
+pub(super) fn find_update(exe: PathBuf, post: Post<Background>) {
+    std::thread::spawn(move || {
+        yield_to_game();
+        post.send(Background::Update(update::find(
+            &exe,
+            env!("CARGO_PKG_VERSION"),
+        )));
     });
 }
 

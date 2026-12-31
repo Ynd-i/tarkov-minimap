@@ -2,9 +2,9 @@
 //! and each referenced page carry separate SHA-256 checksums.
 use super::Xz;
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -85,13 +85,17 @@ pub(super) trait Triangles {
     fn query(&mut self, center: Xz, r: f64, visit: impl FnMut(Face)) -> io::Result<()>;
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Stamp {
-    len: u64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Stamp {
+    pub len: u64,
     modified_ns: i64,
 }
 
 impl Stamp {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        Self::read(&File::open(path)?)
+    }
+
     fn read(file: &File) -> io::Result<Self> {
         let stat = file.metadata()?;
         if !stat.is_file() {
@@ -118,6 +122,177 @@ fn read_at(file: &mut File, offset: usize, len: usize) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset as u64))?;
     file.read_exact(&mut data)?;
     Ok(data)
+}
+
+/// Open a map for indexing. Fails while another program is still writing it.
+fn settled(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
+}
+
+/// Read `rows` groups of three words in order, a few megabytes at a time. Each
+/// call gets one page and the number of its first row.
+fn pages(
+    file: &mut File,
+    offset: usize,
+    rows: usize,
+    mut visit: impl FnMut(usize, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    file.seek(SeekFrom::Start(offset as u64))?;
+    let mut data = vec![0; 64 * 4 * WORDS];
+    let mut first = 0;
+    while first < rows {
+        let n = (rows - first).min(64 * PAGE);
+        file.read_exact(&mut data[..12 * n])?;
+        for page in data[..12 * n].chunks(4 * WORDS) {
+            visit(first, page)?;
+            first += page.len() / 12;
+        }
+    }
+    Ok(())
+}
+
+/// Visit the grid cells a triangle touches. Keep huge or out-of-range surfaces
+/// in one shared cell instead of filling millions of ordinary ones.
+fn cells(points: [[f32; 3]; 3], mut visit: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+    let range = |axis: usize| {
+        let [a, b, c] = points.map(|p| p[axis]);
+        let cell = |v: f32| (v as f64 / CELL as f64).floor() as i64;
+        (cell(a.min(b).min(c)), cell(a.max(b).max(c)))
+    };
+    let ((x1, x2), (z1, z2)) = (range(0), range(2));
+    let (low, high) = (MIN_CELL as i64, MAX_CELL as i64);
+    if x1 < low || x2 > high || z1 < low || z2 > high || (x2 - x1 + 1) * (z2 - z1 + 1) > 64 {
+        return visit(GLOBAL);
+    }
+    for x in x1..=x2 {
+        for z in z1..=z2 {
+            visit(((x - low) * 65536 + z - low) as u32)?;
+        }
+    }
+    Ok(())
+}
+
+/// Write the index of one map next to it. An existing index is replaced only
+/// by a complete new one.
+pub(super) fn build(
+    root: &Path,
+    preset: &str,
+    vertices: usize,
+    triangles: usize,
+) -> io::Result<()> {
+    let (map, index) = paths(root, preset)?;
+    let mut file = settled(&map)?;
+    let stamp = Stamp::read(&file)?;
+    let header = read_at(&mut file, 0, 16)?;
+    if &header[..4] != b"TGEO" || word(&header, 4) != 1 {
+        return Err(invalid("Expected TGEO version 1"));
+    }
+    if word(&header, 8) as usize != vertices
+        || word(&header, 12) as usize != triangles
+        || !(3..=MAX_ROWS).contains(&vertices)
+        || !(1..=MAX_ROWS).contains(&triangles)
+        || stamp.len != (16 + 12 * (vertices + triangles)) as u64
+    {
+        return Err(invalid("Invalid TGEO counts or size"));
+    }
+
+    let mut digests = vec![];
+    let mut points: Vec<[f32; 3]> = Vec::with_capacity(vertices);
+    pages(&mut file, 16, vertices, |_, page| {
+        digests.extend(Sha256::digest(page));
+        for row in page.chunks_exact(12) {
+            let point = [0, 4, 8].map(|at| f32::from_bits(word(row, at)));
+            if !point.iter().all(|v| v.is_finite()) {
+                return Err(invalid("Nonfinite TGEO vertex"));
+            }
+            points.push(point);
+        }
+        Ok(())
+    })?;
+    let corners = |row: &[u8]| -> io::Result<[[f32; 3]; 3]> {
+        let mut out = [[0.; 3]; 3];
+        for (i, corner) in out.iter_mut().enumerate() {
+            *corner = *points
+                .get(word(row, 4 * i) as usize)
+                .ok_or_else(|| invalid("Invalid TGEO vertex index"))?;
+        }
+        Ok(out)
+    };
+
+    // Count first, then fill one array. Large maps have tens of millions of rows.
+    let faces = 16 + 12 * vertices;
+    let mut counts: HashMap<u32, u32> = HashMap::new();
+    let mut total = 0;
+    pages(&mut file, faces, triangles, |_, page| {
+        digests.extend(Sha256::digest(page));
+        for row in page.chunks_exact(12) {
+            cells(corners(row)?, |key| {
+                total += 1;
+                *counts.entry(key).or_default() += 1;
+                Ok(())
+            })?;
+        }
+        if total > MAX_IDS || counts.len() > MAX_CELLS {
+            return Err(invalid("Too many TGEO cells"));
+        }
+        Ok(())
+    })?;
+    let mut meta = b"TGI1".to_vec();
+    for n in [vertices, triangles, counts.len(), total, CELL] {
+        meta.extend((n as u32).to_le_bytes());
+    }
+    meta.extend(stamp.modified_ns.to_le_bytes());
+    let mut next = 0u32;
+    for (key, count) in BTreeMap::from_iter(&counts) {
+        meta.extend(key.to_le_bytes());
+        meta.extend(next.to_le_bytes());
+        next += count;
+    }
+    meta.extend(next.to_le_bytes());
+    // From here on the counts are the place of each cell's next row.
+    for row in meta[HEADER..].chunks_exact(8) {
+        counts.insert(word(row, 0), word(row, 4));
+    }
+    let mut ids = vec![0; 4 * total];
+    pages(&mut file, faces, triangles, |first, page| {
+        for (i, row) in page.chunks_exact(12).enumerate() {
+            cells(corners(row)?, |key| {
+                let at = counts.get_mut(&key).unwrap();
+                let place = 4 * *at as usize;
+                ids[place..place + 4].copy_from_slice(&((first + i) as u32).to_le_bytes());
+                *at += 1;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })?;
+    for page in ids.chunks(4 * WORDS) {
+        digests.extend(Sha256::digest(page));
+    }
+    meta.extend(digests);
+    meta.extend(Sha256::digest(&meta));
+
+    fs::create_dir_all(index.parent().unwrap())?;
+    let temp = index.with_extension("tmp");
+    let write = || {
+        let mut out = File::create(&temp)?;
+        out.write_all(&meta)?;
+        out.write_all(&ids)?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&temp, &index)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 struct Pages {
@@ -368,7 +543,6 @@ impl Triangles for Index {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime};
 
@@ -633,6 +807,55 @@ pub(super) mod tests {
             .query(Xz::new(100.0, 100.0), 0.0, |face| ids.push(face.id))
             .unwrap();
         assert_eq!(ids, [12300]);
+    }
+
+    #[test]
+    fn a_built_index_matches_a_full_scan_at_cell_edges_and_for_very_large_faces() {
+        let points = [
+            [-16., 3., -9.],
+            [8., 3., -8.],
+            [-7., 3., 10.],
+            [0., -12., -8.],
+            [0., -7., 4.],
+            [8., 30., 0.],
+            [-1000., 0., 5.],
+            [1000., 1., 5.],
+            [0., 7., 5.],
+            [400_000., 1., -8.],
+            [400_001., 2., -8.],
+            [400_000., 1., -9.],
+        ];
+        let faces = [[0, 1, 2], [3, 4, 5], [0, 1, 2], [6, 7, 8], [9, 10, 11]];
+        let f = Fixture::new();
+        f.write("yard", &points, &faces, &[(GLOBAL, vec![0, 1, 2, 3, 4])]);
+        let old = fs::read(paths(&f.0, "yard").unwrap().1).unwrap();
+        // Wrong counts leave the previous index alone.
+        assert!(build(&f.0, "yard", 11, 5).is_err());
+        assert_eq!(fs::read(paths(&f.0, "yard").unwrap().1).unwrap(), old);
+        build(&f.0, "yard", points.len(), faces.len()).unwrap();
+        let mut index = Index::open(&f.0, "yard").unwrap();
+        assert!(index.directory.len() > 5);
+        for x in [-25., -16., -8., 0., 8., 17., 400_000.] {
+            for z in [-8., 0., 5., 10., 12.] {
+                for r in [0., 0.5, 4., 12.] {
+                    let center = Xz::new(x, z);
+                    let expected: Vec<_> = (0..faces.len())
+                        .filter(|&id| {
+                            let points = faces[id].map(|i| {
+                                let [x, y, z] = points[i as usize].map(f64::from);
+                                Vertex::new(x, y, z)
+                            });
+                            let id = id as u32;
+                            Face { id, points }.within(center, r)
+                        })
+                        .map(|id| id as u32)
+                        .collect();
+                    let mut found = vec![];
+                    index.query(center, r, |face| found.push(face.id)).unwrap();
+                    assert_eq!(found, expected, "at {x}, {z} within {r}");
+                }
+            }
+        }
     }
 
     #[test]

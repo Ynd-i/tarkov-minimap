@@ -426,7 +426,7 @@ fn expanded_settings(s: &Value) -> Panels {
     for (tab, groups) in [
         (
             "Preferences",
-            &["Startup", "Character & language", "Friends"][..],
+            &["Startup", "Updates", "Character & language", "Friends"][..],
         ),
         ("Map", &["Exits", "Quests & route"]),
         ("UI", &["Labels", "Hotkeys"]),
@@ -774,6 +774,7 @@ fn settings_cover_all_toggles_options_and_folders() {
         "raidShow",
         "compact",
         "startWithWindows",
+        "autoUpdate",
         "renderOnCpu",
         "follow",
         "show.clock",
@@ -972,13 +973,86 @@ fn settings_feedback_covers_geometry_hotkeys_uncertainty_and_data() {
     s["status"]["data"]["seasonError"] = json!("No season data");
     let body = labels(&frame(&mut m, &s, ROOM));
     for msg in [
-        "Rebuild the index for City Day",
+        "The walls of City Day are damaged",
         "No position received",
         "last try failed",
         "No season data",
     ] {
         assert!(body.contains(msg), "{msg}");
     }
+}
+
+#[test]
+fn settings_show_where_walls_come_from_and_how_far_they_are() {
+    let mut s = data();
+    s["status"]["geometry"] = json!({"count":0,"preset":null,"partial":false,"state":"ready"});
+    let mut m = expanded_settings(&s);
+    click(&mut m, &s, "Advanced");
+    let mut shows = |s: &Value, message: &str| {
+        let body = labels(&frame(&mut m, s, ROOM));
+        assert!(body.contains(message), "missing {message:?}");
+    };
+    shows(&s, "Walls come from your game once you play or open a map");
+    s["status"]["wallSetup"] = json!({"map":"streets-of-tarkov","done":61,"total":246});
+    shows(
+        &s,
+        "Getting the walls of Streets Of Tarkov from your game · 25%",
+    );
+    s["status"]["wallSetup"] = json!({"done":2,"total":13});
+    shows(&s, "Preparing walls · 3 of 13");
+    s["status"]["wallSetup"] = Value::Null;
+    s["status"]["wallError"] = json!({"map":"woods","unknown":false});
+    shows(&s, "Could not read the walls of Woods from your game");
+    s["status"]["wallError"]["unknown"] = json!(true);
+    shows(&s, "Walls need a newer version of the minimap");
+    s["status"]["wallError"] = Value::Null;
+    s["status"]["paths"]["logsOk"] = json!(false);
+    shows(&s, "Choose your game folder above to get walls");
+}
+
+#[test]
+fn settings_show_every_step_of_an_update() {
+    let mut s = data();
+    let mut m = expanded_settings(&s);
+    click(&mut m, &s, "Preferences");
+    let mut show = |update: Value, automatic: bool| {
+        s["status"]["update"] = update;
+        s["settings"]["autoUpdate"] = automatic.into();
+        let f = frame(&mut m, &s, ROOM);
+        let has = |name| f.hits.iter().any(|h| h.title == name);
+        let buttons = [
+            has("Check for updates"),
+            has("Update now"),
+            has("Open the download page"),
+        ];
+        (labels(&f), buttons)
+    };
+    let (body, buttons) = show(Value::Null, true);
+    assert!(body.contains("Version 1.0") && !body.contains("latest"));
+    assert_eq!(buttons, [true, false, false]);
+    let (body, buttons) = show(json!({"state":"checking"}), true);
+    assert!(body.contains("Looking for a new version"));
+    assert_eq!(buttons, [false; 3]);
+    let (body, buttons) = show(json!({"state":"current"}), true);
+    assert!(body.contains("Version 1.0 is the latest"));
+    assert_eq!(buttons, [true, false, false]);
+    let ready = json!({"state":"ready","version":"1.1"});
+    let (body, buttons) = show(ready.clone(), true);
+    assert!(body.contains("Version 1.1 is ready. It installs between raids"));
+    assert_eq!(buttons, [false, true, false]);
+    let (body, _) = show(ready, false);
+    assert!(body.contains("Version 1.1 is ready") && !body.contains("between raids, once"));
+    let (body, buttons) = show(json!({"state":"failed","error":"No connection."}), true);
+    assert!(body.contains("Could not update. No connection."));
+    assert_eq!(buttons, [true, false, true]);
+    let (body, buttons) = show(json!({"state":"off"}), true);
+    assert!(body.contains("does not update itself"));
+    assert_eq!(buttons, [false; 3]);
+    show(json!({"state":"ready","version":"1.1"}), true);
+    assert_eq!(
+        click(&mut m, &s, "Update now"),
+        command("installUpdate", json!([]))
+    );
 }
 
 #[test]

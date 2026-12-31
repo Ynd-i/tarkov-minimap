@@ -175,12 +175,11 @@ impl Ui<'_> {
     pub fn geometry_status(&mut self) {
         let s = &self.state["settings"];
         let g = &self.state["status"]["geometry"];
+        let setup = &self.state["status"]["wallSetup"];
+        let failed = &self.state["status"]["wallError"];
         let n = num(&g["count"]) as u64;
         let count = format!("{n} {}", if n == 1 { "layout" } else { "layouts" });
-        let preset = text(&g["preset"]);
-        let name = if preset.is_empty() {
-            "this scene".into()
-        } else {
+        let title = |preset: &str| {
             preset
                 .split('-')
                 .filter(|s| !s.is_empty())
@@ -192,20 +191,53 @@ impl Ui<'_> {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        let preset = text(&g["preset"]);
+        let name = if preset.is_empty() {
+            "this scene".into()
+        } else {
+            title(preset)
+        };
         let (message, color) = match text(&g["state"]) {
             _ if s["liveMove"] != true => ("Movement tracking is off".into(), MUTED),
             "manual" => ("Using custom walls from collisions.json".into(), MUTED),
             _ if s["liveGeometry"] != true => ("Local geometry is off".into(), MUTED),
+            _ if setup["map"].is_string() => (
+                format!(
+                    "Getting the walls of {} from your game · {:.0}%",
+                    title(text(&setup["map"])),
+                    100. * num(&setup["done"]) / num(&setup["total"]).max(1.)
+                ),
+                MUTED,
+            ),
+            _ if !setup.is_null() => (
+                format!(
+                    "Preparing walls · {} of {}",
+                    num(&setup["done"]) + 1.,
+                    num(&setup["total"])
+                ),
+                MUTED,
+            ),
+            _ if failed["unknown"] == true => (
+                "The game changed its files. Walls need a newer version of the minimap.".into(),
+                BAD,
+            ),
+            _ if failed["map"].is_string() && (n == 0 || failed["map"] == g["preset"]) => (
+                format!(
+                    "Could not read the walls of {} from your game",
+                    title(text(&failed["map"]))
+                ),
+                BAD,
+            ),
             _ if n == 0 => (
-                if text(&s["geometryDir"]).is_empty() {
-                    "No indexed geometry found"
+                if self.state["status"]["paths"]["logsOk"] == true {
+                    "Walls come from your game once you play or open a map"
                 } else {
-                    "Check the selected geometry folder"
+                    "Choose your game folder above to get walls"
                 }
                 .into(),
                 MUTED,
             ),
-            "error" => (format!("Rebuild the index for {name}"), BAD),
+            "error" => (format!("The walls of {name} are damaged"), BAD),
             "uncertain" => (
                 format!("Waiting for a clear floor position on {name}"),
                 MUTED,
@@ -399,6 +431,47 @@ impl Ui<'_> {
             }
             for friend in friends {
                 self.note(&crate::layout::friend_status(self.state, friend), MUTED);
+            }
+        }
+    }
+
+    pub fn update_status(&mut self) {
+        let status = &self.state["status"];
+        let update = &status["update"];
+        let current = text(&status["version"]);
+        let next = text(&update["version"]);
+        match text(&update["state"]) {
+            "off" => {
+                let line = format!("Version {current}. This copy does not update itself.");
+                self.note(&line, MUTED);
+            }
+            "checking" => self.note("Looking for a new version…", MUTED),
+            "ready" => {
+                let line = if self.state["settings"]["autoUpdate"] == true {
+                    format!("Version {next} is ready. It installs between raids, once you close this panel.")
+                } else {
+                    format!("Version {next} is ready")
+                };
+                self.note(&line, GOOD);
+                self.single_button("Update now", Op::command("installUpdate", json!([])));
+            }
+            state => {
+                let failed = state == "failed";
+                if failed {
+                    let line = format!("Could not update. {}", text(&update["error"]));
+                    self.note(&line, BAD);
+                } else if state == "current" {
+                    self.note(&format!("Version {current} is the latest"), GOOD);
+                } else {
+                    self.note(&format!("Version {current}"), MUTED);
+                }
+                self.single_button("Check for updates", Op::command("checkUpdate", json!([])));
+                if failed {
+                    self.single_button(
+                        "Open the download page",
+                        Op::command("open", json!([RELEASES])),
+                    );
+                }
             }
         }
     }

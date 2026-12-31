@@ -94,6 +94,11 @@ your position is estimated between screenshots and where that goes wrong.
 - **Maps, exits and quest locations**: downloaded from [tarkov.dev](https://tarkov.dev) and saved
   on this PC (`%APPDATA%\Tarkov Minimap\mapdata`), including the map pictures. After the first
   start the minimap works without a connection; the data is refreshed in the background.
+- **Walls**: read from the map files of the game on this PC, for the map you play or open. The result
+  stays on this PC. See [Walls from your own game files](local-walls.md).
+- **New versions**: from the project's [GitHub releases](https://github.com/Ynd-i/tarkov-minimap/releases),
+  at the start and every six hours, but not during a raid. GitHub sees your internet address and nothing
+  about you or the game. **Settings > Preferences > Updates** turns this off.
 
 It only reads those files and listens: to sideways mouse movement, to whether those nine movement
 keys and the aim button are held, and to presses of the "drop backpack" key and the key for the

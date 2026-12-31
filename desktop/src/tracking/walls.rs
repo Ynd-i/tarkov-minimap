@@ -49,6 +49,13 @@ pub fn preset_for(scene: &str) -> Option<&'static str> {
         .find_map(|&(id, preset)| (stem == id).then_some(preset))
 }
 
+/// The name of the asset bundle that lists the scenes of a map.
+pub fn bundle_for(preset: &str) -> Option<&'static str> {
+    PRESETS
+        .iter()
+        .find_map(|&(id, key)| (key == preset).then_some(id))
+}
+
 pub fn event_base(preset: &str) -> Option<&'static str> {
     match preset {
         "factory-event" => Some("factory4_day"),
@@ -68,6 +75,11 @@ pub struct MapRow {
 }
 
 impl MapRow {
+    /// The size of the complete map file.
+    pub(super) fn bytes(self) -> u64 {
+        16 + 12 * (self.vertices as u64 + self.triangles as u64)
+    }
+
     fn open(self, root: &Path, preset: &str) -> io::Result<Index> {
         let index = Index::open(root, preset)?;
         if self.vertices != index.vertices || self.triangles != index.triangles {
@@ -83,8 +95,23 @@ pub struct Catalog {
     pub maps: BTreeMap<String, MapRow>,
 }
 
-/// Inventory only trusted scene names. Validate the selected index on first fix.
-pub fn catalog(root: &Path) -> Option<Catalog> {
+/// The folder itself, or the newest export unpacked into a folder inside it.
+pub(super) fn locate(folder: &Path) -> PathBuf {
+    let export = |dir: &Path| dir.join("manifest.json").is_file();
+    if export(folder) {
+        return folder.to_owned();
+    }
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|dir| export(dir))
+        .max()
+        .unwrap_or_else(|| folder.to_owned())
+}
+
+/// The usable maps the manifest lists. Only trusted scene names count.
+pub(super) fn rows(root: &Path) -> Option<BTreeMap<String, MapRow>> {
     if !root.is_absolute() {
         return None;
     }
@@ -120,18 +147,24 @@ pub fn catalog(root: &Path) -> Option<Catalog> {
         if vertices < 3 || triangles < 1 {
             continue;
         }
-        let (map, index) = paths(root, key).ok()?;
-        if map.is_file() && index.is_file() {
-            maps.insert(
-                key.to_owned(),
-                MapRow {
-                    vertices,
-                    triangles,
-                    partial,
-                },
-            );
-        }
+        maps.insert(
+            key.to_owned(),
+            MapRow {
+                vertices,
+                triangles,
+                partial,
+            },
+        );
     }
+    Some(maps)
+}
+
+/// The maps that are ready to use. Validate the selected index on first fix.
+pub fn catalog(root: &Path) -> Option<Catalog> {
+    let mut maps = rows(root)?;
+    maps.retain(|key, _| {
+        paths(root, key).is_ok_and(|(map, index)| map.is_file() && index.is_file())
+    });
     (!maps.is_empty()).then(|| Catalog {
         root: root.to_owned(),
         maps,
@@ -419,17 +452,23 @@ impl Walls {
             self.enabled = enabled;
             self.configured = folder;
             self.clear_guide();
-            self.files = if let Some(root) = &self.configured {
-                catalog(root)
-            } else {
-                self.folders.iter().find_map(|path| catalog(path))
-            };
+            self.files = self
+                .sources()
+                .iter()
+                .find_map(|folder| catalog(&locate(folder)));
         }
         if show != self.show {
             self.show = show;
             self.update_layer();
         }
         reload
+    }
+
+    /// Where to look for an export, in order.
+    pub fn sources(&self) -> &[PathBuf] {
+        self.configured
+            .as_ref()
+            .map_or(&self.folders, std::slice::from_ref)
     }
 
     pub fn set_map(&mut self, key: &str, preset: Option<&str>) {
@@ -529,6 +568,9 @@ impl Walls {
         }
     }
 
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
     pub fn guided(&self) -> bool {
         self.guide.is_some()
     }
