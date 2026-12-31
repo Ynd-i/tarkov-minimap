@@ -1,0 +1,47 @@
+# Changelog
+
+## 0.2.0
+
+The app is rewritten in Rust and no longer contains a browser. It keeps your settings and quest
+progress. This is the first published version since 0.1.3, so it includes everything from 0.1.4 to 0.1.8.
+
+**Lighter**
+
+- The download is about 6 MB instead of 159 MB, and there is one program to run.
+- In a benchmark that moved the marker through a building it used 86% less memory and 87% less processor time than
+  the previous app. Graphics use went up in some cases, so you can also draw the map on the CPU.
+
+**Your marker**
+
+- It no longer passes through walls if you load the walls from your own game files. It slides along
+  them and finds the way round through doors and corners. This is optional and takes some setup.
+- You can set your normal and sprint speed yourself.
+- If you tap to sprint, a screenshot now corrects a tap that was read the wrong way round.
+- The Continuous, Press and Release settings of the game's movement keys are followed.
+
+**The map**
+
+- The published drawings are moved and scaled to fit the game. They were off by 1 to 5 m in places.
+- With your own game files loaded, buildings, rooms, walls and fences are drawn where the game has them.
+- You choose when the map zooms: at the start and end of a raid, and when you enter or leave a building.
+- Markers and labels shrink in small windows and make room for each other.
+- End of the Line has a grid with exits and spawns until a drawing is published.
+
+**Exits, quests and friends**
+
+- The game's exit list is read when the raid starts. It takes priority over saved numbers and estimates.
+- PvP, PvE and seasonal modes have their own maps, quests, starts and boss chances.
+- Timed quest placements show how long they take.
+- Friends have a short tag on their marker and on the arrow at the edge. A marker without a current
+  report turns hollow and shows its age.
+- If your screenshot action has two keys, you can choose which one the minimap uses.
+
+**Removed**
+
+- The Electron app, and the developer tools that tested its tracker.
+
+## 0.1.3
+
+- Removed the top-left destination card. The map keeps its route line and numbered stops.
+- Improved movement and heading estimates during turns and sprinting, and corrected the trail when a
+  screenshot arrives.

@@ -1,0 +1,84 @@
+# Tests and packages every push and pull request. A v* tag also publishes a release.
+name: Build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: 1.101.0
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --check --manifest-path desktop/Cargo.toml
+      - run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml
+      - run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - run: npm test
+
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - name: Check the versions
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          # A Windows checkout ends lines with CR LF.
+          tr -d '\r' < desktop/Cargo.toml | grep -qx "version = \"$version\"" || { echo "::error::desktop/Cargo.toml is not at $version"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but package.json is at $version"; exit 1
+          fi
+      - run: npm run package -- --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Tarkov-Minimap
+          path: dist/Tarkov-Minimap-*.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Tarkov-Minimap
+          path: dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          zip="Tarkov-Minimap-$version.zip"
+          # The notes are this version's section of the changelog.
+          awk -v head="## $version" '$0 == head {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > changes.md
+          grep -q '[^[:space:]]' changes.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
+          {
+            echo "**Download \`$zip\` below**, extract the whole ZIP and open **Tarkov Minimap.exe**."
+            echo "If you are updating, quit the old version from its tray icon first. New here? Read the"
+            echo "[guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md)."
+            cat changes.md
+            echo
+            echo "SHA-256 of the ZIP: \`$(sha256sum "dist/$zip" | cut -d' ' -f1)\`"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" "dist/$zip" --verify-tag --title "Tarkov Minimap $GITHUB_REF_NAME" --notes-file notes.md
