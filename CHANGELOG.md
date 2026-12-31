@@ -10,6 +10,11 @@
 - After a game update it gets them again.
 - **Settings > Advanced > Local walls** shows how far it is and where the files go.
 
+**Floor names**
+
+- Fixed the floor name in many buildings. For example, the third storey of a Streets block was called
+  Ground.
+
 **Updates by itself**
 
 - The minimap installs new versions from GitHub between raids and opens again where it was. If a new
