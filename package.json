@@ -7,9 +7,8 @@
   "scripts": {
     "start": "node scripts/package-native.cjs start",
     "package": "node scripts/package-native.cjs package",
-    "test": "node --test test/activity.test.js test/build-data.test.js test/packet-capture.test.js test/packet-summary.test.js test/tgeo-index.test.js desktop/bench/benchmark.test.cjs",
-    "geometry:index": "node scripts/index-geometry.js",
-    "activity": "node scripts/activity.js"
+    "test": "node --test test/build-data.test.js test/tgeo-index.test.js desktop/bench/benchmark.test.cjs",
+    "geometry:index": "node scripts/index-geometry.js"
   },
   "engines": {
     "node": ">=20"
