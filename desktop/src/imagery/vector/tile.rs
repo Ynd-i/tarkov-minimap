@@ -10,18 +10,26 @@ pub(super) fn render(
     ts: sk::Transform,
     target: &mut sk::Pixmap,
 ) -> Option<()> {
-    let bounds = sk::IntRect::from_xywh(0, 0, target.width(), target.height())?;
-    draw(group, ts, target, bounds, true)
+    let tile = sk::IntRect::from_xywh(0, 0, target.width(), target.height())?;
+    let view = View {
+        clip: tile,
+        limit: tile.make_outset(2 * tile.width() as i32, 2 * tile.height() as i32)?,
+        shadows: true,
+    };
+    draw(group, ts, target, view)
 }
 
-fn draw(
-    group: &usvg::Group,
-    ts: sk::Transform,
-    target: &mut sk::Pixmap,
+#[derive(Clone, Copy)]
+struct View {
+    /// The part of the target that ends up on the tile.
     clip: sk::IntRect,
+    /// The largest layer resvg makes for this tile.
+    limit: sk::IntRect,
     shadows: bool,
-) -> Option<()> {
-    let bounds = clip.make_outset(2, 2)?.to_rect();
+}
+
+fn draw(group: &usvg::Group, ts: sk::Transform, target: &mut sk::Pixmap, view: View) -> Option<()> {
+    let bounds = view.clip.make_outset(2, 2)?.to_rect();
     for node in group.children() {
         if let usvg::Node::Group(child) = node {
             let local = ts.pre_concat(child.transform());
@@ -35,14 +43,18 @@ fn draw(
                 continue;
             }
             if !child.should_isolate() {
-                draw(child, local, target, clip, shadows)?;
+                draw(child, local, target, view)?;
                 continue;
             }
-            if !shadows {
+            if child.filters().is_empty() {
+                fade(child, local, target, view)?;
+                continue;
+            }
+            if !view.shadows {
                 return None;
             }
             let (x, y) = radii(child, local)?;
-            shadow(child, local, target, x, y)?;
+            shadow(child, local, target, view, x, y)?;
         } else if let usvg::Node::Path(path) = node {
             if !path.is_visible()
                 || node
@@ -81,6 +93,40 @@ fn draw(
             return None;
         }
     }
+    Some(())
+}
+
+/// The floors below the current one are drawn together, then dimmed.
+fn fade(group: &usvg::Group, ts: sk::Transform, target: &mut sk::Pixmap, view: View) -> Option<()> {
+    if group.clip_path().is_some()
+        || group.mask().is_some()
+        || group.blend_mode() != usvg::BlendMode::Normal
+    {
+        return None;
+    }
+    // Keep resvg's layer, as for shadows. Its origin changes edge pixels.
+    let bounds = group.layer_bounding_box().transform(ts)?;
+    let area = sk::IntRect::from_xywh(
+        bounds.x().floor() as i32 - 2,
+        bounds.y().floor() as i32 - 2,
+        bounds.width().ceil() as u32 + 5,
+        bounds.height().ceil() as u32 + 5,
+    )?
+    .intersect(&view.limit)?;
+    let mut layer = sk::Pixmap::new(area.width(), area.height())?;
+    let dx = (bounds.x() - area.x() as f32) - bounds.x();
+    let dy = (bounds.y() - area.y() as f32) - bounds.y();
+    let inner = View {
+        clip: view.clip.translate(-area.x(), -area.y())?,
+        ..view
+    };
+    draw(group, ts.post_translate(dx, dy), &mut layer, inner)?;
+    let paint = sk::PixmapPaint {
+        opacity: group.opacity().get(),
+        ..Default::default()
+    };
+    let origin = sk::Transform::identity();
+    target.draw_pixmap(area.x(), area.y(), layer.as_ref(), &paint, origin, None);
     Some(())
 }
 
@@ -150,19 +196,18 @@ fn shadow(
     group: &usvg::Group,
     ts: sk::Transform,
     target: &mut sk::Pixmap,
+    view: View,
     x: [usize; 5],
     y: [usize; 5],
 ) -> Option<()> {
-    let tile = sk::IntRect::from_xywh(0, 0, target.width(), target.height())?;
-    let halo = tile.make_outset(
+    let halo = view.clip.make_outset(
         x.iter().sum::<usize>() as i32 + 2,
         y.iter().sum::<usize>() as i32 + 2,
     )?;
     let bounds = group.layer_bounding_box().transform(ts)?;
     // Keep resvg's precise layer origin and clipping for antialiased edges.
     // Moving that origin before drawing changes some fractional edge pixels.
-    let limit = tile.make_outset(2 * tile.width() as i32, 2 * tile.height() as i32)?;
-    let filter = bounds.to_rect().round_out()?.intersect(&limit)?;
+    let filter = bounds.to_rect().round_out()?.intersect(&view.limit)?;
     let Some(area) = filter.intersect(&halo) else {
         return Some(());
     };
@@ -170,7 +215,12 @@ fn shadow(
     let dx = (bounds.x() - filter.x() as f32) - bounds.x();
     let dy = (bounds.y() - filter.y() as f32) - bounds.y();
     let clip = area.translate(-filter.x(), -filter.y())?;
-    draw(group, ts.post_translate(dx, dy), &mut source, clip, false)?;
+    let inner = View {
+        clip,
+        shadows: false,
+        ..view
+    };
+    draw(group, ts.post_translate(dx, dy), &mut source, inner)?;
     let source = source.clone_rect(clip)?;
     let mut alpha: Vec<_> = source.pixels().iter().map(|p| p.alpha()).collect();
     if alpha.iter().all(|v| *v == 0) {

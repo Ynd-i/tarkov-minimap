@@ -456,6 +456,11 @@ impl Ui<'_> {
                 "Draw the walls that stop my marker, within 16 m of my last fix",
                 "show.walls",
             );
+            self.toggle(
+                "Draw buildings and walls from the local files",
+                "floorPlans",
+            );
+            self.floor_plan_status();
             self.geometry_status();
             self.dir_pair("geometry", "Auto");
             self.note("Walls and other large obstacles stop your marker. It slides along them and looks for a doorway nearby. Small objects and doors are ignored. If you walk on for 6 m, it takes the way as open and follows. A fresh screenshot resets the estimate.", MUTED);

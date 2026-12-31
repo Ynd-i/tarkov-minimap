@@ -6,6 +6,7 @@ mod cache;
 mod catalog;
 mod dataset;
 pub mod exits;
+mod floorplan;
 mod itinerary;
 mod maps;
 mod objectives;
@@ -19,6 +20,7 @@ mod tests;
 pub use cache::DataStore;
 pub use catalog::Dataset;
 pub use exits::route_exits;
+pub use floorplan::{compose, update_plan};
 pub use quests::{route_here, unpack_used, Quests, RouteContext};
 
 use serde_json::{Map, Value};

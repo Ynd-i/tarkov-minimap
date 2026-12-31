@@ -313,12 +313,30 @@ mod tests {
     }
 
     #[test]
+    fn dimmed_floors_with_shadows_match_full_svg() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
+        <g id="ground"><rect width="300" height="200" fill="#dd3355" fill-opacity=".4"/>
+          <g transform="rotate(7)" style="filter:drop-shadow(0 0 2px #000)">
+            <path fill="#0077ef" d="M20 5L260 150H30Z"/></g></g>
+        <g id="upper"><path fill="none" stroke="#fefefe" stroke-width="3" d="M5 10L230 180"/></g>
+        </svg>"##;
+        let tree = Drawing::parse(svg, &Value::Null)
+            .unwrap()
+            .render_tree(&[0.45, 1.])
+            .unwrap();
+        for origin in [[-20.5, -12.25], [72.5, 65.75], [240., 130.5]] {
+            compare_crop(&tree, [411., 274.], origin, true);
+        }
+    }
+
+    #[test]
     fn fallback_clears_partly_drawn_tiles_before_compositing_a_floor() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 50">
+        <linearGradient id="fade"><stop stop-color="#fff"/><stop offset="1"/></linearGradient>
         <rect width="80" height="50" fill="#dd3355" fill-opacity=".4"/>
         <g id="upper" transform="translate(17 3) rotate(22)">
           <rect width="25" height="20" fill="#889911"/>
-          <circle cx="14" cy="15" r="11" fill="#225566"/>
+          <circle cx="14" cy="15" r="11" fill="url(#fade)"/>
         </g></svg>"##;
         let tree = Drawing::parse(svg, &Value::Null)
             .unwrap()

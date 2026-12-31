@@ -163,6 +163,15 @@ impl Ui<'_> {
         self.y += 4.;
     }
 
+    pub fn floor_plan_status(&mut self) {
+        let (message, color) = match text(&self.state["status"]["floorPlan"]) {
+            "drawing" => ("Drawing this map. This takes a few seconds.", MUTED),
+            "failed" => ("Could not draw this map. Showing the published one.", BAD),
+            _ => return,
+        };
+        self.paragraph(message, SMALL, color);
+    }
+
     pub fn geometry_status(&mut self) {
         let s = &self.state["settings"];
         let g = &self.state["status"]["geometry"];

@@ -157,6 +157,7 @@ impl App<'_> {
                     .reload_geometry(&self.session.profile.settings);
                 self.session.ui["wallLayer"] = Value::Null;
                 self.view.set_walls(&Value::Null);
+                self.plans.clear();
             }
             "controlsDir" => self.controls(),
             "screenshotsDir" => self.start_screens(),

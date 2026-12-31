@@ -423,6 +423,30 @@ folder with a `sessions.json`, set `MINIMAP_GEOMETRY` to the export and run
 The Electron version keeps the earlier guide. It adjusts by up to 1.5 m and
 stops after a jump or once the position is uncertain.
 
+### Draw the map from the export
+
+The native app also uses the indexed export to draw buildings, rooms, walls,
+fences and vehicles where the game has them. Light areas can be entered. Dark
+ones have a roof but no way in from the ground. Thin lines are obstacles below
+1.7 m. Roads, land, water, danger zones and stairs come from the published
+drawing. Exits, spawns, labels and your marker keep their positions.
+
+The app does this on its own the first time you open a map. A background thread
+reads the whole map once, which takes 1–14 s and up to 250 MB. Until then you
+see the published drawing, and also if there is no export or the map only has
+tiles. To turn it off, use **Settings > Advanced > Local walls > Draw buildings
+and walls from the local files**.
+
+The result is saved in `%APPDATA%\Tarkov Minimap\mapdata\plans`, one file per map
+and up to 1 MB each. It is made from game files, so keep it private like the
+export. The app draws a map again when its `maps/*.bin`, its floors in the map
+definitions or the generator changes. To force this, delete the map's file and
+restart the app. After a new export, build the index first as described above.
+
+`data/drawing-fit.json` moves and scales the ten published drawings to fit the
+game's walls, with or without an export. Each entry applies only while the
+drawing's `viewBox` and published bounds are the ones it was measured with.
+
 ### Set the movement speed yourself
 
 If your marker runs ahead of you or falls behind, change **Normal speed** or

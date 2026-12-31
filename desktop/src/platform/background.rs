@@ -3,7 +3,7 @@
 //! also retires any old results still in transit.
 use super::{now, system, ticks};
 use crate::{
-    content::DataStore,
+    content::{update_plan, DataStore},
     imagery::{
         scene::{offline_jobs, Wake},
         tiles::Cache,
@@ -13,6 +13,7 @@ use crate::{
     ocr,
 };
 use serde_json::Value;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -204,6 +205,7 @@ pub(super) enum Background {
     Panel(Inspection),
     Retry(Recycle),
     Drawing(String),
+    Plan(io::Result<bool>),
 }
 
 pub(super) fn refresh(
@@ -236,6 +238,17 @@ pub(super) fn refresh(
             store,
             complete: true,
         });
+    });
+}
+
+/// Reading a whole map takes some seconds. The game goes first.
+pub(super) fn plan(root: PathBuf, cache: PathBuf, def: Value, post: Post<Background>) {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    std::thread::spawn(move || {
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+        post.send(Background::Plan(update_plan(&root, &cache, &def)));
     });
 }
 

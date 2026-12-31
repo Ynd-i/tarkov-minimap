@@ -62,6 +62,9 @@ struct App<'a> {
     cache: Cache,
     jobs: Mail<Background>,
     drawings: std::collections::HashSet<String>,
+    /// Maps whose floor plan is up to date or could not be drawn.
+    plans: std::collections::HashSet<String>,
+    planning: Option<String>,
     logs: Watcher,
     screens: Option<Watcher>,
     party: Party,
@@ -176,6 +179,8 @@ impl<'a> App<'a> {
             cache,
             jobs,
             drawings: Default::default(),
+            plans: Default::default(),
+            planning: None,
             logs,
             screens: None,
             party,

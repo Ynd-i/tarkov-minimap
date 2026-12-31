@@ -245,6 +245,55 @@ impl App<'_> {
         }
     }
 
+    /// Keep the floor plan of the current map up to date, one map at a time.
+    pub(super) fn floor_plan(&mut self) {
+        let key = self.session.map_key();
+        let Some(root) = self.session.ui["status"]["geometry"]["root"].as_str() else {
+            return;
+        };
+        if !self.session.data.floor_plans || self.planning.is_some() || self.plans.contains(key) {
+            return;
+        }
+        // Maps that only have tiles have no drawing to put a plan in.
+        let Some(def) = self
+            .session
+            .data
+            .def(key)
+            .filter(|_| self.session.ui["bundle"]["svg"].is_string())
+        else {
+            return;
+        };
+        self.planning = Some(key.to_owned());
+        background::plan(
+            root.into(),
+            self.session.data.cache_dir.clone(),
+            def.clone(),
+            self.jobs.post.clone(),
+        );
+        self.session.ui["status"]["floorPlan"] = "drawing".into();
+    }
+
+    fn plan_result(&mut self, result: std::io::Result<bool>) {
+        let Some(key) = self.planning.take() else {
+            return;
+        };
+        self.session.ui["status"]["floorPlan"] = match &result {
+            Ok(_) => Value::Null,
+            // The export does not have every map.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+            Err(e) => {
+                eprintln!("Could not draw the floor plan of {key}: {e}");
+                "failed".into()
+            }
+        };
+        if result.is_ok_and(|new| new) && key == self.session.map_key() {
+            self.session.reload_map();
+            self.sync();
+        }
+        self.plans.insert(key);
+        self.redraw |= self.panels.open() == Some(Panel::Settings);
+    }
+
     fn results(&mut self, t: i64) {
         let mut changed = false;
         while let Ok(event) = self.logs.read.try_recv() {
@@ -295,6 +344,7 @@ impl App<'_> {
                             && store.meta["lang"] == store.lang
                             && self.session.replace_data(store)
                         {
+                            self.plans.clear();
                             self.sync();
                             if !had_map && self.session.in_raid() {
                                 self.start_screens();
@@ -326,6 +376,7 @@ impl App<'_> {
                     self.drawings.remove(&key);
                     self.attach_drawings(t);
                 }
+                Background::Plan(result) => self.plan_result(result),
                 Background::Offline { tiles, done } => {
                     self.prefetching = false;
                     self.session.ui["status"]["offline"] = json!({"tiles":tiles,"done":done})
@@ -519,6 +570,7 @@ impl App<'_> {
                 }
             }
             self.redraw |= self.session.update_walls(&mut self.view);
+            self.floor_plan();
         }
         if t >= self.timers.clock {
             self.timers.clock = t + 1000;

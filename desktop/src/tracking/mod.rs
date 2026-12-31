@@ -2,6 +2,7 @@
 mod controls;
 mod diagnostics;
 mod facing;
+mod floorplan;
 #[cfg_attr(not(test), allow(dead_code))]
 mod geometry;
 mod learning;
@@ -19,6 +20,7 @@ pub use controls::{
     read_controls, sync_binding, Binding, Controls, DoubleTap, EXITS_BIT, PACK_BIT,
 };
 pub use facing::{quat_of_yaw, yaw_of, Turn, SHOT_LAG_MS};
+pub use floorplan::{floorplan, source as floorplan_source, Floor, VERSION as FLOORPLAN_VERSION};
 pub use learning::speed_range;
 pub use motion::{Check, Estimate, Parts};
 pub use track::{extend_trail, Leg, Point};

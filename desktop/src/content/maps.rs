@@ -1,7 +1,7 @@
 //! Map definitions describe drawings. Several API maps can share one drawing
 //! while retaining different exits, bosses and player starts.
 
-use super::{array, bosses, entries, exits, fields, num, text, DataStore, Xz};
+use super::{array, bosses, entries, exits, fields, floorplan, num, text, DataStore, Xz};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -160,7 +160,7 @@ pub(super) fn labels(def: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn drawing(def: &Value, has_svg: bool) -> Value {
+fn drawing(def: &Value) -> Value {
     let layers: Vec<_> = array(&def["layers"])
         .iter()
         .map(|l| {
@@ -184,7 +184,7 @@ fn drawing(def: &Value, has_svg: bool) -> Value {
         "heightRange": def["heightRange"], "layerLabel": def["layerLabel"],
         "tilePath": def["tilePath"], "tileSize": default("tileSize", 256),
         "minZoom": default("minZoom", 0), "maxZoom": default("maxZoom", 5),
-        "hasSvg": has_svg, "layers": layers, "labels": labels(def)
+        "hasSvg": false, "layers": layers, "labels": labels(def)
     })
 }
 
@@ -351,9 +351,20 @@ impl DataStore {
         let Some(svg) = self.def(key).and_then(|def| self.cached_svg(def)) else {
             return false;
         };
-        bundle["svg"] = svg.into();
-        bundle["def"]["hasSvg"] = true.into();
+        self.set_drawing(bundle, svg);
         true
+    }
+
+    fn set_drawing(&self, bundle: &mut Value, svg: String) {
+        let def = &mut bundle["def"];
+        def["hasSvg"] = true.into();
+        floorplan::correct(def, &svg);
+        let plan = if self.floor_plans {
+            floorplan::with_plan(&self.cache_dir, def, &svg)
+        } else {
+            None
+        };
+        bundle["svg"] = plan.unwrap_or(svg).into();
     }
 
     pub fn map_bundle(&self, key: &str, mode: &str, api_map_id: &str) -> Value {
@@ -379,7 +390,6 @@ impl DataStore {
             .filter(|v| !v.is_null())
             .unwrap_or_else(|| bosses::fallback(mode, name_id));
         let spawns = exits::map_spawns(&source["spawns"], exits::rules_for(name_id));
-        let svg = self.cached_svg(def);
         let transits: Vec<_> = array(&chosen["transits"])
             .iter()
             .map(|t| {
@@ -391,10 +401,12 @@ impl DataStore {
         let mut bundle = json!({
             "key": key, "name": self.map_name(key),
             "bosses": bosses::places_for_rolls(rolls), "spawns": spawns,
-            "def": drawing(def, svg.is_some()),
+            "def": drawing(def), "svg": null,
             "extracts": array(&chosen["extracts"]), "transits": transits
         });
-        bundle["svg"] = svg.into();
+        if let Some(svg) = self.cached_svg(def) {
+            self.set_drawing(&mut bundle, svg);
+        }
         bundle
     }
 }

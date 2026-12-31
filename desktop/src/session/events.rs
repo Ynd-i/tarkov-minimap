@@ -85,7 +85,8 @@ impl Session {
     }
 
     /// Returns true if the displayed quests or route supplies need an update.
-    pub fn replace_data(&mut self, data: DataStore) -> bool {
+    pub fn replace_data(&mut self, mut data: DataStore) -> bool {
+        data.floor_plans = self.data.floor_plans;
         if self.data.same_catalog(&data) {
             let items_changed = !self.data.same_items(&data);
             self.data = data;

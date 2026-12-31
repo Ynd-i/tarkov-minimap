@@ -74,7 +74,8 @@ pub struct Session {
 impl Session {
     pub fn new(profile: Profile, game_lang: &str, exe: &Path, isolated: bool) -> Self {
         let lang = profile::language(&profile.settings, game_lang);
-        let data = DataStore::load_for_session(profile.root.join("mapdata"), &lang);
+        let mut data = DataStore::load_for_session(profile.root.join("mapdata"), &lang);
+        data.floor_plans = profile.settings["floorPlans"] != false;
         let tracker = Tracker::new(&profile.settings, &profile.root, exe);
         let ui = json!({
             "maps":data.map_list(),"look":false,"friends":[],"ready":false,"errors":[],
@@ -184,6 +185,10 @@ impl Session {
             if path == "show.walls" && self.profile.settings["show"]["walls"] == false {
                 self.ui["wallLayer"] = Value::Null;
             }
+        }
+        if path == "floorPlans" {
+            self.data.floor_plans = self.profile.settings["floorPlans"] != false;
+            self.reload_map();
         }
         if path == "packMark" && self.profile.settings["packMark"] == false {
             self.raid.pack = Value::Null;
@@ -332,6 +337,11 @@ impl Session {
             .filter(|_| self.listening && s["exitRead"] != false);
         status["exitRead"] = json!({"on":s["exitRead"]!=false,"key":exits.map(|p|&p.name),
             "double":exits.is_none_or(|p|p.double),"shots":s["autoShot"],"last":status["exitRead"]["last"]});
+    }
+
+    /// Read the drawing again with the next sync.
+    pub fn reload_map(&mut self) {
+        self.bundle_id = None;
     }
 
     /// The map bundle and quest index are large. Rebuild them only when their

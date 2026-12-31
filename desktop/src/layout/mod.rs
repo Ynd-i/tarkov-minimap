@@ -15,7 +15,7 @@ mod zoom;
 mod tests;
 
 pub use camera::Camera;
-pub use geo::{Layers, Point, Projection, Rect};
+pub use geo::{drawing_rect, Layers, Point, Projection, Rect};
 pub use hud::Hud;
 pub(crate) use hud::{screenshot_action, shot_error};
 pub use items::{exit_label, needs_short, Target};

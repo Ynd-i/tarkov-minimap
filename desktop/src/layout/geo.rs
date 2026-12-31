@@ -97,6 +97,12 @@ impl Rect {
     }
 }
 
+/// Where the drawing lies on the map, before rotation and zoom.
+pub fn drawing_rect(def: &Value) -> Option<Rect> {
+    let bounds = Rect::bounds(&def["svgBounds"]).or_else(|| Rect::bounds(&def["bounds"]))?;
+    Some(Projection::new(def).rect_of(bounds))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Projection {
     sx: f64,
@@ -305,7 +311,7 @@ impl Map {
         if map_rect.width() <= 0. || map_rect.height() <= 0. {
             return None;
         }
-        let svg_rect = projection.rect_of(Rect::bounds(&def["svgBounds"]).unwrap_or(bounds));
+        let svg_rect = drawing_rect(def)?;
         let mut base = Floor::read(def);
         base.name = def["layerLabel"]
             .as_str()

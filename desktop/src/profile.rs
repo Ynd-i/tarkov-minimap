@@ -24,7 +24,7 @@ pub fn defaults() -> Value {
         "autoZoom":true,"zoomOnStart":true,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
         "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,"walkSpeed":0,"sprintSpeed":0,
-        "liveGeometry":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,
+        "liveGeometry":true,"floorPlans":true,"geometryDir":null,"autoShot":false,"autoShotKey":"","autoShotSeconds":60,
         "autoShotSmart":true,"autoShotTrash":true,
         "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
         "hotkeys":{"toggle":"Ctrl+Alt+M","lock":"Ctrl+Alt+L","zoomIn":"Ctrl+Alt+Up",

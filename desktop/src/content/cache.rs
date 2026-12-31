@@ -31,6 +31,8 @@ pub struct DataStore {
     pub lang: String,
     pub meta: Value,
     pub map_defs: Arc<Vec<Value>>,
+    /// Whether drawings use the floor plans made from the local export.
+    pub floor_plans: bool,
     datasets: HashMap<&'static str, Arc<Dataset>>,
     pub(super) items: Arc<Value>,
 }
@@ -218,6 +220,7 @@ impl DataStore {
             lang: lang.into(),
             meta,
             map_defs: Arc::new(map_defs),
+            floor_plans: true,
             datasets,
             items: Arc::new(items),
         }
