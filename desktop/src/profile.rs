@@ -19,7 +19,7 @@ pub fn defaults() -> Value {
             "extractLabels":true,"trail":true,"edges":true,"walls":false,"route":true
         },
         "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot",
-        "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,"autoUpdate":true,
+        "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,
         "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto","renderOnCpu":false,
         "autoZoom":true,"zoomOnStart":true,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},

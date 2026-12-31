@@ -75,8 +75,8 @@ jobs:
           grep -q '[^[:space:]]' changes.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
           {
             echo "**Download \`$zip\` below**, extract the whole ZIP and open **Tarkov Minimap.exe**."
-            echo "Version 0.2.1 and newer update themselves. Quit an older one from its tray icon first."
-            echo "New here? Read the [guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md)."
+            echo "If you are updating, quit the old version from its tray icon first. New here? Read the"
+            echo "[guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md)."
             cat changes.md
             echo
             echo "SHA-256 of the ZIP: \`$(sha256sum "dist/$zip" | cut -d' ' -f1)\`"

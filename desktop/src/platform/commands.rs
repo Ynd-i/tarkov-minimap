@@ -222,8 +222,6 @@ impl App<'_> {
                 self.report_refresh = true;
                 self.refresh(true);
             }
-            "checkUpdate" => self.check_update(),
-            "installUpdate" => self.install_update(),
             "rescanLogs" if !self.rescan => self.rescan_logs(),
             "party" => {
                 if self.options.offline {

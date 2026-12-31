@@ -234,10 +234,9 @@ pub(super) fn open_link(hwnd: HWND, address: &str) {
     };
     let domain = url.host_str().unwrap_or("");
     if url.scheme() != "https"
-        || address != crate::panels::RELEASES
-            && !["tarkov.dev", "fandom.com"]
-                .iter()
-                .any(|d| domain == *d || domain.ends_with(&format!(".{d}")))
+        || !["tarkov.dev", "fandom.com"]
+            .iter()
+            .any(|d| domain == *d || domain.ends_with(&format!(".{d}")))
     {
         return;
     }

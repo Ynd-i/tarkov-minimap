@@ -95,11 +95,6 @@ impl Ui<'_> {
             );
             self.toggle("Start with Windows, hidden in the tray", "startWithWindows");
         }
-        if self.group("Updates", false) {
-            self.toggle("Install new versions automatically", "autoUpdate");
-            self.update_status();
-            self.note("New versions come from the minimap’s page on GitHub. It looks for one when it starts and every six hours, installs it between raids and opens again by itself.", MUTED);
-        }
         if self.group("Character & language", false) {
             self.character();
         }

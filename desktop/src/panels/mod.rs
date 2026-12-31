@@ -17,8 +17,6 @@ use draw::{Control, Scrollbar, Ui};
 use input::{Drag, Editor};
 use route::{Plan, Segment};
 
-pub const RELEASES: &str = "https://github.com/Ynd-i/tarkov-minimap/releases/latest";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum Panel {
     Map,
