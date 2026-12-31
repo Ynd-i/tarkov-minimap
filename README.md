@@ -5,7 +5,7 @@ you face, the exits you can use this raid, the way to your quests, and your frie
 
 **[Download the latest version](https://github.com/Ynd-i/tarkov-minimap/releases/latest)** · 64-bit Windows 10 or 11 (tested on 11) · free
 
-![The minimap on Customs, with the player, exits, spawns and raid clock](https://raw.githubusercontent.com/Ynd-i/tarkov-minimap/main/docs/minimap.png)
+![The minimap on Customs, with your position, a quest route, exits and possible spawns](https://raw.githubusercontent.com/Ynd-i/tarkov-minimap/main/docs/minimap.png)
 
 ## What it shows
 
@@ -47,8 +47,10 @@ The EXE isn't signed, so Windows may show "Windows protected your PC". Every rel
 its page lists the ZIP's SHA-256.
 
 **To update,** quit the old version from its tray icon and open the new one. Your settings and quest
-progress stay in `%APPDATA%\Tarkov Minimap`. To uninstall, turn off **Settings > Preferences >
-Startup > Start with Windows** if you use it, then delete the app's folder and that one.
+progress stay in `%APPDATA%\Tarkov Minimap`.
+
+**To uninstall,** turn off **Settings > Preferences > Startup > Start with Windows** if you use it. Then
+delete the app's folder and `%APPDATA%\Tarkov Minimap`.
 
 ## Your first raid
 
@@ -91,9 +93,9 @@ You can change the hotkeys under **Settings > UI > Hotkeys**.
 - **Green, orange and blue dots:** PMC, Scav and co-op exits. A hollow one needs something, such as
   money or a flare. Hover over it to see what.
 - **Violet squares:** transits to other maps
-- **Yellow diamonds:** quest places
+- **Yellow diamonds:** quest places. Numbered circles are the stops on your route.
 - **Red diamonds:** where other PMCs may have spawned. They disappear after 3 minutes.
-- **Light-violet markers:** where bosses can spawn, never where they are
+- **Light-violet stars:** where bosses can spawn, never where they are
 
 Arrows on the edge point to things outside the view. A small triangle means a floor above or below you.
 
