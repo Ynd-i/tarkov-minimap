@@ -28,6 +28,7 @@ use std::sync::{
     mpsc::{self, Receiver, SyncSender},
     Arc, Mutex,
 };
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 pub(super) struct Mail<T> {
@@ -104,6 +105,7 @@ pub(super) type Target = Arc<Mutex<Wanted>>;
 pub(super) struct Watcher {
     pub read: Receiver<Files>,
     stop: mpsc::Sender<()>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Watcher {
@@ -113,11 +115,19 @@ impl Drop for Watcher {
 }
 
 impl Watcher {
-    fn start(wake: Wake, run: impl FnOnce(Post<Files>, Receiver<()>) + Send + 'static) -> Self {
+    fn start(
+        name: &str,
+        wake: Wake,
+        run: impl FnOnce(Post<Files>, Receiver<()>) + Send + 'static,
+    ) -> Self {
         let Mail { read, post } = Mail::new(wake);
         let (stop, rx) = mpsc::channel();
-        std::thread::spawn(move || run(post, rx));
-        Self { read, stop }
+        let thread = Some(spawn(name, move || run(post, rx)));
+        Self { read, stop, thread }
+    }
+
+    pub fn died(&mut self) -> bool {
+        died(&mut self.thread)
     }
 
     pub fn logs(
@@ -127,7 +137,7 @@ impl Watcher {
         force: bool,
         isolated: bool,
     ) -> Self {
-        Self::start(wake, move |post, quit| {
+        Self::start("log watcher", wake, move |post, quit| {
             let mut reader: Option<LogWatcher> = None;
             let mut path = dir.clone();
             let mut count = 0;
@@ -178,7 +188,7 @@ impl Watcher {
     /// announce all walls as soon as they are ready. Also picks up maps that
     /// something else puts in one of the folders.
     pub fn walls(wake: Wake, folders: Vec<PathBuf>, target: Target) -> Self {
-        Self::start(wake, move |post, quit| {
+        Self::start("wall reader", wake, move |post, quit| {
             step_aside();
             let running = || quit.try_recv() == Err(mpsc::TryRecvError::Empty);
             let first = folders[0].clone();
@@ -230,7 +240,7 @@ impl Watcher {
     }
 
     pub fn screens(wake: Wake, dir: PathBuf, start: Option<i64>) -> Self {
-        Self::start(wake, move |post, quit| {
+        Self::start("screenshot watcher", wake, move |post, quit| {
             let valid = dir.is_dir();
             if !valid
                 && !post.send(Files::Screens {
@@ -309,6 +319,13 @@ fn job(
             post.send(lost);
         }
     });
+}
+
+/// Whether a thread panicked since the last call. One that ended by itself is fine.
+pub(super) fn died(thread: &mut Option<JoinHandle<()>>) -> bool {
+    thread
+        .take_if(|thread| thread.is_finished())
+        .is_some_and(|thread| thread.join().is_err())
 }
 
 pub(super) fn refresh(
@@ -575,6 +592,20 @@ mod tests {
                 _ => unreachable!(),
             });
             assert_eq!(sent.collect::<Vec<_>>(), answers);
+        }
+    }
+
+    #[test]
+    fn a_watcher_that_panicked_has_died_and_one_that_ended_has_not() {
+        for broken in [true, false] {
+            let mut watcher = Watcher::start("test", Arc::new(|| {}), move |_, _| {
+                assert!(!broken, "broken on purpose")
+            });
+            while watcher.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(watcher.died(), broken);
+            assert!(!watcher.died());
         }
     }
 

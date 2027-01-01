@@ -73,6 +73,8 @@ struct App<'a> {
     screens: Option<Watcher>,
     walls: Option<Watcher>,
     wall_target: Target,
+    /// What was started again after it died. It gets no third try.
+    revived: std::collections::HashSet<&'static str>,
     party: Party,
     recycle: Vec<background::Recycle>,
     input: Option<input::Listener>,
@@ -208,6 +210,7 @@ impl<'a> App<'a> {
             screens: None,
             walls: None,
             wall_target: Default::default(),
+            revived: Default::default(),
             party,
             recycle: vec![],
             input: None,

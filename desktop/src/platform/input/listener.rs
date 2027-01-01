@@ -2,6 +2,7 @@
 //! dialog on the UI thread must not change when a turn or tap happened.
 use super::{Motion, Sample};
 use crate::imagery::scene::Wake;
+use crate::platform::background::died;
 use crate::tracking::Groups;
 use std::io::{self, Write};
 use std::sync::{
@@ -171,6 +172,10 @@ impl Listener {
 
     pub fn next(&self) -> Option<(i64, Sample)> {
         self.samples.as_ref()?.try_recv().ok()
+    }
+
+    pub fn died(&mut self) -> bool {
+        died(&mut self.worker)
     }
 }
 
