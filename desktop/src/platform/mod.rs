@@ -27,7 +27,7 @@ use display::{Display, Pointer};
 use options::Options;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use window::{Event, Window};
 use windows::Win32::{
     System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
@@ -85,6 +85,8 @@ struct App<'a> {
     redraw: bool,
     quit: bool,
     failures: usize,
+    /// When drawing failed the last two times.
+    failed: [i64; 2],
     raid_shown: bool,
     raid_locked: bool,
     was_moving: bool,
@@ -215,6 +217,7 @@ impl<'a> App<'a> {
             redraw: true,
             quit: false,
             failures: 0,
+            failed: [0; 2],
             raid_shown: false,
             raid_locked: false,
             was_moving: false,
@@ -307,7 +310,10 @@ impl<'a> App<'a> {
         }
         if self.display.is_none() {
             self.tray_buildings = None;
-            let on_cpu = self.options.has("bench-warp");
+            // A lost card draws again on the next try. One that fails twice in half a
+            // minute leaves the map to the processor. Good frames in between say
+            // nothing, because a new device starts without the map.
+            let on_cpu = self.options.has("bench-warp") || ticks() - self.failed[0] < 30_000;
             let display = Display::new(&self.window, self.cache.clone(), &self.session.ui, on_cpu)?;
             self.session.ui["status"]["softwareRendering"] = display.device.software.into();
             self.display = Some(display);
@@ -377,6 +383,7 @@ impl<'a> App<'a> {
                         .as_array_mut()
                         .unwrap()
                         .push(e.to_string().into());
+                    self.failed = [self.failed[1], tick];
                     self.failures += 1;
                     if self.options.isolated || self.failures > 2 {
                         return Err(e);
@@ -451,6 +458,7 @@ fn launch(options: &Options) -> AppResult<Option<Restart>> {
 
 pub fn run() -> i32 {
     let opts = Options::parse();
+    let begun = Instant::now();
     // The window and the instance lock are gone by now, so the new version can start.
     let result = launch(&opts).and_then(|restart| {
         if let Some(Restart { update, visible }) = restart {
@@ -461,7 +469,12 @@ pub fn run() -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            opts.failure(&e.to_string());
+            // The version before an update still watches this one start. It comes
+            // back if this one ends, but not while a message waits for a click.
+            let watched = opts.has("updated") && begun.elapsed() < Duration::from_secs(2);
+            if !watched {
+                opts.failure(&e.to_string());
+            }
             1
         }
     }
