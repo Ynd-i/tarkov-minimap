@@ -92,6 +92,18 @@ fn read_or(path: &Path, defaults: Value) -> io::Result<Value> {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, false)
+}
+
+/// Write a file that only the player can make again. Windows may put the new
+/// name on the disk before the new content, so a power cut could leave a file
+/// full of zeros. Waiting for the content first leaves the old file or the new
+/// one. That takes too long for map tiles, which can be loaded again.
+fn save(path: &Path, value: &Value) -> io::Result<()> {
+    replace(path, &serde_json::to_vec(value)?, true)
+}
+
+fn replace(path: &Path, bytes: &[u8], wait_for_disk: bool) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -102,8 +114,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         WRITE.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
-    written.inspect_err(|_| {
+    let write = || {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        if wait_for_disk {
+            file.sync_all()?;
+        }
+        drop(file);
+        fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
         let _ = fs::remove_file(tmp);
     })
 }
@@ -162,7 +182,7 @@ impl Profile {
     }
     fn save(&self, name: &str, value: &Value) -> io::Result<()> {
         let timer = timings::start(Step::Save);
-        let result = write_json(&self.root.join(name), value);
+        let result = save(&self.root.join(name), value);
         timer.stop();
         result
     }
