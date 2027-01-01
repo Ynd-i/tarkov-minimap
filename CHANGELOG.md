@@ -2,6 +2,9 @@
 
 ## 0.3.0
 
+- Waiting beside a beacon target no longer checks it off. After placing the marker, right-click
+  its map pin or tick the objective under Quests.
+
 **A map that stays sharp**
 
 - The map no longer turns blurry and sharp again while you turn, zoom, move, enter a building or change

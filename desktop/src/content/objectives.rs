@@ -109,6 +109,26 @@ impl DataStore {
             .unwrap_or_default()
     }
 
+    // Keep every match. Multiple catalog objectives may share a trigger.
+    pub(crate) fn marker_objectives(&self, mode: &str, map: &str, zone: &str) -> Vec<Value> {
+        let mut matches = Vec::new();
+        for task in self.tasks(mode) {
+            for obj in &task.objectives {
+                if obj.kind.as_deref() == Some("mark")
+                    && obj
+                        .zones
+                        .iter()
+                        .any(|z| z.map.as_deref() == Some(map) && z.id.as_deref() == Some(zone))
+                {
+                    if let Some(id) = &obj.id {
+                        matches.push(json!({"quest":task.id, "objective":id}));
+                    }
+                }
+            }
+        }
+        matches
+    }
+
     pub fn quest_index(&self, mode: &str) -> Value {
         let Some(ds) = self.dataset(mode) else {
             return json!([]);

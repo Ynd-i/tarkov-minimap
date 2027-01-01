@@ -89,6 +89,12 @@ fn application(line: &str, last: &mut i64) -> Option<Value> {
 }
 
 fn output(line: &str, timer: &mut Option<clock::Timer>) -> Option<Value> {
+    // BeaconPlacer announces entry before the player uses a marker.
+    if line.contains("BPLACER.") {
+        let zone = rx!(r"\|Info\|output\|<b>BPLACER\.</b> Entered add: ([A-Za-z0-9_-]{1,128})\s*$")
+            .captures(line)?;
+        return Some(json!({"t":stamp(line)?,"kind":"markerZone","zone":&zone[1]}));
+    }
     if let Some(m) =
         rx!(r"(?i)\|output\|\[exfiltration\] PMC scav exits applied \(([0-9a-f]{24})\):")
             .captures(line)
@@ -390,6 +396,31 @@ mod tests {
             read_json(&cache).unwrap()["folders"][names[0]],
             json!(recovered)
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn beacon_entry_is_one_zone_event_even_across_split_writes() {
+        let root = std::env::temp_dir().join(format!("marker-logs-{}", std::process::id()));
+        let folder = root.join("log_2026.01.02_3-04-05");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("test output_000.log");
+        let line = "2026-01-02 03:04:10.054|1|Info|output|<b>BPLACER.</b> Entered add: place_peacemaker_002_N3";
+        fs::write(&path, line).unwrap();
+        let (mut logs, events) = LogWatcher::replay(&root, &root, false);
+        assert!(events.is_empty());
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "\r\nEFT.Interactive.BeaconPlacer:Update()").unwrap();
+        writeln!(file, "{line} extra").unwrap();
+        writeln!(file, "{}", line.replace("Entered add", "Exited")).unwrap();
+        drop(file);
+        assert_eq!(
+            logs.poll(),
+            vec![
+                json!({"t":stamp(line).unwrap(),"kind":"markerZone","zone":"place_peacemaker_002_N3"})
+            ]
+        );
+        assert!(logs.poll().is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 

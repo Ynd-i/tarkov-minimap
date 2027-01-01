@@ -206,6 +206,9 @@ fn objective(src: &Value, raw: &Value) -> Value {
                 .filter(|z| z["position"].is_object())
                 .map(|z| {
                     let mut zone = location(z);
+                    if let Some(id) = z["id"].as_str() {
+                        zone["id"] = id.into();
+                    }
                     zone["map"] = z["map"].clone();
                     zone
                 })

@@ -484,3 +484,31 @@ fn the_accuracy_log_says_why_a_picture_was_forced() {
     let kept = tag(Some(json!({"t":1,"off":9.9})), Some("ring")).unwrap();
     assert_eq!(kept, json!({"t":1,"off":9.9,"indoor":true,"forced":"ring"}));
 }
+
+#[test]
+fn beacon_entry_is_diagnostic_only_during_the_current_raid() {
+    exercise("marker-zone", |app| {
+        let path = app.profile.root.join("marker-zones.jsonl");
+        let ev = json!({"kind":"markerZone","zone":"place_peacemaker_002_N3","t":11_000});
+        app.replay(history());
+        let before = app.profile.quests.clone();
+        app.event(ev.clone(), 11_000);
+        assert!(!path.exists());
+        app.trace_markers = true;
+        let mut stale = ev.clone();
+        stale["t"] = 9999.into();
+        app.event(stale, 11_000);
+        assert!(!path.exists());
+        app.event(ev.clone(), 11_000);
+        assert_eq!(app.profile.quests, before);
+        assert_eq!(app.history, history());
+        app.event(json!({"kind":"end","t":12_000}), 12_000);
+        app.event(ev, 13_000);
+        assert_eq!(
+            profile::read_json(&path).unwrap(),
+            json!({
+                "kind":"markerZone","zone":"place_peacemaker_002_N3","t":11_000,"map":"m","matches":[]
+            })
+        );
+    });
+}

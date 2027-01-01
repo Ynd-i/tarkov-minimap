@@ -141,6 +141,8 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 #[serde(default)]
 pub(super) struct Zone {
     #[serde(skip_serializing)]
+    pub id: Option<Box<str>>,
+    #[serde(skip_serializing)]
     pub map: Option<Box<str>>,
     #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     x: Option<Option<Number>>,
