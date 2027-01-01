@@ -86,13 +86,15 @@ your position is estimated between screenshots and where that goes wrong.
   when you stood still inside a "plant / mark / stash" zone for as long as the planting takes
   (`data\plant-times.json`). Stopping at the place of a quest item only fades the marker
   ("probably"), because picking it up cannot be seen. Kills, hand-overs and found-in-raid items
-  are never guessed. A wrong tick is undone by clicking it under Quests.
+  are never guessed. A wrong tick is undone by clicking it under Quests. You can count these yourself:
+  `Ctrl+Alt+K` adds one to the objective you are at, and the lists have − and +.
 - **The quest route** (`desktop/src/content/route`): every open requirement with a place becomes a stop; places within
   75 m of each other share one. The order is the shortest way from the first position of the raid (take a
   screenshot right after you spawn) through all stops to one of your exits: exact up to ten stops, a close
   approximation beyond. It is measured in straight lines, without walls or locked doors. Quests of tier S
   (0.75 standing or more) and A (0.25, or 65 000 experience) always make the route; B joins when it adds at
-  most 200 m, C at most 100 m. Your own choice in the list overrides that. Before a raid the order is
+  most 200 m, C at most 100 m. With a trader chosen, all quests that belong to them or raise their standing
+  make the route, and any other joins when it adds at most 100 m. Your own choice in the list overrides that. Before a raid the order is
   provisional. What to bring (markers, items, keys, weapons, hours) comes from tarkov.dev; the minimap
   cannot see your inventory, so you tick off what you have. PMC raids only.
 - **Backpack**: a double press of the game's "drop backpack" key (read from the game's control

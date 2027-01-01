@@ -261,6 +261,10 @@ impl App<'_> {
                 let action = match name {
                     "questActive" => "quest-active",
                     "objectiveDone" => "objective-done",
+                    "objectiveCount" => "objective-count",
+                    "placeChecked" => "place-checked",
+                    "questDone" => "quest-done",
+                    "routeTrader" => "route-trader",
                     // Enter or blur may arrive before the first frame in a new mode.
                     "plantTime" if args[2] == self.session.mode() => "plant-time",
                     "exitCharacter" => "exit-character",
@@ -297,6 +301,30 @@ impl App<'_> {
             }
         }
         self.sync();
+    }
+
+    /// Tick off one part of an objective without opening the panel.
+    fn mark(&mut self, id: &str, place: Value) {
+        if self.session.edit("objective-step", id, &place, now()) != true {
+            return;
+        }
+        self.sync();
+        let quests = &self.session.ui["quests"];
+        let obj = quests["mapTasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|t| t["objectives"].as_array().into_iter().flatten())
+            .find(|o| o["id"] == id);
+        let label = obj.map_or("", |o| text(&o["text"]));
+        let message = match quests["tally"][id].as_i64() {
+            Some(n) => format!(
+                "{n} de {} · {label}",
+                obj.map_or(&Value::Null, |o| &o["count"])
+            ),
+            None => format!("Hecho · {label}. Si no era así, desmárcalo en Quests."),
+        };
+        self.notify(message, 3500);
     }
 
     fn button(&mut self, button: Button) {
@@ -339,6 +367,13 @@ impl App<'_> {
                 self.view.cycle_target();
                 self.redraw = true;
             }
+            "done" => match self.view.at_hand() {
+                Some((id, place)) => self.mark(&id, place.into()),
+                None => self.notify(
+                    "No tienes ningún objetivo cerca. Acércate a uno o elígelo en el mapa.",
+                    3000,
+                ),
+            },
             "side" => self.command("exitSide", &json!([])),
             "aim" => {
                 self.session.flip_aim(&mut self.view, t);
@@ -377,13 +412,8 @@ impl App<'_> {
             .and_then(|d| d.frame.hit(p))
             .map(|h| h.action.clone());
         match (action, right) {
-            (Some(MapAction::Pin(id)), true) => {
-                self.command("objectiveDone", &json!([id, true]));
-                self.notify(
-                    "Marked done. Untick it under Quests to bring it back.",
-                    3500,
-                );
-            }
+            (Some(MapAction::Pin(id)), true) => self.mark(&id, Value::Null),
+            (Some(MapAction::Done(id, place)), false) => self.mark(&id, place.into()),
             (Some(MapAction::Pin(id)), false) => self.view.toggle_pin(&id),
             (Some(MapAction::Exit(id)), true) => self.command("exitNotMine", &json!([id])),
             (Some(MapAction::Pack), true) => self.command("packClear", &json!([])),

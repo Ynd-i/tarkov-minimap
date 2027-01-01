@@ -3,7 +3,13 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, value::RawValue, Number, Value};
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
+
+/// From this many quests behind it, a quest gets a star. About one in seven does.
+const STAR_FROM: usize = 5;
 
 // Keep each bundled map in the executable's read-only JSON until it is used.
 // The first lookup decodes it and later lookups borrow the same value.
@@ -48,6 +54,38 @@ pub struct Dataset {
     pub(super) tasks: Box<[Task]>,
 }
 
+impl Dataset {
+    /// Count for every quest how many others wait behind it. Most quests open
+    /// only the next one, so the whole chain tells more than the next step.
+    pub(super) fn count_unlocks(&mut self) {
+        let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+        for task in &self.tasks {
+            for need in &task.needs {
+                next.entry(need).or_default().push(&task.id);
+            }
+        }
+        let counts: Vec<_> = self
+            .tasks
+            .iter()
+            .map(|task| {
+                let mut seen = HashSet::from([task.id.as_str()]);
+                let mut stack = vec![task.id.as_str()];
+                while let Some(id) = stack.pop() {
+                    for &follower in next.get(id).into_iter().flatten() {
+                        if seen.insert(follower) {
+                            stack.push(follower);
+                        }
+                    }
+                }
+                seen.len() - 1
+            })
+            .collect();
+        for (task, n) in self.tasks.iter_mut().zip(counts) {
+            task.unlocks = n;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Task {
@@ -61,6 +99,8 @@ pub(super) struct Task {
     pub map: Option<Box<str>>,
     pub restartable: bool,
     pub needs: Box<[String]>,
+    #[serde(skip)]
+    pub unlocks: usize,
     pub xp: f64,
     pub rep: Box<[Value]>,
     pub rep_own: f64,
@@ -81,6 +121,9 @@ impl Task {
         if let Some(level) = &self.level {
             out["level"] = level.clone().into();
         }
+        if self.unlocks >= STAR_FROM {
+            out["unlocks"] = self.unlocks.into();
+        }
         out
     }
 }
@@ -97,7 +140,7 @@ pub(super) struct Objective {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub optional: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    count: Option<Number>,
+    pub count: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bring: Option<Box<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,6 +162,12 @@ pub(super) struct Objective {
 }
 
 impl Objective {
+    /// How many times it has to be done, such as three markers or five kills.
+    pub fn amount(&self) -> i64 {
+        let n = self.count.as_ref().and_then(Number::as_f64);
+        n.map_or(1, |n| n as i64).max(1)
+    }
+
     pub fn label(&self) -> Value {
         let mut out = json!({});
         if let Some(id) = &self.id {

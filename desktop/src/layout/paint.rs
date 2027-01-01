@@ -188,6 +188,8 @@ impl Paint {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Action {
     Pin(String),
+    /// Tick off this objective, or one part of it at the given place.
+    Done(String, Option<String>),
     Exit(String),
     Pack,
     Floor,

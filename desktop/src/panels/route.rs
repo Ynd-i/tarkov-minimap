@@ -326,8 +326,57 @@ impl Ui<'_> {
         }
     }
 
+    /// Work for one trader: their quests lead the ranking and the route.
+    fn trader_choice(&mut self) {
+        let current = text(&self.state["route"]["trader"]);
+        let traders = array(&self.state["traders"]);
+        if traders.is_empty() && current.is_empty() {
+            return;
+        }
+        let choice = |label: String, name: &str| {
+            let action = Action::Command("routeTrader", json!([name]));
+            Choice::new(label, name == current, action)
+        };
+        let mut choices = vec![choice("Todos los traders".into(), "")];
+        for t in traders {
+            let name = text(&t["trader"]);
+            let tasks = num(&t["tasks"]) as usize;
+            let mut label = name.to_owned();
+            if tasks > 0 {
+                label.push_str(&format!(" · {}", plural(tasks, "misión", "misiones")));
+            }
+            if num(&t["rep"]) > 0. {
+                label.push_str(&format!(" · {}", standing(&t["rep"])));
+            }
+            choices.push(choice(label, name));
+        }
+        if choices.iter().all(|c| !c.on) {
+            choices.push(choice(current.into(), current));
+        }
+        self.left(
+            box_at(self.x, self.y, self.width(), LINE_H),
+            "Ruta óptima para",
+            SMALL,
+            MUTED,
+        );
+        self.y += LINE_H + 2.;
+        let r = self.row(26.);
+        self.select(r, "Trader de la ruta", choices);
+        self.tip(
+            r,
+            "Elige un trader para subir su lealtad lo antes posible. Las misiones de los demás solo entran si quedan de paso.",
+        );
+        self.y += 7.;
+    }
+
     fn plan_maps(&mut self) {
         let maps = array(&self.state["plan"]);
+        self.trader_choice();
+        let trader = text(&self.state["route"]["trader"]);
+        if maps.is_empty() && !trader.is_empty() {
+            self.note(&format!("Ninguna misión activa de {trader} tiene algo que hacer en un mapa. Elige otro trader o acepta más misiones suyas."), MUTED);
+            return;
+        }
         if maps.is_empty() {
             self.note("Ninguna misión activa tiene algo que hacer en un mapa. Las que aceptes en el juego aparecen aquí solas.", MUTED);
             return;
@@ -358,6 +407,10 @@ impl Ui<'_> {
             let stops = num(&m["stops"]) as usize;
             if stops > 0 {
                 line.push_str(&format!(", {}", plural(stops, "parada", "paradas")));
+            }
+            let off = num(&m["off"]) as usize;
+            if off > 0 {
+                line.push_str(&format!(", {off} fuera de la ruta"));
             }
             self.note(&line, MUTED);
             let mut list: Vec<_> = supplies(m)
@@ -408,7 +461,11 @@ impl Ui<'_> {
                 self.y += 31.;
             }
             if i == 0 {
-                self.note("Es el mapa que más te da ahora", MUTED);
+                if trader.is_empty() {
+                    self.note("Es el mapa que más te da ahora", MUTED);
+                } else {
+                    self.note(&format!("Es el mapa que más te da con {trader}"), MUTED);
+                }
                 let r = self.row(25.);
                 self.block(r, 5., QUEST);
                 self.center(r, "Preparar ruta", BOLD, BG);
@@ -432,12 +489,24 @@ impl Ui<'_> {
 
     fn route_choices(&mut self, d: &Value) {
         let list = array(&d["quests"]);
+        self.trader_choice();
         if list.is_empty() {
             self.note("Todo hecho en este mapa.", MUTED);
+            self.finished(d);
             return;
         }
-        self.note("Primero las que más lealtad y experiencia dan. Las de tier bajo entran si quedan de camino. Pulsa una para ver qué pide.", MUTED);
+        let trader = text(&d["trader"]);
+        if trader.is_empty() {
+            self.note("Primero las que más lealtad y experiencia dan. Las de tier bajo entran si quedan de camino. Pulsa una para ver qué pide.", MUTED);
+        } else {
+            self.note(&format!("Entran todas las que suben a {trader}. Las demás, solo si quedan de paso. Pulsa una para ver qué pide."), MUTED);
+        }
+        let mut others = false;
         for q in list {
+            if !trader.is_empty() && q["mine"] == false && !others {
+                others = true;
+                self.section("De otros traders");
+            }
             let id = text(&q["id"]);
             let name = text(&q["name"]);
             let selected = self.model.plan.selected.as_deref() == Some(id);
@@ -460,8 +529,11 @@ impl Ui<'_> {
                     (num(&q["xp"]) / 1000.).round()
                 ));
             }
+            if num(&q["unlocks"]) > 0. {
+                info.push(format!("lleva a {} misiones más", num(&q["unlocks"])));
+            }
             let w = self.width() - 70.;
-            let lines = self.wrap(name, w, BOLD);
+            let lines = self.wrap(&quests::starred(q), w, BOLD);
             let meta = self.wrap(&info.join(", "), w, SMALL);
             let r = self.row(((lines.len() + meta.len()) as f64 * LINE_H).max(34.));
             let label = Rect::new(r.x0, r.y0, r.x1 - 39., r.y1);
@@ -510,8 +582,12 @@ impl Ui<'_> {
             }
             if selected {
                 for o in array(&q["objs"]) {
-                    self.route_action(d, o, true, o["done"] == true);
+                    self.route_action(d, o, true, o["done"] == true, text(&o["id"]));
                 }
+                self.single_button(
+                    "Marcar toda la misión",
+                    Op::command("questDone", json!([id, true])),
+                );
                 if q["placed"] != true {
                     self.note("No tiene un sitio fijo en el mapa", AMBER);
                 }
@@ -529,10 +605,50 @@ impl Ui<'_> {
             self.route_card(start, rect, CARD, if selected { 0xff958038 } else { LINE });
             self.y += 6.;
         }
+        self.finished(d);
     }
 
-    fn route_action(&mut self, data: &Value, o: &Value, detail: bool, done: bool) {
-        let b = &o["bring"];
+    /// Everything ticked on this map that the route no longer visits. Unticking
+    /// a step puts it back.
+    fn finished(&mut self, d: &Value) {
+        let list = array(&d["finished"]);
+        if list.is_empty() {
+            return;
+        }
+        self.section("Ya hecho");
+        self.note(
+            "Desmarca lo que todavía te falte y vuelve a la ruta.",
+            MUTED,
+        );
+        for o in list {
+            self.route_action(d, o, false, true, text(&o["id"]));
+        }
+    }
+
+    /// One step with what it needs. With an id it can be ticked off here.
+    fn route_action(&mut self, data: &Value, o: &Value, detail: bool, done: bool, id: &str) {
+        let outer = self.x;
+        let tick = !id.is_empty();
+        if tick {
+            let check = box_at(self.x, self.y + 2., 24., 24.);
+            self.checkbox(check.center(), done, QUEST);
+            self.hit(
+                check,
+                &format!("Hecho · {}", text(&o["text"])),
+                Op::command("objectiveDone", json!([id, !done])),
+            );
+            self.tip(
+                check,
+                if done {
+                    "Desmarcar: todavía falta"
+                } else {
+                    "Marcar como hecho"
+                },
+            );
+            self.x += 28.;
+        }
+        // What a finished step needed is only in the way.
+        let b = if done { &Value::Null } else { &o["bring"] };
         let mut pics: Vec<_> = array(&b["keys"]).iter().map(array).collect();
         let items = array(&b["items"]);
         if !items.is_empty() {
@@ -610,7 +726,11 @@ impl Ui<'_> {
                 QUEST,
             );
         }
-        if num(&o["many"]) > 0. {
+        if tick {
+            let label = text(&o["text"]);
+            self.counter(id, label, num(&o["count"]), num(&o["got"]), done);
+        }
+        if num(&o["many"]) > 0. && !done {
             self.paragraph(
                 &format!("Puede estar en {} sitios", num(&o["many"])),
                 SMALL,
@@ -620,8 +740,9 @@ impl Ui<'_> {
         if !detail && !text(&o["task"]).is_empty() {
             self.paragraph(text(&o["task"]), SMALL, MUTED);
         }
-        self.x = start;
-        self.y = self.y.max(top + pic_height) + 2.;
+        self.x = outer;
+        let least = if tick { 21. } else { 0. };
+        self.y = self.y.max(top + pic_height).max(top + least) + 2.;
     }
 
     fn pack(&mut self, d: &Value) {
@@ -755,7 +876,7 @@ impl Ui<'_> {
                     .find(|o| o["id"] == g["obj"])
                     .unwrap_or(&d["objs"][text(&g["obj"])]);
                 if obj.is_object() {
-                    self.route_action(d, obj, false, false);
+                    self.route_action(d, obj, false, false, "");
                 }
             }
         }
@@ -847,8 +968,8 @@ impl Ui<'_> {
             for o in array(&stop["objs"]) {
                 let obj = &d["objs"][text(&o["id"])];
                 let complete = o["done"] == true;
-                if obj.is_object() && !(done && complete) {
-                    self.route_action(d, obj, false, complete);
+                if obj.is_object() {
+                    self.route_action(d, obj, false, complete, text(&o["id"]));
                 }
             }
             self.y += 6.;
@@ -867,11 +988,12 @@ impl Ui<'_> {
         if !loose.is_empty() {
             self.section("Sin sitio fijo");
             for o in loose {
-                self.route_action(d, o, false, false);
+                self.route_action(d, o, false, false, text(&o["id"]));
             }
         } else if stops.is_empty() {
             self.note("No hay ninguna misión en la ruta.", MUTED);
         }
+        self.finished(d);
     }
 
     fn stop_name(&mut self, name: &str, leg: &Value, stop: Option<(usize, bool)>, color: Color) {
