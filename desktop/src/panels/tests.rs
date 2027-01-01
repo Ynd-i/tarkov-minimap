@@ -1685,6 +1685,29 @@ fn incomplete_route_data_never_shows_a_stale_preview_and_pack_summary_stays_on_s
 }
 
 #[test]
+fn route_texts_are_not_cut_off_in_the_narrowest_window() {
+    let mut s = data();
+    s["planRoute"]["name"] = json!("Streets of Tarkov");
+    let mut m = panel(Panel::Quests);
+    m.tab = Tab::Plan;
+    m.plan.selected = Some("q".into());
+    for (key, segment) in [
+        (None, Segment::Quests),
+        (Some("b"), Segment::Quests),
+        (Some("b"), Segment::Pack),
+        (Some("b"), Segment::Steps),
+    ] {
+        m.plan.key = key.map(str::to_owned);
+        m.plan.segment = segment;
+        // A low window has narrower tabs, a high one shows the whole page.
+        for height in [180., 2000.] {
+            let body = labels(&frame(&mut m, &s, Point::new(240., height)));
+            assert!(!body.contains('…'), "{body}");
+        }
+    }
+}
+
+#[test]
 fn hover_descriptions_and_menu_hits_are_limited_to_the_stage() {
     let s = data();
     let mut m = panel(Panel::Quests);
