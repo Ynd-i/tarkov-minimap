@@ -449,8 +449,13 @@ impl App<'_> {
             changed = true;
         }
         while let Some(event) = self.walls.as_ref().and_then(|w| w.read.try_recv().ok()) {
+            // Progress is one line in Settings. A big map reports it hundreds of times.
+            if matches!(event, Files::Preparing(..) | Files::Reading(..)) {
+                self.redraw |= self.panels.open() == Some(Panel::Settings);
+            } else {
+                changed = true;
+            }
             self.files(event, t);
-            changed = true;
         }
         if changed {
             self.sync();
