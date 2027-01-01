@@ -84,9 +84,11 @@ fn usable(ds: &Dataset) -> bool {
 }
 
 fn load_dataset(path: &Path) -> Option<Dataset> {
-    serde_json::from_slice(&fs::read(path).ok()?)
+    let mut dataset = serde_json::from_slice(&fs::read(path).ok()?)
         .ok()
-        .filter(usable)
+        .filter(usable)?;
+    dataset.count_unlocks();
+    Some(dataset)
 }
 
 fn download_dataset(
@@ -96,10 +98,11 @@ fn download_dataset(
 ) -> Result<(Dataset, Vec<u8>), String> {
     let data = fetch_mode(mode, lang, fetch)?;
     let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
-    let dataset = serde_json::from_value(data).map_err(|e| e.to_string())?;
+    let mut dataset: Dataset = serde_json::from_value(data).map_err(|e| e.to_string())?;
     if !usable(&dataset) {
         return Err(format!("Empty maps or quests for {mode}"));
     }
+    dataset.count_unlocks();
     Ok((dataset, bytes))
 }
 
