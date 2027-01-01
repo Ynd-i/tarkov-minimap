@@ -7,6 +7,14 @@
 - The Quests panel no longer asks how long it takes to place a marker.
 - The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and
   distances and prices are written the English way, such as 1.2 km and 41,000 ₽.
+- If Tarkov crashes or you close it during a raid, the minimap no longer believes that the raid goes on for
+  ever. The raid ends when you start the game again, or a few minutes after the raid clock has run out.
+  Before, the minimap could open over your desktop days later, hold back updates and show you to your friends
+  as still in a raid.
+- The window no longer stays locked if the minimap closes during a raid. Only a lock you set yourself outside
+  a raid is kept. If your window is still locked from an older version, unlock it once with Ctrl+Alt+L or
+  from the tray icon.
+- A raid played in the hour when the clocks go back now starts and ends at the right time.
 - A crash or a power cut no longer keeps the minimap from starting. If your settings or quest progress are
   damaged, it brings them back from its last start and tells you so. The damaged file stays next to them. Both
   files are now also saved in a way that survives a power cut.
