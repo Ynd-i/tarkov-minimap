@@ -37,6 +37,10 @@
 
 - The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and
   distances and prices are written the English way, such as 1.2 km and 41,000 ₽.
+- The minimap does less work beside the game while it reads the walls of a map. It used to refresh everything
+  for each part of the map, up to 246 times on Streets.
+- The new start option `--timings` measures how long the minimap's work takes on your PC. It writes
+  `timings.json` into `%APPDATA%\Tarkov Minimap`.
 
 ## 0.3.0
 

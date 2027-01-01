@@ -40,11 +40,42 @@ npm start -- "--user-data=$env:LOCALAPPDATA\Tarkov Minimap Trial"
 | `--offline` | No downloads and no friends |
 | `--logs-dir=PATH`, `--screens-dir=PATH`, `--controls-dir=PATH` | Override the game folders |
 | `--marker-trace` | Record the marker zones you enter in a raid, for the [marker test](marker-test.md) |
+| `--timings` | [Measure the app](#measure-a-raid) and write `timings.json` into the profile folder |
 
 Quote the entire argument if a path contains spaces.
 
 The [Windows comparison](../desktop/bench/README.md) measures RAM, CPU and GPU use against the earlier
 Electron client.
+
+## Measure a raid
+
+`--timings` shows what the minimap costs on a PC that runs the game. Quit a running minimap from its tray
+icon first, because a second start only shows that one. Then open PowerShell in the minimap's folder, start
+it like this, play, and quit it from the tray icon.
+
+```powershell
+& '.\Tarkov Minimap.exe' --timings
+```
+
+The result is `%APPDATA%\Tarkov Minimap\timings.json`, or `timings.json` in the `--user-data` folder. The app
+writes it once a minute and when it quits. Every start with `--timings` replaces it, also the restart after
+an automatic update. Turn off **Settings > Preferences > Updates** while you measure, and copy the file
+before you start again.
+
+The file holds the app's version, how many minutes it ran, the name of the graphics card and whether the
+processor draws instead (`software`). It holds no paths, player names or positions. The times are in
+milliseconds, for raids under `inRaid` and for everything else, loading screens included, under
+`outsideRaid`. The maximum is exact and the percentiles are at most 3% off. A `pass` that waited for you in
+the tray menu or in a folder dialog is left out.
+
+| Name | What it times |
+| --- | --- |
+| `pass` | One round of input, files and timers, with the `sync` and `save` in it |
+| `sync` | A full refresh of the quests, exits, route and map |
+| `save` | Writing the settings or the quests |
+| `frame` | Working out what the map shows |
+| `draw` | The rest of a picture that changed, up to `present` |
+| `present` | Handing the picture to Windows, which can include waiting for the screen |
 
 ## Release
 

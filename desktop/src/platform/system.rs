@@ -1,5 +1,6 @@
 //! Windows shell integration. Files continue to live in the Electron profile
 //! so a player can move between client versions without migrating a directory.
+use crate::timings;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -205,7 +206,9 @@ pub(super) fn choose(hwnd: HWND, title: &str, start: Option<&Path>) -> Result<Pa
                 let _ = dialog.SetFolder(&folder);
             }
         }
-        dialog.Show(hwnd)?;
+        let shown = dialog.Show(hwnd);
+        timings::waited();
+        shown?;
         Ok(path_from_string(
             dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?,
         ))

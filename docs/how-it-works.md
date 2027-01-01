@@ -411,4 +411,5 @@ Settings and saved data live in `%APPDATA%\Tarkov Minimap`.
 | `raids.jsonl`, `raid-now.json` | Past raid decisions and the current raid |
 | `accuracy.jsonl` | Each estimate compared with the next real position |
 | `last-start.json` | Detected paths, map, raid start and quest counts for troubleshooting. It omits invitation codes and player names. Check the paths for personal information before you share it. |
+| `timings.json` | How long the minimap's work takes on your PC. Only the start option `--timings` writes it. |
 | `mapdata` | Downloaded maps, quests and drawings |

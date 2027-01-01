@@ -1,4 +1,5 @@
 //! Compatibility with existing installations. Field names are part of the on-disk format.
+use crate::timings::{self, Step};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
@@ -154,10 +155,16 @@ impl Profile {
         })
     }
     pub fn save_settings(&self) -> io::Result<()> {
-        write_json(&self.root.join("settings.json"), &self.settings)
+        self.save("settings.json", &self.settings)
     }
     pub fn save_quests(&self) -> io::Result<()> {
-        write_json(&self.root.join("quests.json"), &self.quests)
+        self.save("quests.json", &self.quests)
+    }
+    fn save(&self, name: &str, value: &Value) -> io::Result<()> {
+        let timer = timings::start(Step::Save);
+        let result = write_json(&self.root.join(name), value);
+        timer.stop();
+        result
     }
     pub fn set(&mut self, key: &str, value: Value) -> bool {
         let d = defaults();

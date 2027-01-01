@@ -9,6 +9,7 @@ use crate::{
     layout::{Frame, Kind, MapView, Point, Rect},
     panels::{Panel, PanelFrame, Panels},
     session::Session,
+    timings::{self, Step},
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -255,7 +256,10 @@ impl Display {
         let hover = pointer.relative(stage);
         let opened = panels.open().is_some();
         view.resize(stage.width(), stage.height());
+        let timer = timings::start(Step::Frame);
         let frame = view.frame(time, opened, hover, |s, f| self.device.measure(s, f));
+        timer.stop();
+        let drawing = timings::start(Step::Draw);
         let same_map = presentation.can_reuse(self.reusable_stage, stage, opened)
             && self.scene.ready()
             && !self.scene.retry_due(time)
@@ -370,7 +374,9 @@ impl Display {
             });
             self.device.paint(&overlay, Point::default())?;
         }
-        self.device.present(snapshot)?;
+        self.device.finish(snapshot)?;
+        drawing.stop();
+        self.device.present()?;
         self.reusable_stage = (!opened && message.is_none()).then_some(stage);
         Ok(true)
     }

@@ -2,6 +2,7 @@
 //! here. A device or DPI change discards these and the map's triangles and tiles.
 use crate::imagery::{scene::Scene, Pixels};
 use crate::layout::{Camera, Font, Paint, Point, Rect};
+use crate::timings::{self, Step};
 use std::collections::HashMap;
 use std::path::Path;
 use windows::{
@@ -351,14 +352,22 @@ impl Device {
         Ok(())
     }
 
-    pub fn present(&self, snapshot: Option<&Path>) -> Result<()> {
+    /// Complete the picture. `present` then puts it on the screen.
+    pub fn finish(&self, snapshot: Option<&Path>) -> Result<()> {
         unsafe {
             self.rt.EndDraw(None, None)?;
             if let Some(path) = snapshot {
                 self.snapshot(path)?;
             }
-            self.swap.Present(1, DXGI_PRESENT(0)).ok()
         }
+        Ok(())
+    }
+
+    pub fn present(&self) -> Result<()> {
+        let timer = timings::start(Step::Present);
+        let result = unsafe { self.swap.Present(1, DXGI_PRESENT(0)) };
+        timer.stop();
+        result.ok()
     }
 
     /// Diagnostic capture reads this application's back buffer before flip.

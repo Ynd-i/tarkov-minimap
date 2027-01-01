@@ -44,7 +44,8 @@ impl Screen {
 
     fn present(&self, device: &Device, name: &str) -> RgbImage {
         let path = self.dir.join(format!("{name}.png"));
-        device.present(Some(&path)).unwrap();
+        device.finish(Some(&path)).unwrap();
+        device.present().unwrap();
         image::open(path).unwrap().to_rgb8()
     }
 
@@ -563,7 +564,8 @@ fn a_map_leaves_the_graphics_card_with_its_scene() {
     // The memory is free when no frame uses it any more.
     for _ in 0..100 {
         device.begin();
-        device.present(None).unwrap();
+        device.finish(None).unwrap();
+        device.present().unwrap();
     }
     let left = megabytes(&device);
     assert!(left + 80 < shown, "{shown} MB with the map, {left} without");
