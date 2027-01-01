@@ -381,11 +381,12 @@ fn starting_the_game_after_a_crash_ends_the_raid_once() {
     run.app.isolated = false;
     run.log(6, "output", TIMER);
     assert!(run.app.in_raid());
+    // The minimap starts while the game is loading and has not logged anything yet.
+    let next = run.root.join("Logs/log_2026.01.15_12-10-00");
+    fs::create_dir(&next).unwrap();
     run.restart();
     assert!(run.app.in_raid());
     run.app.isolated = false;
-    let next = run.root.join("Logs/log_2026.01.15_12-10-00");
-    fs::create_dir(&next).unwrap();
     fs::write(
         next.join("test application.log"),
         "2026-01-15 12:11:00.000|1|Info|application|Session mode: Regular\n",

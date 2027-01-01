@@ -336,11 +336,14 @@ impl LogWatcher {
             if !live && complete {
                 cache[&key] = json!(events);
             }
-            if i > 0 && !events.is_empty() {
+            let spoke = !events.is_empty();
+            if i > 0 && spoke {
                 history.push(relaunched(t));
             }
             history.extend(events);
-            if i + 1 == watcher.count {
+            // Stay with the last game that said something, as poll() does. It can only
+            // end that game's raid if it finds the next folder itself.
+            if live && (spoke || watcher.active.is_none()) {
                 watcher.active = Some(folder);
             }
         }
@@ -457,14 +460,17 @@ mod tests {
         assert_eq!(kinds(&events), ["start"]);
         fs::create_dir(root.join(names[1])).unwrap();
         assert!(logs.poll().is_empty());
-        let (_, events) = LogWatcher::replay(&root, &root, false);
+        let (mut restarted, events) = LogWatcher::replay(&root, &root, false);
         assert_eq!(kinds(&events), ["start"]);
-        // The game ends it, and the player is back in a raid afterwards.
+        // The game ends it, and the player is back in a raid afterwards. Also if the
+        // minimap started while the game was loading and had no line yet.
         write(names[1], "03:35:00");
-        let live = logs.poll();
-        assert_eq!(kinds(&live), ["end", "start"]);
-        assert_eq!(live[0], relaunch(names[1]));
-        assert!(logs.poll().is_empty());
+        for logs in [&mut logs, &mut restarted] {
+            let live = logs.poll();
+            assert_eq!(kinds(&live), ["end", "start"]);
+            assert_eq!(live[0], relaunch(names[1]));
+            assert!(logs.poll().is_empty());
+        }
         // An older folder, such as a restored copy, says nothing about it.
         write("log_2026.01.01_3-04-05", "03:10:00");
         assert!(logs.poll().is_empty());
@@ -499,6 +505,24 @@ mod tests {
                 json!({"t":stamp(line).unwrap(),"kind":"markerZone","zone":"place_peacemaker_002_N3"})
             ]
         );
+        assert!(logs.poll().is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_restart_beside_a_folder_without_lines_still_follows_the_running_game() {
+        let root = std::env::temp_dir().join(format!("raid-silent-{}", std::process::id()));
+        let running = root.join("log_2026.01.02_3-04-05");
+        fs::create_dir_all(&running).unwrap();
+        fs::create_dir(root.join("log_2026.01.02_3-30-00")).unwrap();
+        let log = running.join("test application.log");
+        let start = "2026-01-02 03:10:00.000|1|Info|application|GameStarted:1\n";
+        let end = "2026-01-02 03:40:00.000|1|Info|application|GC mode switched to Enabled\n";
+        fs::write(&log, start).unwrap();
+        let (mut logs, events) = LogWatcher::replay(&root, &root, false);
+        assert_eq!(events, [json!({"t":stamp(start),"kind":"start"})]);
+        fs::write(&log, format!("{start}{end}")).unwrap();
+        assert_eq!(logs.poll(), [json!({"t":stamp(end),"kind":"end"})]);
         assert!(logs.poll().is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
