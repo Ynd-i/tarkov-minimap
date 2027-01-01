@@ -285,7 +285,7 @@ impl<'a> App<'a> {
         self.cancel_drag();
         self.window.release_pointer();
         self.window.hide();
-        if let Some(mut display) = self.display.take() {
+        if let Some(display) = self.display.take() {
             if self.view.watching_buildings() {
                 self.tray_buildings = display.scene.take_buildings();
             }

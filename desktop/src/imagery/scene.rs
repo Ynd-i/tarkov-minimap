@@ -1,8 +1,10 @@
-//! Viewport-driven rasterization. A worker belongs to a single map and floor.
-//! Dropping its receiver discards late results after a map or device change.
+//! What the camera sees of a map. A drawing is loaded once, for every floor,
+//! turn and zoom. Satellite tiles are loaded for the current view and floor.
+//! Dropping a receiver discards late results after a map or device change.
 use super::{
+    mesh::{transform, visible, Drawn, Mesh, Run},
     tiles::{Cache, Grid, Tile},
-    vector::{raster, Drawing, Indoors, TILE_SIZE},
+    vector::{Drawing, Indoors},
     Pixels,
 };
 use crate::layout::{Camera, Layers, MapView, Point, Projection, Rect};
@@ -12,93 +14,42 @@ use std::sync::{mpsc, Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Layer {
-    Overview,
-    Vector,
     Base,
     Floor,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key(Layer, Tile);
-const OVERVIEW: Key = Key(Layer::Overview, Tile { z: 0, x: 0, y: 0 });
-const DRAWING_GRID: Grid = Grid {
-    size: TILE_SIZE as f64,
-    min: -8,
-    max: 16,
-};
 const VISIBLE_LIMIT: usize = 400;
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 struct Reply {
     key: Key,
     pixels: Result<Option<Pixels>, String>,
-    hit: Option<Indoors>,
 }
 
-struct Rasterizer {
+/// Loads the tiles of one floor.
+struct TileLoader {
     request: mpsc::Sender<Key>,
     results: mpsc::Receiver<Reply>,
     busy: bool,
 }
 
-fn overview(extent: Rect) -> [u32; 2] {
-    let factor = 768. / extent.width().max(extent.height());
-    [extent.width(), extent.height()].map(|s| (factor * s).round().max(1.) as u32)
-}
-
-impl Rasterizer {
-    fn start(
-        cache: Cache,
-        drawing: Option<Arc<Drawing>>,
-        layers: Layers,
-        svg: Rect,
-        wake: Wake,
-    ) -> Self {
+impl TileLoader {
+    fn start(cache: Cache, layers: Layers, wake: Wake) -> Self {
         let (request, job) = mpsc::channel::<Key>();
         let (done, results) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let tree = drawing
-                .as_ref()
-                .and_then(|d| d.render_tree(&layers.groups).ok());
-            let mut hit = drawing
-                .as_ref()
-                .zip(tree.as_ref())
-                .map(|(d, t)| d.indoors(t));
             while let Ok(key @ Key(layer, tile)) = job.recv() {
-                let pixels = match layer {
-                    Layer::Overview | Layer::Vector => Ok(tree.as_ref().and_then(|t| {
-                        if layer == Layer::Overview {
-                            let size = overview(svg);
-                            raster(t, size, size.map(f64::from), [0.; 2])
-                        } else {
-                            let scale = 2f64.powi(tile.z);
-                            let [x, y, ..] = tile.region(DRAWING_GRID.size);
-                            raster(
-                                t,
-                                [TILE_SIZE; 2],
-                                [svg.width() * scale, svg.height() * scale],
-                                [(x - svg.x0) * scale, (y - svg.y0) * scale],
-                            )
-                        }
-                    })),
-                    Layer::Base | Layer::Floor => {
-                        let tpl = if layer == Layer::Base {
-                            &layers.base_tiles
-                        } else {
-                            &layers.floor_tiles
-                        };
-                        tpl.as_ref()
-                            .map(|u| cache.load(&tile.url(u)))
-                            .unwrap_or(Ok(None))
-                    }
+                let tpl = if layer == Layer::Base {
+                    &layers.base_tiles
+                } else {
+                    &layers.floor_tiles
                 };
-                if done
-                    .send(Reply {
-                        key,
-                        pixels,
-                        hit: hit.take(),
-                    })
-                    .is_err()
-                {
+                let pixels = tpl
+                    .as_ref()
+                    .map(|u| cache.load(&tile.url(u)))
+                    .unwrap_or(Ok(None));
+                if done.send(Reply { key, pixels }).is_err() {
                     break;
                 }
                 wake();
@@ -109,6 +60,26 @@ impl Rasterizer {
             results,
             busy: false,
         }
+    }
+}
+
+/// Everything the app needs of a drawing.
+struct Loaded {
+    groups: Vec<(String, Option<String>)>,
+    mesh: Mesh,
+    indoors: Indoors,
+}
+
+impl Loaded {
+    /// None if this is not an SVG, or one without a usable size.
+    fn read(svg: &str, def: &Value) -> Option<Self> {
+        let drawing = Drawing::parse(svg, def)?;
+        let tree = drawing.tree().ok()?;
+        Some(Self {
+            mesh: drawing.mesh(&tree),
+            indoors: drawing.indoors(&tree),
+            groups: drawing.groups,
+        })
     }
 }
 
@@ -143,7 +114,7 @@ pub enum TrayBuildings {
 
 impl TrayBuildings {
     /// A startup in the tray may never have created a graphics device.
-    /// Resolve vector fills once, off the UI thread, without rendering tiles.
+    /// Read the shapes of the buildings once, off the UI thread.
     pub fn load(bundle: &Value) -> Self {
         let Some(svg) = bundle["svg"].as_str() else {
             return Self::Ready(None);
@@ -153,7 +124,7 @@ impl TrayBuildings {
         let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
             let hit = Drawing::parse(&svg, &def).and_then(|drawing| {
-                let tree = drawing.render_tree(&[]).ok()?;
+                let tree = drawing.tree().ok()?;
                 Some(drawing.indoors(&tree))
             });
             let _ = send.send(hit);
@@ -177,34 +148,41 @@ impl TrayBuildings {
     }
 }
 
-pub struct Scene<B> {
+pub struct Scene<B, S> {
     cache: Cache,
     grid: Grid,
     wake: Wake,
-    drawing: Option<Arc<Drawing>>,
+    /// The SVG and the map definition, until they are loaded.
+    source: Option<(String, Value)>,
+    loading: Option<mpsc::Receiver<Option<Loaded>>>,
+    // Only the device keeps the corners and indices after the upload.
+    drawing: Option<Loaded>,
+    shape: Option<S>,
+    runs: Vec<Run>,
     floors: Option<(i32, bool, Layers)>,
-    worker: Option<Rasterizer>,
-    hit: Option<Indoors>,
+    worker: Option<TileLoader>,
     // Only the GPU bitmap survives the upload, never a second full CPU copy.
     bitmaps: IndexMap<Key, Option<B>>,
     draw: Vec<Placement>,
     caps: [Option<(i32, i64)>; 2],
 }
 
-impl<B> Scene<B> {
+impl<B, S> Scene<B, S> {
     pub fn new(bundle: &Value, cache: Cache, wake: Wake) -> Self {
-        let drawing = bundle["svg"]
+        let source = bundle["svg"]
             .as_str()
-            .and_then(|s| Drawing::parse(s, &bundle["def"]))
-            .map(Arc::new);
+            .map(|svg| (svg.to_owned(), bundle["def"].clone()));
         Self {
             cache,
             grid: Grid::new(&bundle["def"]),
             wake,
-            drawing,
+            source,
+            loading: None,
+            drawing: None,
+            shape: None,
+            runs: vec![],
             floors: None,
             worker: None,
-            hit: None,
             bitmaps: IndexMap::new(),
             draw: vec![],
             caps: [None, None],
@@ -212,35 +190,15 @@ impl<B> Scene<B> {
     }
 
     pub fn building(&self, view: &MapView) -> Option<Rect> {
-        building(view, self.hit.as_ref())
+        building(view, self.drawing.as_ref().map(|d| &d.indoors))
     }
 
-    pub fn take_buildings(&mut self) -> Option<TrayBuildings> {
-        self.hit.take().map(|hit| TrayBuildings::Ready(Some(hit)))
-    }
-
-    pub fn clear(&mut self) {
-        self.reset_layers(false);
-    }
-
-    fn reset_layers(&mut self, keep_base: bool) {
-        // Discard the old receiver even when keeping satellite bitmaps.
-        // Its last reply may contain a different floor at the same tile key.
-        self.worker = None;
-        self.floors = None;
-        self.hit = None;
-        self.draw.clear();
-        if keep_base {
-            self.bitmaps.retain(|key, _| key.0 == Layer::Base);
-            self.caps[1] = None;
-        } else {
-            self.bitmaps.clear();
-            self.caps = [None, None];
-        }
+    pub fn take_buildings(self) -> Option<TrayBuildings> {
+        Some(TrayBuildings::Ready(Some(self.drawing?.indoors)))
     }
 
     pub fn ready(&self) -> bool {
-        self.worker.as_ref().is_none_or(|w| !w.busy)
+        self.loading.is_none() && self.worker.as_ref().is_none_or(|w| !w.busy)
     }
 
     /// An expired zoom cap can switch to cached tiles without starting a worker.
@@ -248,10 +206,57 @@ impl<B> Scene<B> {
         self.caps.iter().flatten().any(|&(_, retry)| now >= retry)
     }
 
+    /// The satellite tiles, above the drawing.
     pub fn images(&self) -> impl Iterator<Item = (&B, Rect, f32)> {
         self.draw
             .iter()
             .filter_map(|p| Some((self.bitmaps.get(&p.key)?.as_ref()?, p.rect, p.opacity)))
+    }
+
+    /// What the camera sees of the drawing, once that is on the graphics device.
+    pub fn drawing(&self) -> Option<Drawn<'_, S>> {
+        Some(Drawn {
+            shape: self.shape.as_ref().filter(|_| !self.runs.is_empty())?,
+            size: self.drawing.as_ref()?.mesh.size,
+            runs: &self.runs,
+        })
+    }
+
+    /// Start to load the drawing when the camera first needs it, and take it in
+    /// when it is there.
+    fn load<E>(
+        &mut self,
+        camera: &Camera,
+        upload: impl FnOnce(&Mesh) -> Result<S, E>,
+    ) -> Result<(), E> {
+        if let Some(results) = &self.loading {
+            let loaded = match results.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                result => result.ok().flatten(),
+            };
+            self.loading = None;
+            let Some(mut loaded) = loaded else {
+                return Ok(());
+            };
+            let mesh = &mut loaded.mesh;
+            if !mesh.indices.is_empty() {
+                self.shape = Some(upload(mesh)?);
+            }
+            (mesh.corners, mesh.indices) = (vec![], vec![]);
+            self.drawing = Some(loaded);
+        } else if camera.use_svg {
+            self.loading = self.source.take().map(|(svg, def)| {
+                let (done, results) = mpsc::channel();
+                let wake = self.wake.clone();
+                std::thread::spawn(move || {
+                    if done.send(Loaded::read(&svg, &def)).is_ok() {
+                        wake();
+                    }
+                });
+                results
+            });
+        }
+        Ok(())
     }
 
     fn set_layers(&mut self, view: &MapView, camera: &Camera) {
@@ -278,19 +283,23 @@ impl<B> Scene<B> {
                 .floors
                 .as_ref()
                 .is_some_and(|(_, _, old)| old.base_tiles == layers.base_tiles);
-        self.reset_layers(keep_base);
-        let source = if camera.use_svg {
-            self.drawing.clone()
+        // Discard the old receiver even when keeping satellite bitmaps.
+        // Its last reply may contain a different floor at the same tile key.
+        self.worker = None;
+        if keep_base {
+            self.bitmaps.retain(|key, _| key.0 == Layer::Base);
+            self.caps[1] = None;
         } else {
-            None
-        };
-        self.worker = Some(Rasterizer::start(
-            self.cache.clone(),
-            source,
-            layers.clone(),
-            camera.svg_rect,
-            self.wake.clone(),
-        ));
+            self.bitmaps.clear();
+            self.caps = [None, None];
+        }
+        if layers.base_tiles.is_some() || layers.floor_tiles.is_some() {
+            self.worker = Some(TileLoader::start(
+                self.cache.clone(),
+                layers.clone(),
+                self.wake.clone(),
+            ));
+        }
         self.floors = Some((camera.floor, camera.use_svg, layers));
     }
 
@@ -306,27 +315,16 @@ impl<B> Scene<B> {
             return Ok(());
         };
         worker.busy = false;
-        if reply.hit.is_some() {
-            self.hit = reply.hit;
-        }
         let Key(layer, tile) = reply.key;
         let bitmap = match reply.pixels {
             Ok(pixels) => pixels.map(upload).transpose()?,
             Err(_) => {
-                if matches!(layer, Layer::Base | Layer::Floor) {
-                    let i = usize::from(layer == Layer::Floor);
-                    self.caps[i] = Some((tile.z - 1, now + 120_000));
-                }
+                let i = usize::from(layer == Layer::Floor);
+                self.caps[i] = Some((tile.z - 1, now + 120_000));
                 None
             }
         };
-        if layer == Layer::Overview && bitmap.is_none() {
-            // XML may be well-formed but lack a usable SVG viewport.
-            self.drawing = None;
-            self.clear();
-        } else {
-            self.bitmaps.insert(reply.key, bitmap);
-        }
+        self.bitmaps.insert(reply.key, bitmap);
         Ok(())
     }
 
@@ -337,58 +335,25 @@ impl<B> Scene<B> {
         dpi: f64,
         now: i64,
         upload: impl FnOnce(Pixels) -> Result<B, E>,
+        upload_mesh: impl FnOnce(&Mesh) -> Result<S, E>,
     ) -> Result<(), E> {
+        self.runs.clear();
+        self.load(camera, upload_mesh)?;
+        if camera.use_svg && self.loading.is_some() {
+            return Ok(());
+        }
         self.set_layers(view, camera);
         self.receive(now, upload)?;
-        if self.floors.is_none() {
-            self.set_layers(view, camera);
-        }
         let layers = &self.floors.as_ref().unwrap().2;
+        if let Some(drawing) = self.drawing.as_ref().filter(|_| camera.use_svg) {
+            let mesh = &drawing.mesh;
+            let transform = transform(mesh.size, camera);
+            self.runs = visible(&mesh.parts, transform, view.size(), &layers.groups);
+        }
         let visible = camera.visible_rect();
         let scale = camera.scale * dpi;
         self.draw.clear();
         let mut next = None;
-        let mut pending_vectors = Vec::new();
-        if camera.use_svg && self.drawing.is_some() {
-            let bounds = camera.svg_rect;
-            let mut z = DRAWING_GRID.zoom(scale);
-            // Keep a viewport of drawing tiles resident, even on large displays.
-            let mut cells = loop {
-                if let Some(tiles) =
-                    DRAWING_GRID.visible(z, intersection(visible, bounds), VISIBLE_LIMIT)
-                {
-                    break tiles;
-                }
-                if z <= DRAWING_GRID.min {
-                    break vec![];
-                }
-                z -= 1;
-            };
-            clip_corners(&mut cells, camera, z);
-            if !self.bitmaps.contains_key(&OVERVIEW) {
-                next = Some(OVERVIEW);
-            }
-            if let Some(&tile) = cells
-                .iter()
-                .find(|&&t| !self.bitmaps.contains_key(&Key(Layer::Vector, t)))
-            {
-                // Both images contain the dimmed ground. Painting even one
-                // detail tile over the overview would brighten that cell.
-                next.get_or_insert(Key(Layer::Vector, tile));
-                pending_vectors = cells;
-                self.draw.push(Placement {
-                    key: OVERVIEW,
-                    rect: bounds,
-                    opacity: 1.,
-                });
-            } else {
-                self.draw.extend(cells.into_iter().map(|tile| Placement {
-                    key: Key(Layer::Vector, tile),
-                    rect: region(tile, &DRAWING_GRID),
-                    opacity: 1.,
-                }));
-            }
-        }
         for (i, (layer, enabled)) in [
             (Layer::Base, layers.base_tiles.is_some()),
             (Layer::Floor, layers.floor_tiles.is_some()),
@@ -443,56 +408,21 @@ impl<B> Scene<B> {
                 });
             }
         }
-        self.trim_cache(
-            camera.use_svg && layers.floor_tiles.is_none(),
-            &pending_vectors,
-        );
-        let worker = self.worker.as_mut().unwrap();
-        if let Some(key) = next.filter(|_| !worker.busy) {
+        self.trim_cache();
+        if let Some((key, worker)) = next.zip(self.worker.as_mut().filter(|w| !w.busy)) {
             worker.busy = worker.request.send(key).is_ok();
         }
         Ok(())
     }
 
-    fn trim_cache(&mut self, vector_only: bool, pending_vectors: &[Tile]) {
-        // Keep recently loaded neighbors during zoom animation. Evict just
-        // the oldest surplus, never the active viewport. Eight spare vector
-        // tiles cost 2 MiB. Keep downloaded imagery's existing retry policy.
-        let spare = if vector_only { 8 } else { 12 };
-        let mut excess = self
-            .bitmaps
-            .len()
-            .saturating_sub(self.draw.len() + pending_vectors.len() + spare);
-        if excess != 0 {
-            self.bitmaps.retain(|key, _| {
-                if (vector_only && excess == 0)
-                    || *key == OVERVIEW
-                    || (key.0 == Layer::Vector && pending_vectors.contains(&key.1))
-                    || self.draw.iter().any(|p| p.key == *key)
-                {
-                    true
-                } else {
-                    excess = excess.saturating_sub(1);
-                    false
-                }
-            });
+    /// Keep recently loaded neighbors during zoom animation, never evict the
+    /// active viewport.
+    fn trim_cache(&mut self) {
+        if self.bitmaps.len() > self.draw.len() + 12 {
+            self.bitmaps
+                .retain(|key, _| self.draw.iter().any(|p| p.key == *key));
         }
     }
-}
-
-fn clip_corners(cells: &mut Vec<Tile>, camera: &Camera, z: i32) {
-    if camera.theta == 0. {
-        return;
-    }
-    // visible_rect checked the two map axes. Also check each square's
-    // screen projection, allowing a pixel for Direct2D's float transform.
-    let (s, c) = camera.theta.sin_cos();
-    let half = (s.abs() + c.abs()) * DRAWING_GRID.size * camera.scale / (2. * 2f64.powi(z)) + 1.;
-    // Keep the bottom edge under the translucent hint below camera.height.
-    cells.retain(|&t| {
-        let p = camera.to_screen(region(t, &DRAWING_GRID).center());
-        p.x >= -half && p.x <= camera.width + half && p.y >= -half
-    });
 }
 
 fn region(tile: Tile, grid: &Grid) -> Rect {
@@ -537,7 +467,7 @@ pub fn offline_jobs(defs: &[Value]) -> Vec<(String, Vec<Tile>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::imagery::Downloads;
+    use crate::imagery::{mesh::software, Downloads};
     use serde_json::json;
 
     fn cache() -> Cache {
@@ -594,7 +524,7 @@ mod tests {
 
     #[test]
     fn idle_layers_can_change_at_the_first_tile_retry() {
-        let mut scene = Scene::<()>::new(&Value::Null, cache(), Arc::new(|| {}));
+        let mut scene = Scene::<(), ()>::new(&Value::Null, cache(), Arc::new(|| {}));
         assert!(!scene.retry_due(1000));
         scene.caps = [Some((1, 2000)), Some((2, 1000))];
         assert!(scene.ready());
@@ -603,62 +533,6 @@ mod tests {
         scene.caps[1] = None;
         assert!(!scene.retry_due(1000));
         assert!(scene.retry_due(2000));
-    }
-
-    #[test]
-    fn dimmed_floor_draws_once_while_panning_into_uncached_cells() {
-        let bundle = json!({
-            "def":{"bounds":[[0,0],[1280,-1024]],"svgLayer":"ground",
-                "layers":[{"name":"Second","svgLayer":"up"}]},
-            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1024">
-                <g id="ground"><rect width="1280" height="1024" fill="red"/></g>
-                <g id="up"/></svg>"#
-        });
-        let mut view = MapView::default();
-        view.resize(1024., 1024.);
-        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 0);
-        view.set_floor(0, false);
-        let mut camera = view.camera().unwrap();
-        camera.scale = 1.;
-        let (wake, ready) = mpsc::channel();
-        let mut scene = Scene::new(
-            &bundle,
-            cache(),
-            Arc::new(move || {
-                let _ = wake.send(());
-            }),
-        );
-        // More than the cache's spare tile budget must finish even while
-        // the overview is the only visible bitmap.
-        for (center, requests, tiles) in [(512., 17, 16), (513., 4, 20)] {
-            camera.center = Point::new(center, 512.);
-            for step in 0..=requests {
-                scene
-                    .update(&view, &camera, 1., 0, |p| Ok::<_, ()>(p.bgra[3]))
-                    .unwrap();
-                if center == 513. || step != 0 {
-                    let mut ground = scene
-                        .images()
-                        .filter(|(_, r, _)| r.contains(Point::new(32., 32.)));
-                    let (alpha, _, opacity) = ground.next().unwrap();
-                    assert_eq!((*alpha, opacity), (115, 1.));
-                    assert!(
-                        ground.next().is_none(),
-                        "ground painted twice at step {step}"
-                    );
-                    assert_eq!(
-                        scene.images().count(),
-                        if step == requests { tiles } else { 1 }
-                    );
-                }
-                if step != requests {
-                    ready
-                        .recv_timeout(std::time::Duration::from_secs(10))
-                        .unwrap();
-                }
-            }
-            assert!(scene.ready());
-        }
     }
 
     #[test]
@@ -682,10 +556,15 @@ mod tests {
         scene.set_layers(&view, &view.camera().unwrap());
         scene.bitmaps.insert(base, Some("base"));
         scene.caps[0] = Some((0, 1000));
-        let update = |s: &mut Scene<&str>, v: &MapView| {
-            s.update(v, &v.camera().unwrap(), 1., 0, |_| {
-                Ok::<_, ()>("unexpected upload")
-            })
+        let update = |s: &mut Scene<&str, ()>, v: &MapView| {
+            s.update(
+                v,
+                &v.camera().unwrap(),
+                1.,
+                0,
+                |_| Ok::<_, ()>("unexpected upload"),
+                |_| Ok(()),
+            )
             .unwrap();
         };
         view.set_floor(0, false);
@@ -726,125 +605,232 @@ mod tests {
 
     #[test]
     fn malformed_drawing_falls_back_to_saved_satellite_tiles() {
-        let dir = std::env::temp_dir().join(format!("mm-tile-fallback-{}", std::process::id()));
-        let file = dir.join("tiles/assets.tarkov.dev/map/0/0/0.png");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        image::RgbaImage::from_pixel(2, 2, image::Rgba([120, 140, 200, 255]))
-            .save(file)
-            .unwrap();
+        let (cache, tiles) = cache_with_a_tile("tile-fallback");
         for svg in [
             "<svg><path",
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#,
         ] {
-            let bundle = json!({"key":"test","svg":svg,"def":{"bounds":[[0,0],[256,-256]],"tilePath":"https://assets.tarkov.dev/map/{z}/{x}/{y}.png"}});
+            let bundle = json!({"key":"test","svg":svg,"def":{"bounds":[[0,0],[256,-256]],"tilePath":tiles}});
             let mut view = MapView::default();
             view.resize(256., 256.);
             view.sync(&json!({"map":{"key":"test"},"bundle":bundle}), 0);
-            let mut scene = Scene::new(
-                &bundle,
-                Cache {
-                    dir: dir.clone(),
-                    ..cache()
-                },
-                Arc::new(|| {}),
-            );
+            let mut scene = Scene::new(&bundle, cache.clone(), Arc::new(|| {}));
+            settle(&mut scene, &view);
+            // It does not try the broken drawing again.
             let camera = view.camera().unwrap();
-            for _ in 0..1000 {
-                scene.update(&view, &camera, 1., 0, Ok::<_, ()>).unwrap();
-                if scene.ready() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
+            scene
+                .update(&view, &camera, 1., 0, Ok::<_, ()>, |_| Ok(()))
+                .unwrap();
             assert!(scene.ready());
             assert_eq!(
                 &scene.images().next().unwrap().0.bgra[..4],
                 &[200, 140, 120, 255]
             );
         }
-        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(cache.dir).unwrap();
     }
 
     #[test]
-    fn rotated_corners_can_be_skipped_without_losing_any_screen_pixel() {
+    fn old_satellite_tiles_go_but_never_the_visible_ones() {
+        let bundle = json!({"def":{"bounds":[[0,0],[256,-256]],"tilePath":"base"}});
         let mut view = MapView::default();
-        view.resize(343., 277.);
-        view.sync(
-            &json!({"map":{"key":"city"},"bundle":{"def":{"bounds":[[-2000,-2000],[2000,2000]]}}}),
-            0,
+        view.resize(200., 200.);
+        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 0);
+        let mut scene = Scene::<i32, ()>::new(&bundle, cache(), Arc::new(|| {}));
+        scene.set_layers(&view, &view.camera().unwrap());
+        let key = |x| Key(Layer::Base, Tile { z: 0, x, y: 0 });
+        for (last, left) in [(12, 13), (13, 1)] {
+            for x in 0..=last {
+                scene.bitmaps.insert(key(x), Some(x));
+            }
+            scene
+                .update(
+                    &view,
+                    &view.camera().unwrap(),
+                    1.,
+                    0,
+                    |_| Ok::<_, ()>(-1),
+                    |_| Ok(()),
+                )
+                .unwrap();
+            assert_eq!(scene.bitmaps.len(), left);
+            assert_eq!(scene.images().map(|(b, ..)| *b).collect::<Vec<_>>(), [0]);
+        }
+    }
+
+    #[test]
+    fn turning_zooming_panning_and_floors_need_no_loading() {
+        // Many small shapes, so that those outside of the view are left out.
+        let ground = (0..400)
+            .map(|i| format!("M{} {}h50v50h-50z", i % 20 * 50, i / 20 * 50))
+            .collect::<Vec<_>>()
+            .concat();
+        let bundle = json!({
+            "def":{"bounds":[[0,0],[1000,-1000]],"svgLayer":"ground",
+                "layers":[{"name":"Second","svgLayer":"up"}]},
+            "svg":format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 2000">
+                <g id="ground" transform="scale(2)"><path fill="red" d="{ground}"/></g>
+                <g id="up"><path fill="blue" d="M900 900h200v200h-200z"/></g></svg>"#)
+        });
+        let mut view = MapView::default();
+        view.resize(90., 70.);
+        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 0);
+        let (wake, ready) = mpsc::channel();
+        let mut scene = Scene::new(
+            &bundle,
+            cache(),
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
         );
-        let mut camera = view.camera().unwrap();
-        camera.center = Point::new(-256.25, -127.75);
-        let mut culled = 0;
-        for angle in [0_f64, 15., 45., 89., 134., 232.] {
-            camera.theta = angle.to_radians();
-            for z in [-1, 0, 1, 3] {
-                camera.scale = 0.75 * 2f64.powi(z);
-                let bounds = intersection(camera.visible_rect(), camera.svg_rect);
-                let mut cells = DRAWING_GRID.visible(z, bounds, VISIBLE_LIMIT).unwrap();
-                let before = cells.len();
-                clip_corners(&mut cells, &camera, z);
-                culled += before - cells.len();
-                let span = DRAWING_GRID.size / 2f64.powi(z);
-                for y in 0..camera.height as i32 {
-                    for x in 0..camera.width as i32 {
-                        let point = camera.to_map(Point::new(x as f64 + 0.5, y as f64 + 0.5));
-                        let cell = Tile {
-                            z,
-                            x: (point.x / span).floor() as i32,
-                            y: (point.y / span).floor() as i32,
+        let mut uploads = 0;
+        let mut update = |scene: &mut Scene<(), Mesh>, view: &MapView, camera: &Camera| {
+            let upload = |mesh: &Mesh| {
+                uploads += 1;
+                Ok(mesh.clone())
+            };
+            scene
+                .update(view, camera, 1.5, 0, |_| Err("no tiles here"), upload)
+                .unwrap();
+            uploads
+        };
+        assert!(scene.ready());
+        assert_eq!(update(&mut scene, &view, &view.camera().unwrap()), 0);
+        assert!(!scene.ready() && scene.drawing().is_none());
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        for floor in [-1, 0, -1] {
+            view.set_floor(floor, false);
+            let mut camera = view.camera().unwrap();
+            for turn in [0_f64, 15., 89., 232.] {
+                camera.theta = turn.to_radians();
+                // The map shines through a hint below the camera's view.
+                camera.height = 50.;
+                for scale in [0.2, 0.75, 3., 16.] {
+                    camera.scale = scale;
+                    camera.center = Point::new(500. + 40. / scale, 460.);
+                    assert_eq!(update(&mut scene, &view, &camera), 1);
+                    assert!(scene.ready());
+                    let drawn = scene.drawing().unwrap();
+                    let picture = software::draw(
+                        drawn.shape,
+                        drawn.runs,
+                        transform(drawn.size, &camera),
+                        [90, 70],
+                    );
+                    for (i, color) in picture.into_iter().enumerate() {
+                        let pixel = Point::new((i % 90) as f64 + 0.5, (i / 90) as f64 + 0.5);
+                        let at = camera.to_map(pixel);
+                        let far = (at.x - 500.).abs().max((at.y - 500.).abs());
+                        // How far outside of the second floor and of the map, in pixels.
+                        let [out, gone] = [50., 500.].map(|edge| (far - edge) * scale);
+                        if gone > -1. {
+                            continue;
+                        }
+                        let expected = match floor {
+                            -1 => [255, 0, 0],
+                            _ if out > 1. => [120, 9, 10],
+                            _ if out < -1. => [0, 0, 255],
+                            _ => continue,
                         };
-                        assert!(cells.contains(&cell), "{cell:?} at {angle} degrees");
+                        assert_eq!(color, expected, "{at:?} at {turn} degrees and {scale}");
                     }
                 }
             }
         }
-        assert!(culled > 0);
+        assert!(ready.try_recv().is_err());
+        // Only the device keeps the corners.
+        assert!(scene.drawing.unwrap().mesh.corners.is_empty());
     }
 
     #[test]
-    fn one_eviction_keeps_the_overview_visible_tile_and_recent_zoom() {
-        let mut scene = Scene::new(&Value::Null, cache(), Arc::new(|| {}));
-        let key = |x| {
-            Key(
-                Layer::Vector,
-                Tile {
-                    x,
-                    y: -3,
-                    z: if x == 0 { 3 } else { 4 },
-                },
-            )
-        };
-        scene.bitmaps.insert(OVERVIEW, Some(-1));
-        for x in 0..9 {
-            scene.bitmaps.insert(key(x), Some(x));
-        }
-        scene.draw.push(Placement {
-            key: key(0),
-            rect: Rect::default(),
-            opacity: 1.,
+    fn satellite_tiles_do_not_load_the_drawing() {
+        let bundle = json!({
+            "def":{"bounds":[[0,0],[256,-256]],"tilePath":"base"},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <rect width="256" height="256" fill="red"/></svg>"#
         });
-        scene.trim_cache(true, &[]);
-        assert_eq!(scene.bitmaps.len(), 9);
-        assert!(!scene.bitmaps.contains_key(&key(1)));
-        assert!(scene.bitmaps.contains_key(&OVERVIEW));
-        assert_eq!(scene.images().next().unwrap().0, &0);
-        scene.draw[0].key = key(8);
-        assert_eq!(scene.images().next().unwrap().0, &8);
-
-        // During a pan, the oldest tile can still be part of the new viewport.
-        scene.draw[0].key = OVERVIEW;
-        scene.bitmaps.insert(key(9), Some(9));
-        scene.bitmaps.insert(key(10), Some(10));
-        scene.bitmaps.insert(key(11), Some(11));
-        let visible = key(0).1;
-        scene.trim_cache(true, &[visible, Tile { x: 1, ..visible }]);
-        assert!(scene.bitmaps.contains_key(&key(0)));
-        assert!(!scene.bitmaps.contains_key(&key(2)));
+        let mut view = MapView::default();
+        view.resize(200., 200.);
+        let (wake, ready) = mpsc::channel();
+        let mut scene = Scene::<(), ()>::new(
+            &bundle,
+            cache(),
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+        );
+        let mut update = |style: &str| {
+            view.sync(
+                &json!({"map":{"key":"city"},"bundle":bundle,"settings":{"style":style}}),
+                0,
+            );
+            scene
+                .update(
+                    &view,
+                    &view.camera().unwrap(),
+                    1.,
+                    0,
+                    |_| Ok::<_, ()>(()),
+                    |_| Ok(()),
+                )
+                .unwrap();
+            (scene.ready(), scene.drawing().is_some())
+        };
+        // The drawing is not loaded for the tiles. Then it arrives while the user
+        // looks at them again.
+        for loaded in [false, true] {
+            while update("tile") != (true, false) {
+                ready
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+            }
+            assert_eq!(update("svg"), (loaded, loaded));
+        }
+        assert!(!update("tile").1);
     }
 
     #[test]
-    fn floor_and_map_changes_discard_pending_rasters_and_indoor_shapes() {
+    fn satellite_tiles_do_not_wait_for_a_drawing_that_still_loads() {
+        // A large drawing. It loads for much longer than the user needs here.
+        let drawing = "h9v9h-9v-9".repeat(9999);
+        let bundle = json!({
+            "def":{"bounds":[[0,0],[256,-256]],
+                "tilePath":"https://assets.tarkov.dev/map/{z}/{x}/{y}.png"},
+            "svg":format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <path d="M0 0{drawing}"/></svg>"#)
+        });
+        let cache = cache();
+        let downloads = cache.downloads.clone();
+        let mut view = MapView::default();
+        view.resize(200., 200.);
+        let mut scene = Scene::<(), ()>::new(&bundle, cache, Arc::new(|| {}));
+        for style in ["svg", "tile"] {
+            view.sync(
+                &json!({"map":{"key":"city"},"bundle":bundle,"settings":{"style":style}}),
+                0,
+            );
+            scene
+                .update(
+                    &view,
+                    &view.camera().unwrap(),
+                    1.,
+                    0,
+                    |_| Ok::<_, ()>(()),
+                    |_| Ok(()),
+                )
+                .unwrap();
+        }
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while downloads.blocked() == 0 {
+            assert!(std::time::Instant::now() < limit, "no tile was asked for");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_tray_keeps_the_buildings_of_the_drawing() {
         let bundle = json!({
             "def":{"bounds":[[-128,-128],[128,128]],"svgLayer":"ground",
                 "layers":[{"name":"Upper","svgLayer":"up"}]},
@@ -859,54 +845,147 @@ mod tests {
         let notify: Wake = Arc::new(move || {
             let _ = wake.send(());
         });
-        let mut scene = Scene::new(&bundle, cache(), notify.clone());
-        let update = |scene: &mut Scene<[u8; 4]>, view: &MapView| {
+        let mut scene = Scene::new(&bundle, cache(), notify);
+        let update = |scene: &mut Scene<(), [u8; 4]>, view: &MapView| {
             scene
-                .update(view, &view.camera().unwrap(), 1., 0, |p| {
-                    let offset = ((p.width * p.height / 2 + p.width / 2) * 4) as usize;
-                    Ok::<_, ()>(p.bgra[offset..offset + 4].try_into().unwrap())
-                })
+                .update(
+                    view,
+                    &view.camera().unwrap(),
+                    1.,
+                    0,
+                    |_| Ok::<_, ()>(()),
+                    |mesh| Ok(mesh.corners[0].color),
+                )
                 .unwrap();
         };
-        let wait = || {
-            ready
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .unwrap()
-        };
         update(&mut scene, &view);
-        wait();
+        assert!(scene.building(&view).is_none());
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
         update(&mut scene, &view);
+        assert_eq!(scene.drawing().unwrap().shape, &[255, 0, 0, 255]);
         assert!(scene.building(&view).is_some());
-        assert_eq!(scene.images().next().unwrap().0, &[0, 0, 255, 255]);
-        let mut tray = scene.take_buildings().unwrap();
-        assert!(tray.sample(&view).unwrap().is_some());
-        assert!(scene.take_buildings().is_none());
-        wait(); // Ground tile is queued when the user changes floor.
         view.set_floor(0, false);
         update(&mut scene, &view);
-        assert!(scene.images().next().is_none());
-        assert!(scene.building(&view).is_none());
-        wait();
-        update(&mut scene, &view);
-        assert_eq!(scene.images().next().unwrap().0, &[255, 0, 0, 255]);
-        wait();
-        // The display replaces the scene when the map changes. Reuse tile
-        // coordinates to expose any stale worker replies or cached bitmaps.
-        let next = json!({
-            "def":{"bounds":[[-128,-128],[128,128]]},
+        assert!(scene.building(&view).is_some());
+        let mut tray = scene.take_buildings().unwrap();
+        assert!(tray.sample(&view).unwrap().is_some());
+    }
+
+    /// A cache with one tile, and the template of its address.
+    fn cache_with_a_tile(name: &str) -> (Cache, String) {
+        let dir = std::env::temp_dir().join(format!("mm-{name}-{}", std::process::id()));
+        let file = dir.join("tiles/assets.tarkov.dev/up/0/0/0.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([120, 140, 200, 255]))
+            .save(file)
+            .unwrap();
+        let tiles = "https://assets.tarkov.dev/up/{z}/{x}/{y}.png".to_owned();
+        (Cache { dir, ..cache() }, tiles)
+    }
+
+    fn settle(scene: &mut Scene<Pixels, ()>, view: &MapView) {
+        let camera = view.camera().unwrap();
+        for _ in 0..10_000 {
+            scene
+                .update(view, &camera, 1., 0, Ok::<_, ()>, |_| Ok(()))
+                .unwrap();
+            if scene.ready() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the scene still loads");
+    }
+
+    #[test]
+    fn a_floor_with_only_tiles_lies_on_the_dimmed_drawing() {
+        let (cache, tiles) = cache_with_a_tile("tile-floor");
+        let dir = cache.dir.clone();
+        let bundle = json!({
+            "def":{"bounds":[[0,0],[256,-256]],"svgLayer":"ground",
+                "layers":[{"name":"Second","tilePath":tiles}]},
             "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-                <rect width="256" height="256" fill="lime"/></svg>"#
+                <g id="ground"><rect width="256" height="256" fill="red"/></g></svg>"#
         });
-        view.sync(&json!({"map":{"key":"park","detectedKey":"park"},"bundle":next,"player":{"x":0,"z":0}}), 1);
-        scene = Scene::new(&next, cache(), notify);
-        update(&mut scene, &view);
-        assert!(scene.images().next().is_none());
-        wait();
-        update(&mut scene, &view);
-        assert_eq!(scene.images().next().unwrap().0, &[0, 255, 0, 255]);
-        assert!(scene.building(&view).is_none());
-        scene.clear();
-        assert!(scene.ready() && scene.images().next().is_none());
-        assert!(scene.building(&view).is_none());
+        let mut view = MapView::default();
+        view.resize(256., 256.);
+        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 0);
+        view.set_floor(0, false);
+        let mut scene = Scene::new(&bundle, cache, Arc::new(|| {}));
+        settle(&mut scene, &view);
+        let (tile, _, opacity) = scene.images().next().unwrap();
+        assert_eq!((&tile.bgra[..4], opacity), (&[200, 140, 120, 255][..], 1.));
+        assert_eq!(scene.drawing().unwrap().runs[0].opacity, 0.45);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn satellite_tiles_stay_until_the_drawing_is_there() {
+        let (cache, tiles) = cache_with_a_tile("tile-stays");
+        let dir = cache.dir.clone();
+        let bundle = json!({
+            "def":{"bounds":[[0,0],[256,-256]],"tilePath":tiles},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <rect width="256" height="256" fill="red"/></svg>"#
+        });
+        let mut view = MapView::default();
+        view.resize(256., 256.);
+        let mut scene = Scene::new(&bundle, cache, Arc::new(|| {}));
+        for style in ["tile", "svg"] {
+            view.sync(
+                &json!({"map":{"key":"city"},"bundle":bundle,"settings":{"style":style}}),
+                0,
+            );
+            if style == "svg" {
+                let camera = view.camera().unwrap();
+                scene
+                    .update(&view, &camera, 1., 0, Ok::<_, ()>, |_| Ok(()))
+                    .unwrap();
+                assert!(!scene.ready());
+                assert_eq!(scene.images().count(), 1);
+            }
+            settle(&mut scene, &view);
+            let drawn = (scene.images().count(), scene.drawing().is_some());
+            assert_eq!(
+                drawn,
+                if style == "svg" {
+                    (0, true)
+                } else {
+                    (1, false)
+                }
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_drawing_without_shapes_is_not_uploaded() {
+        let bundle = json!({
+            "def":{"bounds":[[0,0],[256,-256]]},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"/>"#
+        });
+        let mut view = MapView::default();
+        view.resize(256., 256.);
+        view.sync(&json!({"map":{"key":"city"},"bundle":bundle}), 0);
+        let (wake, ready) = mpsc::channel();
+        let wake = Arc::new(move || {
+            let _ = wake.send(());
+        });
+        let mut scene = Scene::<(), ()>::new(&bundle, cache(), wake);
+        let camera = view.camera().unwrap();
+        let mut update = || {
+            let empty = |_: &Mesh| Err("a buffer cannot be empty");
+            scene
+                .update(&view, &camera, 1., 0, |_| Ok(()), empty)
+                .unwrap();
+            (scene.ready(), scene.drawing().is_some())
+        };
+        assert_eq!(update(), (false, false));
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(update(), (true, false));
     }
 }

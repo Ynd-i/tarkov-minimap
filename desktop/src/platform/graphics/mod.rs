@@ -1,5 +1,5 @@
 //! Direct2D with a BGRA Direct3D surface. The UI thread owns every COM object
-//! here. A device or DPI change discards these and the map's uploaded bitmaps.
+//! here. A device or DPI change discards these and the map's triangles and tiles.
 use crate::imagery::{scene::Scene, Pixels};
 use crate::layout::{Camera, Font, Paint, Point, Rect};
 use std::collections::HashMap;
@@ -20,11 +20,14 @@ use windows::{
 };
 
 mod draw;
+mod map;
 mod sprites;
 #[cfg(test)]
 mod tests;
 mod text;
-pub type MapScene = Scene<ID2D1Bitmap>;
+pub type MapScene = Scene<ID2D1Bitmap, map::Shape>;
+
+const BACKGROUND: u32 = 0xff0a1113;
 
 fn point(p: Point) -> D2D_POINT_2F {
     D2D_POINT_2F {
@@ -71,6 +74,7 @@ pub struct Device {
     cone: ID2D1RadialGradientBrush,
     text: text::Text,
     sprites: Option<sprites::Atlas>,
+    map: map::Canvas,
     map_layer: bool,
     dashes: HashMap<[u32; 2], ID2D1StrokeStyle>,
     paths: HashMap<Vec<i32>, ID2D1PathGeometry>,
@@ -123,7 +127,12 @@ impl Device {
             driver,
             None,
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
+            // The map needs 32-bit indices. An older card leaves it to WARP.
+            Some(&[
+                D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_10_1,
+                D3D_FEATURE_LEVEL_10_0,
+            ]),
             D3D11_SDK_VERSION,
             Some(&desc),
             Some(&mut swap),
@@ -181,6 +190,7 @@ impl Device {
         )?;
         let text = text::Text::new()?;
         let sprites = sprites::Atlas::new(&rt, dpi).ok();
+        let map = map::Canvas::new(&d3d, &rt, [width, height], dpi)?;
         Ok(Self {
             swap,
             d3d,
@@ -191,6 +201,7 @@ impl Device {
             cone,
             text,
             sprites,
+            map,
             map_layer: false,
             paths: HashMap::new(),
             dashes: HashMap::new(),
@@ -249,7 +260,7 @@ impl Device {
         unsafe {
             self.rt.BeginDraw();
             self.rt.SetTransform(&transform(Point::default(), 0., 1.));
-            self.rt.Clear(Some(&color(0xff0a1113)));
+            self.rt.Clear(Some(&color(BACKGROUND)));
         }
     }
 
@@ -278,10 +289,12 @@ impl Device {
         }
     }
 
-    pub fn background(&self, scene: &MapScene, camera: &Camera, origin: Point) {
-        let at = camera
-            .to_screen(Point::default())
-            .offset(origin.x, origin.y);
+    /// Cover an area of the window with the map, below the markers.
+    pub fn background(&mut self, scene: &MapScene, camera: &Camera, area: Rect) -> Result<()> {
+        if let Some(drawing) = scene.drawing() {
+            self.drawing(&drawing, camera, area)?;
+        }
+        let at = camera.to_screen(Point::default()).offset(area.x0, area.y0);
         unsafe {
             // Adjacent image quads must share a hard edge. Filtering each
             // tile's coverage separately leaves a translucent grid during pan.
@@ -300,6 +313,7 @@ impl Device {
             self.rt.SetTransform(&transform(Point::default(), 0., 1.));
             self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
+        Ok(())
     }
 
     pub fn paint(&mut self, list: &[Paint], origin: Point) -> Result<()> {

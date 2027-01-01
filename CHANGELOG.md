@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+**A map that stays sharp**
+
+- The map no longer turns blurry and sharp again while you turn, zoom, move, enter a building or change
+  floor. The minimap used to load pictures of the map for each view. Now it draws the map itself, in every
+  frame.
+- The map also appears sooner when you open the minimap, and needs less memory. Only the satellite style
+  still loads pictures.
+- The floor you choose now lies on top of the dimmed ones, even when it is underground.
+
 ## 0.2.2
 
 Version 0.2.1 was never published, so this is everything new since 0.2.0. It is also the first version that

@@ -18,13 +18,18 @@ scrypt = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-resvg = { version = "=0.45.1", default-features = false, features = ["text", "raster-images"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 sha2 = "0.10"
 ureq = "2.12"
 url = "2"
+lyon_tessellation = { version = "1.0.23", default-features = false }
+tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
+usvg = { version = "=0.45.1", default-features = false, features = ["text"] }
+
+[dev-dependencies]
+resvg = { version = "=0.45.1", default-features = false, features = ["text"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.58.0", features = [
@@ -37,6 +42,7 @@ windows = { version = "=0.58.0", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct2D_Common",
   "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D_Fxc",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dxgi_Common",

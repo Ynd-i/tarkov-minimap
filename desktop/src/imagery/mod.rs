@@ -1,4 +1,6 @@
-//! CPU-side preparation of map imagery. Direct2D owns the resident bitmap cache.
+//! CPU-side preparation of map imagery. The graphics device owns the uploaded
+//! triangles and satellite tiles.
+pub mod mesh;
 pub mod scene;
 pub mod tiles;
 pub mod vector;

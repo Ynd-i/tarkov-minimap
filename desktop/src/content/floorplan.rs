@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(order, [false, true, false]);
 
         let drawing = Drawing::parse(&svg, &def).unwrap();
-        let inside = drawing.indoors(&drawing.render_tree(&[]).unwrap());
+        let inside = drawing.indoors(&drawing.tree().unwrap());
         let at = |x, y| inside.around(Point::new(x, y), "");
         let room = at(0.55, 0.45).expect("game X 5, Z 5");
         assert!((room.width() - 0.1).abs() < 1e-6 && (room.x0 - 0.5).abs() < 1e-6);

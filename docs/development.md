@@ -1,7 +1,7 @@
 # Development
 
-The app is written in Rust with Win32, Direct2D and DirectWrite. It lives in `desktop/`. A few
-developer tools in `scripts/` use Node.js. The app itself doesn't.
+The app is written in Rust with Win32, Direct2D, DirectWrite and Direct3D 11. It lives in `desktop/`. A
+few developer tools in `scripts/` use Node.js. The app itself doesn't.
 
 ## Build and test
 
@@ -15,6 +15,13 @@ npm start                                                  # build and run
 npm run package                                            # portable folder and ZIP in dist\
 npm test                                                   # the scripts
 cargo test --locked --manifest-path desktop/Cargo.toml     # the app
+```
+
+Some tests need a graphics card, so GitHub skips them. After a change to `platform/graphics`, and before a
+release, run them on a Windows desktop:
+
+```powershell
+cargo test --locked --manifest-path desktop/Cargo.toml -- --ignored graphics
 ```
 
 To try a build without touching your own settings and progress, give it a separate profile. The app
@@ -66,6 +73,20 @@ need a higher version.
 GitHub lists for it. That protects against a damaged download, not against someone who can publish releases
 in this repository. Builds that Cargo names `tarkov-minimap.exe`, such as `npm start`, never update
 themselves.
+
+## How the map is drawn
+
+The app turns each map into triangles once and keeps them on the graphics card. Every frame draws them from the
+camera, so turning, zooming, moving and changing floor load nothing.
+
+1. [`tracking/floorplan`](../desktop/src/tracking/floorplan) cuts the map out of the game's shapes, and
+   [`content/floorplan.rs`](../desktop/src/content/floorplan.rs) puts it into the published SVG.
+2. [`imagery/mesh`](../desktop/src/imagery/mesh) cuts the SVG into triangles. Each part knows its floor and its
+   place, so the app can hide floors and skip what is out of view.
+3. [`platform/graphics/map.rs`](../desktop/src/platform/graphics/map.rs) and `map.hlsl` draw the parts with
+   Direct3D. Direct2D puts the markers on top.
+
+Only the satellite style still loads pictures for each view.
 
 ## Replay recorded raids
 
