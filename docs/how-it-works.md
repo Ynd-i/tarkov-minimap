@@ -417,4 +417,4 @@ Settings and saved data live in `%APPDATA%\Tarkov Minimap`.
 A crash or a power cut can damage `settings.json` or `quests.json`. At the next start the minimap moves the
 damaged file aside, loads the copy from its last start and tells you so. Without a good copy it starts with
 the defaults. The copy and the damaged file of your settings can hold your invitation code too. If another
-program keeps one of these files locked, the minimap changes nothing and shows an error instead of starting.
+program keeps `settings.json` or `quests.json` locked, the minimap shows an error instead of starting.

@@ -7,6 +7,9 @@
 - The Quests panel no longer asks how long it takes to place a marker.
 - The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and
   distances and prices are written the English way, such as 1.2 km and 41,000 ₽.
+- A crash or a power cut no longer keeps the minimap from starting. If your settings or quest progress are
+  damaged, it brings them back from its last start and tells you so. The damaged file stays next to them. Both
+  files are now also saved in a way that survives a power cut.
 - The minimap does less work beside the game while it reads the walls of a map. It used to refresh everything
   for each part of the map, up to 246 times on Streets.
 - The new start option `--timings` measures how long the minimap's work takes on your PC. It writes
