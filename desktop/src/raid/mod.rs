@@ -30,6 +30,14 @@ fn present(v: &Value) -> bool {
     v.as_str().is_some_and(|s| !s.is_empty())
 }
 
+/// The game takes everyone out of a raid when its clock runs out. This leaves
+/// time for the end to be logged, and for a PC clock that is set a little.
+const AFTER_CLOCK: i64 = 5 * 60_000;
+/// For a raid whose clock was not read. The longest ones take less than an hour.
+/// The rest is for events that extend them, because ending too late does little
+/// harm, but ending too early takes the map away in the middle of a raid.
+const LONGEST: i64 = 2 * 3_600_000;
+
 fn fresh(scene: i64) -> Value {
     json!({
         "sceneT":scene,"startT":null,"endT":null,"firstPos":null,"profile":null,
@@ -66,6 +74,18 @@ impl Raid {
 
     pub fn started(&self) -> bool {
         time(&self.data["startT"]) > 0 && time(&self.data["endT"]) == 0
+    }
+
+    /// When a raid ended that is still open although it must be over by now. The
+    /// game logs no end if it crashes or is closed.
+    pub fn overdue(&self, now: i64) -> Option<i64> {
+        let (start, clock) = (time(&self.data["startT"]), time(&self.data["clockEnd"]));
+        let end = if clock > start {
+            clock + AFTER_CLOCK
+        } else {
+            start + LONGEST
+        };
+        (self.started() && now >= end).then_some(end)
     }
 
     pub fn side(&self) -> &str {

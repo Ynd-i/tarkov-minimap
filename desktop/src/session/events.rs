@@ -104,7 +104,7 @@ impl Session {
         true
     }
 
-    pub fn replay(&mut self, events: Vec<Value>) {
+    pub fn replay(&mut self, events: Vec<Value>, now: i64) {
         self.detected_mode = self.quests.rebuild(&self.data, &events);
         let mut raid = Raid::default();
         let mut sensitivity = None;
@@ -126,6 +126,10 @@ impl Session {
                 }
                 _ => {}
             }
+        }
+        // It was recorded at the time if the minimap was running.
+        if let Some(t) = raid.overdue(now) {
+            raid.data["endT"] = t.into();
         }
         if let Some(final_value) = sensitivity {
             self.tracker.set_sensitivity(final_value);
@@ -153,10 +157,22 @@ impl Session {
                 raid.note_start(&raid.data["firstPos"].clone());
             }
         }
+        if self.raid.started() && !raid.started() {
+            self.effects.push(Effect::RaidWindow(false));
+        }
         self.history = events;
         self.raid = raid;
         self.detected = found;
         self.refresh_rules();
+    }
+
+    /// End a raid whose end the game never logged. Returns true if there was one.
+    pub fn end_overdue(&mut self, now: i64) -> bool {
+        let Some(t) = self.raid.overdue(now) else {
+            return false;
+        };
+        self.event(json!({"kind":"end","t":t}), now);
+        true
     }
 
     pub fn event(&mut self, ev: Value, now: i64) {

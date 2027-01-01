@@ -114,6 +114,25 @@ fn scans_are_scoped_and_hand_edits_replace_duplicate_numbers() {
 }
 
 #[test]
+fn a_raid_is_overdue_after_its_clock_or_without_one_after_the_longest_raid() {
+    let mut r = raid();
+    let hour = 3_600_000;
+    for clock in [Value::Null, json!(9000)] {
+        r.data["clockEnd"] = clock;
+        assert_eq!(r.overdue(10_000 + hour), None);
+        assert_eq!(r.overdue(10_000 + 24 * hour), Some(10_000 + LONGEST));
+    }
+    r.data["clockEnd"] = (10_000 + hour / 2).into();
+    assert_eq!(r.overdue(10_000 + hour / 2), None);
+    let end = 10_000 + hour / 2 + AFTER_CLOCK;
+    assert_eq!(r.overdue(end), Some(end));
+    r.data["endT"] = 20_000.into();
+    assert_eq!(r.overdue(end), None);
+    r.scene(30_000);
+    assert_eq!(r.overdue(24 * hour), None);
+}
+
+#[test]
 fn electron_first_fix_may_have_fractional_milliseconds() {
     let mut r = raid();
     r.restore(&json!({"startT":10000,"firstPos":{"x":4,"z":0,"t":11500.625}}));

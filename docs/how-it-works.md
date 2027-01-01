@@ -348,6 +348,10 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
 - When you die or extract, the server's "match over" notice in the game's backend log ends the raid
   for the minimap, although the game keeps it open while you watch your group. No pictures are
   taken after that.
+- If the game crashes or is closed during a raid, its logs never say that the raid is over. The
+  minimap then ends it when you start the game again, or five minutes after the raid clock has run out.
+  If the logs had no clock, it ends two hours after the raid started. If you come back into the same raid,
+  the minimap treats it as a new one, so take a screenshot and repeat any correction you made.
 - `raid-now.json` keeps the current raid's character correction, spawn, exit list, hidden exits
   and backpack mark across a restart. Only the matching raid start time can restore them.
 - Pictures cannot be dropped altogether: a minute without one typically leaves the position 20 m

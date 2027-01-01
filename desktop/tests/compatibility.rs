@@ -88,7 +88,7 @@ fn fixture(root: &Path) {
     write_json(&dir.join("dataset_pve.json"), &ds).unwrap();
 }
 
-fn boot(root: &Path) -> (Session, LogWatcher) {
+fn boot(root: &Path, now: i64) -> (Session, LogWatcher) {
     let (logs, events) = LogWatcher::replay(&root.join("Logs"), root, false);
     let mut app = Session::new(
         Profile::load(root.into()).unwrap(),
@@ -96,7 +96,7 @@ fn boot(root: &Path) -> (Session, LogWatcher) {
         &root.join("test.exe"),
         true,
     );
-    app.replay(events);
+    app.replay(events, now);
     (app, logs)
 }
 
@@ -119,7 +119,7 @@ impl Run {
         let root = std::env::temp_dir().join(format!("mm-compat-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fixture(&root);
-        let (app, logs) = boot(&root);
+        let (app, logs) = boot(&root, at(0));
         Self {
             root,
             app,
@@ -181,7 +181,7 @@ impl Run {
 
     fn restart(&mut self) {
         self.app.flush();
-        (self.app, self.logs) = boot(&self.root);
+        (self.app, self.logs) = boot(&self.root, self.now);
     }
 
     fn check(&mut self, name: &str) {
