@@ -6,6 +6,8 @@ use crate::{
 };
 
 const UPDATE_EVERY: i64 = 6 * 3_600_000;
+/// How long a new version has to run before the previous one is deleted.
+const TRIAL: i64 = 60_000;
 
 impl App<'_> {
     pub(super) fn refresh(&mut self, update: bool) {
@@ -357,10 +359,14 @@ impl App<'_> {
             self.session.ui["status"]["update"] = json!({"state":"off"});
             return;
         };
-        update::tidy(exe);
         let version = env!("CARGO_PKG_VERSION");
+        if update::on_trial(exe, version) {
+            self.timers.trial = Some(ticks() + TRIAL);
+        } else {
+            update::tidy(exe);
+        }
         if let Some(failed) = self.options.get("update-failed") {
-            let error = format!("Version {failed} did not start, so you still have {version}.");
+            let error = format!("Version {failed} did not work, so you still have {version}.");
             self.session.ui["status"]["update"] = json!({"state":"failed","error":error});
             self.notify(error, 8000);
         } else if self.options.has("updated") {
@@ -371,6 +377,13 @@ impl App<'_> {
         }
         // Whatever the release contains, it can't restart the app in a loop.
         self.timers.update = ticks() + UPDATE_EVERY;
+    }
+
+    /// A new version that ran for a while, or that the player closed, works.
+    pub(super) fn proven(&mut self) {
+        if let (Some(_), Some(exe)) = (self.timers.trial.take(), &self.program) {
+            update::tidy(exe);
+        }
     }
 
     pub(super) fn check_update(&mut self) {
@@ -843,6 +856,9 @@ impl App<'_> {
             {
                 self.refresh(true);
             }
+        }
+        if self.timers.trial.is_some_and(|due| t >= due) {
+            self.proven();
         }
         self.update_tick(t);
         if self.notice.as_ref().is_some_and(|(_, due)| t >= *due) {
