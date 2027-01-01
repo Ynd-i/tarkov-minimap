@@ -450,7 +450,10 @@ impl App<'_> {
             let busy = self.panels.open().is_some()
                 || self.pointer.map_down
                 || self.pressed.is_some()
-                || self.refreshing;
+                || self.refreshing
+                // The player has not read yet that a damaged file was replaced.
+                || self.session.profile.restored.is_some()
+                || self.notice.is_some();
             if !busy {
                 self.install_update();
             }
