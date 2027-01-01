@@ -367,8 +367,8 @@ impl Levels {
         let open = open.into_iter().max_by_key(Vec::len).unwrap_or_default();
         // All of a map can be tunnels. Then its largest floor is the ground, and
         // the top of a tunnel is no way.
-        let tunnels = 10 * open.len() < inhabited.iter().filter(|&&i| i).count();
-        let start = if tunnels {
+        let buried = 10 * open.len() < inhabited.iter().filter(|&&i| i).count();
+        let start = if buried {
             let parts = self.parts(grid, FLAT, |k| inhabited[k]);
             parts.into_iter().max_by_key(Vec::len).unwrap_or_default()
         } else {
@@ -393,7 +393,7 @@ impl Levels {
                 for n in self.of(to) {
                     let rise = (self.height[n] - y).abs();
                     let most = if self.height[n] < y { DROP } else { CLIMB };
-                    let above = tunnels && !self.roofed(to, self.height[n]);
+                    let above = buried && !self.roofed(to, self.height[n]);
                     let total = spent + 1 + (rise * 100.0) as u32 + if above { 1000 } else { 0 };
                     if rise <= most && total < cost[n] && self.free(to, n) {
                         cost[n] = total;

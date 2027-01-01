@@ -225,7 +225,7 @@ pub fn floorplan(root: &Path, preset: &str, def: &Value) -> io::Result<Plan> {
             let mask: Vec<_> = trees.iter().map(|&t| t > 0.0).collect();
             floor.trees = shapes(&mask, 150.0, Edge::Zero(&trees));
             floor.rocks = shapes(&rocks, 6.0, Edge::Zero(&above));
-            floor.solid = shapes(&rooms.closed, 12.0, Edge::Outer);
+            floor.solid = shapes(&rooms.closed, rooms::SHUT, Edge::Outer);
             floor.indoors = shapes(&rooms.indoors, 12.0, Edge::Inner);
         } else {
             let roof = (0..grid.len()).map(|i| levels.roofed(i, height[i]));

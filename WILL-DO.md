@@ -34,8 +34,8 @@ Today a low obstacle holds the marker forever unless the jump key was pressed in
 - [ ] Only pass if nothing blocks at 1.7 m in the same place. Real walls must never open.
 - [ ] Raise the floor when the player ends up on top, such as on a crate or platform. It only follows steps up to
       0.55 m (`STEP_UP`) now, so the marker can get stuck inside the outline after a jump.
-- [ ] Draw low obstacles as low. One that touches a tall wall is drawn as a wall now, because `join` gives
-      everything connected the same kind. The other way round, about a tenth of the thin lines have a wall right
+- [ ] Draw low obstacles as low. One that touches a tall wall is drawn as a wall now, because `leave_small`
+      gives everything connected the same kind. The other way round, about a tenth of the thin lines have a wall right
       above them, because `cut` looks at one triangle at a time. A second cut at 1.7 m would find these.
 
 ### Done when
@@ -56,7 +56,7 @@ Today a low obstacle holds the marker forever unless the jump key was pressed in
 - `tracking/solid.rs`: `Solid::step` picks the obstacles, `Window::under` follows the floor, and `Assist::lost`
   already counts how far the player has pushed into something.
 - `tracking/motion.rs`: `jumping` and `VAULT_MS`. Steps are undone and replayed, so keep the delay in `Assist`.
-- `tracking/floorplan/walls.rs`: `cut` and `join`. `content/floorplan.rs` has the line styles.
+- `tracking/floorplan/walls.rs`: `cut`, `join` and `leave_small`. `content/floorplan.rs` has the line styles.
 - The test `a_jump_clears_a_barrier_but_not_a_wall` expects a 1.2 m barrier to hold without a jump. Change it with
   part B.
 

@@ -441,7 +441,8 @@ fn a_hall_upstairs_is_dark_without_a_way_in() {
         .concat(),
         // Two walls that do not quite meet.
         upstairs(0.0, 0.2, -10.0, 3.9, 3.0),
-        upstairs(0.0, 0.2, 4.1, 10.0, 3.0),
+        upstairs(0.0, 0.2, 4.1, 6.15, 3.0),
+        upstairs(0.0, 0.2, 6.35, 10.0, 3.0),
         // A room with a low doorway and a shut door, one behind a railing and a
         // small one.
         [
