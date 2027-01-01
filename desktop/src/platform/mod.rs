@@ -21,6 +21,7 @@ use crate::{
     party::Party,
     profile,
     session::{Effect, Session},
+    timings::{self, Step},
 };
 use background::{Background, Mail, Target, Watcher};
 use display::{Display, Pointer};
@@ -144,6 +145,9 @@ impl Timers {
 impl<'a> App<'a> {
     fn open(options: &'a Options) -> AppResult<Self> {
         let mut profile = options.profile()?;
+        if options.has("timings") {
+            timings::begin(&profile.root);
+        }
         let exe = std::env::current_exe()?;
         let game = if options.isolated {
             "en".to_owned()
@@ -259,6 +263,7 @@ impl<'a> App<'a> {
     }
 
     fn sync(&mut self) {
+        let timer = timings::start(Step::Sync);
         let size = self.stage();
         self.view.resize(size.width(), size.height());
         let reload = self.session.sync(self.panels.open() == Some(Panel::Quests));
@@ -272,6 +277,7 @@ impl<'a> App<'a> {
             }
         }
         self.redraw = true;
+        timer.stop();
     }
 
     fn notify(&mut self, s: impl Into<String>, ms: u32) {
@@ -316,6 +322,7 @@ impl<'a> App<'a> {
             let on_cpu = self.options.has("bench-warp") || ticks() - self.failed[0] < 30_000;
             let display = Display::new(&self.window, self.cache.clone(), &self.session.ui, on_cpu)?;
             self.session.ui["status"]["softwareRendering"] = display.device.software.into();
+            timings::device(&display.device.adapter, display.device.software);
             self.display = Some(display);
         }
         let display = self.display.as_mut().unwrap();
@@ -367,6 +374,7 @@ impl<'a> App<'a> {
         let mut wait = 0;
         while !self.quit {
             let events = window::messages(wait);
+            let timer = timings::start(Step::Pass);
             let tick = ticks();
             let mono = tick - epoch;
             for event in events {
@@ -374,6 +382,7 @@ impl<'a> App<'a> {
             }
             self.service(tick);
             self.effects();
+            timer.stop();
             driver.tick(self, mono)?;
             if self.redraw && !self.quit {
                 if let Err(e) = self.draw(None) {
@@ -393,6 +402,7 @@ impl<'a> App<'a> {
                     self.failures = 0;
                 }
             }
+            timings::between_passes(self.session.in_raid());
             let after_draw = ticks();
             wait = self
                 .next_wake(after_draw)
@@ -419,6 +429,7 @@ impl<'a> App<'a> {
             }
             self.session.flush();
         }
+        timings::write();
     }
 }
 
