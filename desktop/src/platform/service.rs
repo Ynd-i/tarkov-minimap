@@ -882,6 +882,13 @@ impl App<'_> {
                 }
             }
         }
+        // The minimap often starts hidden right after a power cut, so this waits
+        // until the player can see it.
+        if self.notice.is_none() && self.window.visible() {
+            if let Some(message) = self.session.profile.restored.take() {
+                self.notify(message, 10_000);
+            }
+        }
     }
 
     pub(super) fn save_placement(&mut self) {
