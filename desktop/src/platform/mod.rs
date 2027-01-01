@@ -475,6 +475,9 @@ fn launch(options: &Options) -> AppResult<Option<Restart>> {
                 update::set_tried(&exe, version);
             } else if !options.has("update-failed") {
                 if let Some(failed) = update::go_back(&exe, version) {
+                    // A power cut can end the first run too. The previous version
+                    // may be one that can't start with a damaged file, so repair it.
+                    let _ = options.profile();
                     drop(instance);
                     let visible = !options.has("hidden");
                     let args = update::arguments(std::env::args_os().skip(1), visible);
