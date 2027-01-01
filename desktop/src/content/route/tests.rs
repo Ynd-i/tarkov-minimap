@@ -211,6 +211,7 @@ fn completed_and_optional_requirements_leave_no_route_or_exit() {
         &json!([{"id":"e","x":0,"z":0}]),
         &[],
         &Value::Null,
+        "",
     );
     assert_eq!(
         route,
@@ -234,6 +235,7 @@ fn lower_tiers_join_only_within_their_budget_and_manual_picks_win() {
             &Value::Null,
             &[],
             picks,
+            "",
         )
     };
     let route = go(&Value::Null);
@@ -272,7 +274,7 @@ fn fixed_tiers_and_map_work_without_coordinates() {
         task("b", vec![obj("b", 0.0, 0.0)], 0.1, 3000),
         task("c", vec![obj("c", 0.0, 0.0)], 0.03, 3000),
     ];
-    let list = rank(&tasks, &IndexSet::new(), &Value::Null);
+    let list = rank(&tasks, &IndexSet::new(), &Value::Null, "");
     assert_eq!(
         list.iter()
             .map(|q| (text(&q.task["id"]), q.tier))
@@ -290,6 +292,7 @@ fn fixed_tiers_and_map_work_without_coordinates() {
         &Value::Null,
         &[],
         &Value::Null,
+        "",
     );
     assert_eq!(names(&route), ["l"]);
 }

@@ -7,13 +7,13 @@ use super::{
     dataset::item_ids,
     entries, fields,
     maps::labels,
-    quests::done_ids,
+    quests::{done_ids, route_trader, tally},
     route::{bring_list, open, plan_route, set_exit},
-    route_here, text, DataStore, Quests, RouteContext,
+    route_here, text, DataStore, Quests, RouteContext, Xz,
 };
 use indexmap::IndexSet;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 struct Selection<'a> {
     data: &'a DataStore,
@@ -52,6 +52,12 @@ impl Quests {
         self.selection(data, user, mode).route(key, ctx)
     }
 
+    /// The traders you can work for now, by the standing their quests pay.
+    pub fn traders(&self, data: &DataStore, user: &mut Value, mode: &str) -> Value {
+        let s = self.selection(data, user, mode);
+        Value::Array(data.plan_traders(mode, &s.active, &s.done))
+    }
+
     pub fn plan(
         &self,
         data: &DataStore,
@@ -60,9 +66,25 @@ impl Quests {
         ctx: &mut RouteContext<'_>,
     ) -> Value {
         let selection = self.selection(data, user, mode);
-        let mut maps = data.plan_for(mode, &selection.active, &selection.done, &Value::Null);
+        let filter = json!({"trader": route_trader(selection.user, mode)});
+        let (active, done) = (&selection.active, &selection.done);
+        let mut maps = data.plan_for(mode, active, done, &filter);
+        let mut routes = HashMap::new();
+        let mut off = HashSet::new();
+        for map in &maps {
+            let key = text(&map["key"]);
+            let route = selection.route(key, ctx);
+            for q in array(&route["quests"]).iter().filter(|q| q["in"] != true) {
+                off.insert((key.to_owned(), text(&q["id"]).to_owned()));
+            }
+            routes.insert(key.to_owned(), route);
+        }
+        // What the route leaves out must not make its map look better either.
+        if !off.is_empty() {
+            maps = data.plan_without(mode, active, done, &filter, &off);
+        }
         for map in &mut maps {
-            let mut route = selection.route(text(&map["key"]), ctx);
+            let mut route = routes.remove(text(&map["key"])).unwrap_or_default();
             map["going"] = array(&route["quests"])
                 .iter()
                 .filter(|q| q["in"] == true && q["done"] != true)
@@ -76,6 +98,15 @@ impl Quests {
     }
 }
 
+const STEP: [&str; 6] = ["id", "text", "optional", "bring", "count", "got"];
+
+/// A step the player can tick off, wherever the panel shows it.
+fn step(obj: &Value, task: &Value, keys: &[&str]) -> Value {
+    let mut row = fields(obj, keys);
+    row["task"] = task["name"].clone();
+    row
+}
+
 impl Selection<'_> {
     fn live_route(
         &self,
@@ -86,7 +117,27 @@ impl Selection<'_> {
     ) -> Value {
         let known = &ctx.raid["route"];
         let same_map = known["key"] == def["key"];
+        let trader = route_trader(self.user, self.mode);
+        let stopped: HashSet<_> = array(&known["stops"])
+            .iter()
+            .flat_map(|s| array(&s["objs"]))
+            .map(|o| text(&o["id"]))
+            .collect();
+        // A step that was done when the route was made has no stop. It needs
+        // one after the player opens it again.
+        let missing = |task: &Value| {
+            array(&known["quests"])
+                .iter()
+                .any(|q| q["id"] == task["id"] && q["in"] == true)
+                && array(&task["objectives"]).iter().any(|o| {
+                    open(o, &self.done)
+                        && !stopped.contains(text(&o["id"]))
+                        && array(&o["points"]).iter().any(|p| Xz::point(p).is_some())
+                })
+        };
         let same = same_map
+            && text(&known["trader"]) == trader
+            && !tasks.iter().any(missing)
             && tasks.iter().all(|task| {
                 let id = text(&task["id"]);
                 known["picks"][id] == picks[id]
@@ -113,7 +164,9 @@ impl Selection<'_> {
                 ctx.exits,
                 &labels(def),
                 picks,
+                trader,
             );
+            route["trader"] = trader.into();
             route["key"] = def["key"].clone();
             route["picks"] = if picks.is_object() {
                 picks.clone()
@@ -129,9 +182,17 @@ impl Selection<'_> {
         let Some(def) = self.data.def(key) else {
             return Value::Null;
         };
-        let all = self
+        let mut all = self
             .data
             .map_quests(self.mode, key, &Value::Null, Some(&self.active));
+        for task in &mut all {
+            for obj in task["objectives"].as_array_mut().into_iter().flatten() {
+                let got = tally(self.user, self.mode, text(&obj["id"]));
+                if got > 0 {
+                    obj["got"] = got.into();
+                }
+            }
+        }
         let picks = &self.user["routePick"][self.mode];
         let live = ctx.info["key"] == key
             && ctx.info["side"] == "pmc"
@@ -147,6 +208,7 @@ impl Selection<'_> {
                 &Value::Null,
                 &labels(def),
                 picks,
+                route_trader(self.user, self.mode),
             )
         };
         let going: HashSet<_> = array(&route["quests"])
@@ -183,6 +245,9 @@ impl Selection<'_> {
                 let mut quest = q.clone();
                 quest["name"] = t["name"].clone();
                 quest["trader"] = t["trader"].clone();
+                if !t["unlocks"].is_null() {
+                    quest["unlocks"] = t["unlocks"].clone();
+                }
                 quest["done"] =
                     (!array(&t["objectives"]).iter().any(|o| open(o, &self.done))).into();
                 quest["bring"] = bring_list(&[t], &self.done, array(&stops));
@@ -190,7 +255,7 @@ impl Selection<'_> {
                     array(&t["objectives"])
                         .iter()
                         .map(|obj| {
-                            let mut row = fields(obj, &["id", "text", "optional", "bring"]);
+                            let mut row = fields(obj, &STEP);
                             row["done"] = self.done.contains(text(&obj["id"])).into();
                             row["points"] = Value::Array(
                                 array(&obj["points"])
@@ -234,8 +299,7 @@ impl Selection<'_> {
                 let id = text(&o["id"]);
                 let count = array(&o["points"]).len();
                 if placed.contains(id) {
-                    let mut row = fields(o, &["text", "bring"]);
-                    row["task"] = task["name"].clone();
+                    let mut row = step(o, task, &["text", "bring", "count", "got"]);
                     row["many"] = if o["anyOf"] == true && count > 1 {
                         count.into()
                     } else {
@@ -244,12 +308,21 @@ impl Selection<'_> {
                     objs[id] = row;
                 }
                 if open(o, &self.done) && count == 0 {
-                    let mut row = fields(o, &["id", "text", "bring"]);
-                    row["task"] = task["name"].clone();
-                    loose.push(row);
+                    loose.push(step(o, task, &STEP));
                 }
             }
         }
+        // Done steps leave the route the next time it is made. Keep them at
+        // hand, so a wrong tick or a missing part can always be corrected.
+        let finished: Vec<_> = all
+            .iter()
+            .flat_map(|task| array(&task["objectives"]).iter().map(move |o| (task, o)))
+            .filter(|(_, o)| {
+                let id = text(&o["id"]);
+                self.done.contains(id) && objs[id].is_null()
+            })
+            .map(|(task, o)| step(o, task, &STEP))
+            .collect();
         let mut out = json!({
             "key": key, "name": self.data.map_name(key), "live": live,
             "from": live.then_some(&ctx.raid["from"]),
@@ -261,6 +334,13 @@ impl Selection<'_> {
         out["quests"] = Value::Array(quests);
         out["objs"] = objs;
         out["loose"] = Value::Array(loose);
+        if !finished.is_empty() {
+            out["finished"] = Value::Array(finished);
+        }
+        let trader = route_trader(self.user, self.mode);
+        if !trader.is_empty() {
+            out["trader"] = trader.into();
+        }
         out["bring"] = bring;
         out["items"] = items;
         out
