@@ -6,6 +6,8 @@ use crate::{
 };
 
 const UPDATE_EVERY: i64 = 6 * 3_600_000;
+/// How long a new version has to run before the previous one is deleted.
+const TRIAL: i64 = 60_000;
 
 impl App<'_> {
     pub(super) fn refresh(&mut self, update: bool) {
@@ -357,10 +359,15 @@ impl App<'_> {
             self.session.ui["status"]["update"] = json!({"state":"off"});
             return;
         };
-        update::tidy(exe);
         let version = env!("CARGO_PKG_VERSION");
+        update::clear_staged(exe);
+        if update::on_trial(exe, version) {
+            self.timers.trial = Some(ticks() + TRIAL);
+        } else {
+            update::tidy(exe, version);
+        }
         if let Some(failed) = self.options.get("update-failed") {
-            let error = format!("Version {failed} did not start, so you still have {version}.");
+            let error = format!("Version {failed} did not work, so you still have {version}.");
             self.session.ui["status"]["update"] = json!({"state":"failed","error":error});
             self.notify(error, 8000);
         } else if self.options.has("updated") {
@@ -371,6 +378,13 @@ impl App<'_> {
         }
         // Whatever the release contains, it can't restart the app in a loop.
         self.timers.update = ticks() + UPDATE_EVERY;
+    }
+
+    /// A new version that ran for a while, or that the player closed, works.
+    pub(super) fn proven(&mut self) {
+        if let (Some(_), Some(exe)) = (self.timers.trial.take(), &self.program) {
+            update::tidy(exe, env!("CARGO_PKG_VERSION"));
+        }
     }
 
     pub(super) fn check_update(&mut self) {
@@ -391,7 +405,9 @@ impl App<'_> {
 
     fn update_result(&mut self, result: Result<Option<update::Update>, String>) {
         self.session.ui["status"]["update"] = match &result {
-            Ok(Some(update)) => json!({"state":"ready","version":update.version}),
+            Ok(Some(update)) => {
+                json!({"state":"ready","version":update.version,"failed":update.failed})
+            }
             Ok(None) => json!({"state":"current"}),
             Err(error) => {
                 self.timers.update = ticks() + 1_800_000;
@@ -421,7 +437,8 @@ impl App<'_> {
         raid.started() || raid.data["startT"].is_null() && now() < loading
     }
 
-    /// Update between raids, and never while the player is using the window.
+    /// Update between raids, and never while the player is using the window. A
+    /// version that failed here before waits for the player or for the next one.
     fn update_tick(&mut self, t: i64) {
         if self.session.profile.settings["autoUpdate"] != true
             || self.session.ui["ready"] != true
@@ -429,7 +446,7 @@ impl App<'_> {
         {
             return;
         }
-        if self.update.is_some() {
+        if self.update.as_ref().is_some_and(|update| !update.failed) {
             let busy = self.panels.open().is_some()
                 || self.pointer.map_down
                 || self.pressed.is_some()
@@ -843,6 +860,9 @@ impl App<'_> {
             {
                 self.refresh(true);
             }
+        }
+        if self.timers.trial.is_some_and(|due| t >= due) {
+            self.proven();
         }
         self.update_tick(t);
         if self.notice.as_ref().is_some_and(|(_, due)| t >= *due) {

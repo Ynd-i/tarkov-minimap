@@ -100,6 +100,24 @@ within about six hours, so try the ZIP before you push the tag. Drafts and pre-r
 withdraw a bad release, mark it as a pre-release. That stops new installs, but players who already have it
 need a higher version.
 
+**If a release doesn't start,** the previous version comes back. It stays beside the EXE as
+`Tarkov Minimap.exe.old` until the new one has run for a minute or the player has closed it.
+
+- If the new version ends with an error within 3 seconds, the previous one is still watching and comes back
+  by itself.
+- If it ends later in that minute, the next start swaps the two and opens the previous version. The new
+  version does this itself before it opens anything else. It can't if Windows stops it with an error box
+  before its own code runs, for example because a DLL is missing.
+- `Tarkov Minimap.exe.tried` names the version on trial. If that is the running version and the previous one
+  is still there, the last run ended badly. If it is a newer version, that one failed on this PC and only
+  installs when the player asks for it. A later release installs as usual.
+- Switching off the PC or ending the process in that minute counts as a failure too.
+
+**CI starts the packaged EXE once** before it keeps the ZIP. With `--test-shot`, the app draws one picture in
+an empty temporary profile. It has to end without an error within a minute, or there is no release. This
+leaves out the graphics card, the game, the tray icon, the hotkeys and all downloads, so still try the ZIP
+yourself.
+
 [`update.rs`](../desktop/src/platform/update.rs) looks for `Tarkov-Minimap-<version>.zip` in the release and
 `Tarkov Minimap.exe` in the ZIP, so keep those names. It only accepts a download that matches the SHA-256
 GitHub lists for it. That protects against a damaged download, not against someone who can publish releases

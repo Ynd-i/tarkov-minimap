@@ -55,7 +55,10 @@ hours. It checks the download against the SHA-256 on GitHub, then replaces its o
 never does this during a raid. You can turn it off or check yourself under
 **Settings > Preferences > Updates**. Your settings and quest progress stay in `%APPDATA%\Tarkov Minimap`.
 
-Version 0.2.0 and older can't do this. Quit them from the tray icon and open the new version once.
+If a new version crashes within its first minute, open the minimap again. It goes back to the version you
+had and skips that update, unless you choose **Update now** yourself.
+
+Version 0.2.0 and older can't update themselves. Quit them from the tray icon and open the new version once.
 
 **To uninstall,** turn off **Settings > Preferences > Startup > Start with Windows** if you use it. Then
 delete the app's folder and `%APPDATA%\Tarkov Minimap`.
@@ -138,6 +141,7 @@ so look before you shoot.
 | The exit numbers aren't read | Windows needs a language with text recognition. English has it. You can also set PMC numbers under **Quests > Exits**. |
 | The map hides behind the game | Set Tarkov to **Borderless**. |
 | The marker walks through walls | **Settings > Advanced > Local walls** shows whether the walls of this map are loaded. The minimap needs the right game folder under **Settings > Advanced > Game logs**. |
+| It crashes right after an update | Open it again. It goes back to the version you had. |
 | It doesn't update | Look under **Settings > Preferences > Updates**. The minimap has to be in a folder it can write to, so not in `Program Files`. |
 | The minimap closes by itself | Open it again. If it keeps closing, [open an issue](https://github.com/Ynd-i/tarkov-minimap/issues) and attach `crash.log` from `%APPDATA%\Tarkov Minimap`. If there is no such file, say so. |
 | A friend is missing | Both of you need the same code, the same map and one screenshot after spawning. |

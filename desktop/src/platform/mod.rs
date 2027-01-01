@@ -80,7 +80,6 @@ struct App<'a> {
     input: Option<input::Listener>,
     input_mask: u32,
     pressed: Option<std::thread::JoinHandle<()>>,
-    /// This program, if it may replace itself with a newer version.
     program: Option<PathBuf>,
     update: Option<update::Update>,
     restart: Option<Restart>,
@@ -120,6 +119,8 @@ struct Timers {
     bind: i64,
     refresh: i64,
     update: i64,
+    /// When a version that just replaced another one has proved that it works.
+    trial: Option<i64>,
     flush: i64,
     animate: i64,
     placement: i64,
@@ -137,12 +138,20 @@ impl Timers {
             bind: t + 5000,
             refresh: t + 600_000,
             update: t,
+            trial: None,
             flush: t + 2000,
             animate: i64::MAX,
             placement: i64::MAX,
             zoom: None,
         }
     }
+}
+
+/// This program, if it may replace itself with another version.
+fn program(options: &Options) -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .filter(|exe| !options.offline && update::supported(exe))
 }
 
 impl<'a> App<'a> {
@@ -216,7 +225,7 @@ impl<'a> App<'a> {
             input: None,
             input_mask: 0,
             pressed: None,
-            program: Some(exe).filter(|exe| !options.offline && update::supported(exe)),
+            program: program(options),
             update: None,
             restart: None,
             notice: None,
@@ -411,6 +420,7 @@ impl<'a> App<'a> {
                 .min(driver.due - (after_draw - epoch))
                 .clamp(0, 1000) as u32;
         }
+        self.proven();
         Ok(())
     }
 
@@ -450,7 +460,7 @@ fn launch(options: &Options) -> AppResult<Option<Restart>> {
             input::probe(seconds)?;
             return Ok(None);
         }
-        let _instance = if options.isolated {
+        let instance = if options.isolated {
             None
         } else {
             let Some(instance) = window::Instance::first()? else {
@@ -458,6 +468,21 @@ fn launch(options: &Options) -> AppResult<Option<Restart>> {
             };
             Some(instance)
         };
+        // Before anything that could fail in a broken version.
+        if let Some(exe) = program(options) {
+            let version = env!("CARGO_PKG_VERSION");
+            if options.has("updated") {
+                update::set_tried(&exe, version);
+            } else if !options.has("update-failed") {
+                if let Some(failed) = update::go_back(&exe, version) {
+                    drop(instance);
+                    let visible = !options.has("hidden");
+                    let args = update::arguments(std::env::args_os().skip(1), visible);
+                    failed.start_previous(args)?;
+                    return Ok(None);
+                }
+            }
+        }
         let mut app = App::open(options)?;
         let result = app.run();
         app.shutdown();

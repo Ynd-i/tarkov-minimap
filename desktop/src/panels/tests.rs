@@ -1069,6 +1069,11 @@ fn settings_show_every_step_of_an_update() {
     assert_eq!(buttons, [false, true, false]);
     let (body, _) = show(ready, false);
     assert!(body.contains("Version 1.1 is ready") && !body.contains("between raids, once"));
+    let again = json!({"state":"ready","version":"1.1","failed":true});
+    let (body, buttons) = show(again, true);
+    assert!(body.contains("Version 1.1 did not work here before"));
+    assert!(!body.contains("between raids, once"));
+    assert_eq!(buttons, [false, true, false]);
     let (body, buttons) = show(json!({"state":"failed","error":"No connection."}), true);
     assert!(body.contains("Could not update. No connection."));
     assert_eq!(buttons, [true, false, true]);
