@@ -243,3 +243,258 @@ fn live_route_keeps_stop_numbers_until_selection_changes_then_restarts_here() {
     assert_eq!(preview["prices"], false);
     assert_eq!(preview["stops"], json!([]));
 }
+
+#[test]
+fn a_trader_leads_the_ranking_and_the_route_and_the_rest_only_joins_on_the_way() {
+    let at = |id: &str, trader: &str, rep: f64, map: &str, x: i32| {
+        task(
+            id,
+            trader,
+            rep,
+            1000,
+            json!([{"id":format!("o{id}"),"type":"visit","zones":[{"map":map,"x":x,"y":0,"z":0}]}]),
+        )
+    };
+    let data = tasks_data(json!([
+        at("small", "Skier", 0.01, "mC", 1000),
+        at("big", "Prapor", 0.5, "mC", 5000),
+        at("way", "Prapor", 0.01, "mC", 500),
+        at("woods", "Prapor", 0.9, "mW", 0)
+    ]));
+    let mut q = Quests::default();
+    let mut user = json!({});
+    for id in ["small", "big", "way", "woods"] {
+        let on = json!(true);
+        q.edit(&data, &mut user, "Regular", "quest-active", id, &on, 1);
+    }
+    let mut raid = json!({"from":{"x":0,"z":0,"secs":3}});
+    let info = json!({"key":"customs","side":"pmc"});
+    let player = json!({"x":10,"z":0});
+    let mut ctx = RouteContext {
+        raid: &mut raid,
+        info: &info,
+        player: &player,
+        exits: &Value::Null,
+    };
+    let going = |route: &Value| {
+        let mut ids: Vec<_> = array(&route["quests"])
+            .iter()
+            .filter(|q| q["in"] == true)
+            .map(|q| text(&q["id"]).to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let everyone = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(going(&everyone), ["big", "small", "way"]);
+    assert_eq!(
+        q.plan(&data, &mut user, "Regular", &mut ctx)[0]["key"],
+        "woods"
+    );
+    let none = Value::Null;
+    assert!(q.edit(
+        &data,
+        &mut user,
+        "Regular",
+        "route-trader",
+        "Skier",
+        &none,
+        2
+    ));
+    let plan = q.plan(&data, &mut user, "Regular", &mut ctx);
+    assert_eq!(keys(array(&plan)), ["customs"]);
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(route["trader"], "Skier");
+    // The large reward 4 km further is left out, the one half way joins.
+    assert_eq!(going(&route), ["small", "way"]);
+    assert_eq!(route["quests"][0]["id"], "small");
+    assert_eq!(route["quests"][1]["mine"], false);
+    // The choice belongs to the character mode it was made in.
+    let pve = q.route(&data, &mut user, "Pve", "customs", &mut ctx);
+    assert_eq!(pve["trader"], Value::Null);
+    q.edit(&data, &mut user, "Regular", "route-trader", "", &none, 3);
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(going(&route), ["big", "small", "way"]);
+    let traders = q.traders(&data, &mut user, "Regular");
+    assert_eq!(traders[0]["trader"], "Prapor");
+}
+
+#[test]
+fn parts_can_be_counted_and_a_finished_step_reopened_in_a_new_raid() {
+    let data = tasks_data(json!([task(
+        "a",
+        "T",
+        0.75,
+        3000,
+        json!([
+            {"id":"mark","type":"mark","count":3,"zones":[{"map":"mC","x":100,"y":0,"z":0}],
+             "bring":{"items":["ms"],"n":3}},
+            {"id":"see","type":"visit","zones":[{"map":"mC","x":200,"y":0,"z":0}]},
+            {"id":"give","type":"giveItem","text":"Hand over","count":2}
+        ]),
+    )]));
+    let mut q = Quests::default();
+    let mut user = json!({});
+    let mut raid = json!({"from":{"x":0,"z":0,"secs":3}});
+    let info = json!({"key":"customs","side":"pmc"});
+    let mut ctx = RouteContext {
+        raid: &mut raid,
+        info: &info,
+        player: &Value::Null,
+        exits: &Value::Null,
+    };
+    let on = json!(true);
+    let edit = |q: &mut Quests, user: &mut Value, action: &str, id: &str, v: Value| {
+        q.edit(&data, user, "Regular", action, id, &v, 10)
+    };
+    edit(&mut q, &mut user, "quest-active", "a", on.clone());
+    assert!(edit(
+        &mut q,
+        &mut user,
+        "objective-step",
+        "mark",
+        Value::Null
+    ));
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(route["objs"]["mark"]["got"], 1);
+    assert_eq!(route["bring"]["items"][0]["n"], 2);
+    let p = q.payload(&data, &mut user, "Regular", "customs");
+    assert_eq!(p["tally"], json!({"mark":1}));
+    assert_eq!(p["elsewhere"]["a"][0]["id"], "give");
+    assert_eq!(p["elsewhere"]["a"][0]["count"], 2);
+    edit(&mut q, &mut user, "objective-step", "mark", Value::Null);
+    edit(&mut q, &mut user, "objective-step", "mark", Value::Null);
+    assert!(!edit(
+        &mut q,
+        &mut user,
+        "objective-step",
+        "mark",
+        Value::Null
+    ));
+    let p = q.payload(&data, &mut user, "Regular", "customs");
+    assert_eq!(p["done"], json!(["mark"]));
+    assert_eq!(p["tally"], Value::Null);
+    // A new raid makes a new route. What was done stays within reach.
+    ctx.raid["route"] = Value::Null;
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(array(&route["stops"]).len(), 1);
+    assert_eq!(route["finished"][0]["id"], "mark");
+    // One part was missing after all, so its stop has to come back.
+    assert!(edit(&mut q, &mut user, "objective-count", "mark", json!(2)));
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(array(&route["stops"]).len(), 2);
+    assert_eq!(route["finished"], Value::Null);
+    assert_eq!(route["objs"]["mark"]["got"], 2);
+    assert_eq!(route["bring"]["items"][0]["n"], 1);
+    assert!(edit(&mut q, &mut user, "quest-done", "a", on.clone()));
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert!(array(&route["stops"]).iter().all(|s| s["done"] == true));
+    let p = q.payload(&data, &mut user, "Regular", "customs");
+    assert_eq!(array(&p["done"]).len(), 3);
+    assert!(edit(&mut q, &mut user, "quest-done", "a", json!(false)));
+    let p = q.payload(&data, &mut user, "Regular", "customs");
+    assert_eq!(p["done"], json!([]));
+    assert!(!edit(&mut q, &mut user, "quest-done", "none", on.clone()));
+    assert!(!edit(
+        &mut q,
+        &mut user,
+        "objective-count",
+        "none",
+        json!(1)
+    ));
+    let place = |on: bool| json!({"place":"100:0","on":on});
+    assert!(edit(
+        &mut q,
+        &mut user,
+        "place-checked",
+        "mark",
+        place(true)
+    ));
+    let p = q.payload(&data, &mut user, "Regular", "customs");
+    assert_eq!(p["checked"], json!({"mark":["100:0"]}));
+    assert!(edit(
+        &mut q,
+        &mut user,
+        "place-checked",
+        "mark",
+        place(false)
+    ));
+    let p = q.payload(&data, &mut user, "Regular", "customs");
+    assert_eq!(p["checked"], json!({}));
+}
+
+#[test]
+fn quests_switched_off_in_the_route_do_not_rank_their_map() {
+    let at = |id: &str, rep: f64, map: &str| {
+        let zone = json!({"map":map,"x":100,"y":0,"z":0});
+        let obj = json!([{"id":format!("o{id}"),"type":"visit","zones":[zone]}]);
+        task(id, "T", rep, 1000, obj)
+    };
+    let data = tasks_data(json!([
+        at("big", 0.9, "mC"),
+        at("small", 0.3, "mC"),
+        at("woods", 0.5, "mW")
+    ]));
+    let mut q = Quests::default();
+    let mut user = json!({});
+    for id in ["big", "small", "woods"] {
+        q.edit(
+            &data,
+            &mut user,
+            "Regular",
+            "quest-active",
+            id,
+            &json!(true),
+            1,
+        );
+    }
+    let mut ctx = RouteContext {
+        raid: &mut json!({}),
+        info: &Value::Null,
+        player: &Value::Null,
+        exits: &Value::Null,
+    };
+    let plan = q.plan(&data, &mut user, "Regular", &mut ctx);
+    assert_eq!(keys(array(&plan)), ["customs", "woods"]);
+    assert!(plan[0]["off"].is_null());
+    let out = json!("out");
+    q.edit(&data, &mut user, "Regular", "route-pick", "big", &out, 2);
+    let plan = q.plan(&data, &mut user, "Regular", &mut ctx);
+    assert_eq!(keys(array(&plan)), ["woods", "customs"]);
+    assert_eq!(plan[1]["rep"], 0.3);
+    assert_eq!(plan[1]["off"], 1);
+    assert_eq!(array(&plan[1]["tasks"]).len(), 1);
+    // Without any quest left the map must stay, to switch them on again.
+    q.edit(&data, &mut user, "Regular", "route-pick", "small", &out, 3);
+    let plan = q.plan(&data, &mut user, "Regular", &mut ctx);
+    assert_eq!(keys(array(&plan)), ["woods", "customs"]);
+    assert_eq!(plan[1]["score"], 0);
+    assert_eq!(plan[1]["stops"], 0);
+}
+
+#[test]
+fn a_quest_counts_the_whole_chain_behind_it_once() {
+    let link = |id: &str, needs: &[&str]| {
+        let mut t = task(
+            id,
+            "T",
+            0.1,
+            0,
+            json!([{"id":format!("o{id}"),"maps":["mC"]}]),
+        );
+        t["needs"] = json!(needs);
+        t
+    };
+    // Two branches that join again, and a loop that must not hang.
+    let data = tasks_data(json!([
+        link("a", &[]),
+        link("b", &["a"]),
+        link("c", &["a"]),
+        link("d", &["b", "c"]),
+        link("e", &["d", "f"]),
+        link("f", &["e"])
+    ]));
+    let index = data.quest_index("Regular");
+    assert_eq!(index[0]["unlocks"], 5);
+    assert!(array(&index)[1..].iter().all(|q| q["unlocks"].is_null()));
+}

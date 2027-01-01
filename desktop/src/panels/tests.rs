@@ -842,6 +842,7 @@ fn settings_cover_all_toggles_options_and_folders() {
             "zoomIn",
             "zoomOut",
             "nextTarget",
+            "done",
             "side",
             "aim"
         ])
@@ -1389,6 +1390,23 @@ fn route_browser_keeps_preview_separate_from_map_and_handles_picks() {
 }
 
 #[test]
+fn quests_that_open_many_others_carry_a_star() {
+    let mut s = data();
+    for q in s["planRoute"]["quests"].as_array_mut().unwrap() {
+        if q["id"] == "q" {
+            q["unlocks"] = json!(7);
+        }
+    }
+    let mut m = panel(Panel::Quests);
+    click(&mut m, &s, "Route");
+    click(&mut m, &s, "Village");
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("★ First quest"), "{body}");
+    assert!(body.contains("leads to 7 more quests"), "{body}");
+    assert!(!body.contains("★ Side trip"), "{body}");
+}
+
+#[test]
 fn pack_and_steps_handle_counts_costs_gear_and_live_recalculation() {
     let mut s = data();
     let mut m = panel(Panel::Quests);
@@ -1433,7 +1451,8 @@ fn pack_and_steps_handle_counts_costs_gear_and_live_recalculation() {
     ] {
         assert!(body.contains(label), "{body}");
     }
-    assert!(!body.contains("Visit the point"));
+    // Finished steps stay, so a wrong tick can be corrected.
+    assert!(body.contains("Visit the point"));
     assert_eq!(
         click(&mut m, &s, "Open Village map"),
         command("selectMap", json!(["b"]))
@@ -1770,5 +1789,127 @@ fn extra_pictures_show_their_limits_and_what_the_last_one_found() {
     assert_eq!(
         click(&mut m, &s, "never"),
         vec![Action::Set("forceOutside".into(), json!(0))]
+    );
+}
+
+#[test]
+fn every_step_can_be_ticked_counted_and_reopened_from_the_lists() {
+    let mut s = data();
+    s["quests"]["mapTasks"][2]["objectives"][0]["count"] = json!(3);
+    s["quests"]["tally"] = json!({"near-leg":1});
+    s["quests"]["elsewhere"] =
+        json!({"near":[{"id":"hand","text":"Hand it over","count":1,"maps":["Village"]}]});
+    let mut m = panel(Panel::Quests);
+    let body = labels(&frame(&mut m, &s, ROOM));
+    for word in ["1 / 3", "✓ 5 m", "50 m", "Hand it over", "Village"] {
+        assert!(body.contains(word), "{word} missing from {body}");
+    }
+    for (label, name, args) in [
+        (
+            "+1 · Plant the marker",
+            "objectiveCount",
+            json!(["near-leg", 2]),
+        ),
+        (
+            "−1 · Plant the marker",
+            "objectiveCount",
+            json!(["near-leg", 0]),
+        ),
+        (
+            "Place 1 · Plant the marker",
+            "placeChecked",
+            json!(["near-leg", {"place":"3:4","on":false}]),
+        ),
+        (
+            "Place 2 · Plant the marker",
+            "placeChecked",
+            json!(["near-leg", {"place":"0:50","on":true}]),
+        ),
+        (
+            "Done · Hand it over",
+            "objectiveDone",
+            json!(["hand", true]),
+        ),
+        (
+            "Whole quest done · Start here",
+            "questDone",
+            json!(["near", true]),
+        ),
+    ] {
+        assert_eq!(click(&mut m, &s, label), command(name, args));
+    }
+
+    s["planRoute"]["objs"]["o"]["count"] = json!(3);
+    s["planRoute"]["objs"]["o"]["got"] = json!(2);
+    s["planRoute"]["finished"] =
+        json!([{"id":"past","text":"Drop the box","task":"Another","count":2}]);
+    for label in ["Route", "Village"] {
+        click(&mut m, &s, label);
+    }
+    click(&mut m, &s, "First quest");
+    assert_eq!(
+        click(&mut m, &s, "Mark the whole quest done"),
+        command("questDone", json!(["q", true]))
+    );
+    click(&mut m, &s, "Stops");
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("ALREADY DONE") && body.contains("2 / 3"));
+    for (label, name, args) in [
+        (
+            "Done · Place the marker",
+            "objectiveDone",
+            json!(["o", true]),
+        ),
+        ("+1 · Place the marker", "objectiveCount", json!(["o", 3])),
+        (
+            "Done · Drop the box",
+            "objectiveDone",
+            json!(["past", false]),
+        ),
+        ("−1 · Drop the box", "objectiveCount", json!(["past", 1])),
+        (
+            "Done · Wear the helmet",
+            "objectiveDone",
+            json!(["g", true]),
+        ),
+    ] {
+        assert_eq!(click(&mut m, &s, label), command(name, args));
+    }
+    for w in [160., 220., 300., 420.] {
+        let size = Point::new(w, 4000.);
+        check_frame(&frame(&mut m, &s, size), size);
+        m.tab = Tab::Map;
+        check_frame(&frame(&mut m, &s, size), size);
+        m.tab = Tab::Plan;
+    }
+}
+
+#[test]
+fn the_route_can_work_for_one_trader() {
+    let mut s = data();
+    s["traders"] =
+        json!([{"trader":"Prapor","tasks":2,"rep":0.07},{"trader":"Skier","tasks":1,"rep":0}]);
+    let mut m = panel(Panel::Quests);
+    click(&mut m, &s, "Route");
+    click(&mut m, &s, "Trader for the route");
+    assert_eq!(
+        click(&mut m, &s, "Prapor · 2 quests · +0.07"),
+        command("routeTrader", json!(["Prapor"]))
+    );
+    s["route"]["trader"] = json!("Prapor");
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("the most with Prapor"));
+    s["planRoute"]["trader"] = json!("Prapor");
+    s["planRoute"]["quests"][1]["mine"] = json!(false);
+    click(&mut m, &s, "Village");
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("standing with Prapor") && body.contains("FROM OTHER TRADERS"));
+    click(&mut m, &s, "Back to maps");
+    s["plan"] = json!([]);
+    s["traders"] = json!([]);
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("No active quests from Prapor"));
+    click(&mut m, &s, "Trader for the route");
+    assert_eq!(
+        click(&mut m, &s, "All traders"),
+        command("routeTrader", json!([""]))
     );
 }
