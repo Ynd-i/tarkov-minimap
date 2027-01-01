@@ -15,6 +15,7 @@ mod update;
 mod window;
 
 use crate::{
+    crash,
     imagery::{scene::TrayBuildings, tiles::Cache, Downloads},
     layout::{MapView, Point, Rect},
     panels::{Panel, Panels},
@@ -27,6 +28,7 @@ use background::{Background, Mail, Target, Watcher};
 use display::{Display, Pointer};
 use options::Options;
 use serde_json::{json, Value};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use window::{Event, Window};
@@ -465,17 +467,33 @@ fn launch(options: &Options) -> AppResult<Option<Restart>> {
     result
 }
 
+/// What the player reads after a panic on the window thread.
+fn closed(log: Option<PathBuf>) -> String {
+    let mut text =
+        "The minimap had to close because of an error. You can open it again.".to_owned();
+    if let Some(log) = log.filter(|log| log.exists()) {
+        text += "\n\nIf it happens again, open an issue on GitHub and attach this file:\n";
+        text += &log.to_string_lossy();
+    }
+    text
+}
+
 pub fn run() -> i32 {
     let opts = Options::parse();
+    // The probe writes no files.
+    let root = opts.root().ok().filter(|_| !opts.has("probe"));
+    let log = root.map(|root| crash::install(&root));
     let begun = Instant::now();
-    // The window and the instance lock are gone by now, so the new version can start.
-    let result = launch(&opts).and_then(|restart| {
-        if let Some(Restart { update, visible }) = restart {
-            update.restart(update::arguments(std::env::args_os().skip(1), visible))?;
-        }
-        Ok(())
-    });
-    match result {
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        // The window and the instance lock are gone by now, so the new version can start.
+        launch(&opts).and_then(|restart| {
+            if let Some(Restart { update, visible }) = restart {
+                update.restart(update::arguments(std::env::args_os().skip(1), visible))?;
+            }
+            Ok(())
+        })
+    }));
+    match result.unwrap_or_else(|_| Err(closed(log).into())) {
         Ok(()) => 0,
         Err(e) => {
             // The version before an update still watches this one start. It comes

@@ -70,7 +70,8 @@ impl Options {
         ((200..=8192).contains(&w) && (180..=8192).contains(&h)).then_some((w, h))
     }
 
-    pub fn profile(&self) -> AppResult<Profile> {
+    /// The profile folder. A test run never gets the real one.
+    pub fn root(&self) -> AppResult<PathBuf> {
         let path = if let Some(dir) = self.get("user-data") {
             std::path::absolute(dir)?
         } else if self.isolated {
@@ -81,7 +82,11 @@ impl Options {
         if self.isolated && same_profile(&path, &system::default_profile()?)? {
             return Err("Use a separate test profile".into());
         }
-        let mut profile = Profile::load(path)?;
+        Ok(path)
+    }
+
+    pub fn profile(&self) -> AppResult<Profile> {
+        let mut profile = Profile::load(self.root()?)?;
         for (arg, key) in [
             ("screens-dir", "screenshotsDir"),
             ("logs-dir", "logsDir"),
