@@ -104,3 +104,17 @@ floor is named.
   Lighthouse at (-123, -401) and (-66, -352) and beside the hull of Icebreaker. Some lines lie in the sea of
   Lighthouse.
 - **Names.** On the ramps of Reserve, the measured floors win over the floors of the plan.
+
+## 3. Small gaps in the app
+
+**Status:** WILL DO · **Created:** 1 January 2027 · **Area:** `desktop/src/platform`
+
+Found in the last check before 0.3.0. None of them was seen on a real PC.
+
+- [ ] Try the graphics card again after a while. When it fails, the processor draws the map until the window is hidden
+      or changes its size.
+- [ ] Catch a panic in the map builder (`background.rs`, `plan`). No other map is drawn until the app restarts now.
+- [ ] Say so when a wall file gives an empty map. That happens when its meshes are not stored one after the other, so
+      only with walls from another tool.
+- [ ] After an update that changes the maps, draw those that were open before while no raid is on. The first raid on
+      each map shows the published drawing for some seconds now.

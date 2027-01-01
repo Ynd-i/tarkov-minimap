@@ -314,7 +314,7 @@ Open **Settings** with the sliders icon. Expand a heading to change its options.
 | --- | --- |
 | Preferences | Raid zoom, map controls, startup, character, language and friends |
 | Map | Markers, exit filters, quests, routes and alerts |
-| UI | Opacity, locking, CPU rendering, map style, player marker, clock, labels and hotkeys |
+| UI | Opacity, locking, map style, player marker, clock, labels and hotkeys |
 | Advanced | Game logs, screenshot folders and cleanup, tracking, local walls, automatic screenshots and data updates |
 
 If another program uses a default hotkey, **UI > Hotkeys** shows the next available

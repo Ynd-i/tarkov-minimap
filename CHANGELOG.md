@@ -11,16 +11,21 @@
   still loads pictures.
 - The floor you choose now lies on top of the dimmed ones, even when it is underground.
 - The switch to draw the map on the CPU is gone. Tarkov needs the processor most, and the new map is little
-  work for a graphics card. Without a suitable one, the minimap still uses the processor by itself.
+  work for a graphics card. Without a suitable one, or when it fails, the minimap uses the processor by
+  itself.
 
 **A new map from your own game files**
 
-- All 14 maps now show the buildings, the rooms of every floor, fences, vehicles, rocks and forests where
-  your game has them. Your marker stops at the same lines you see.
+- All 14 maps now show the buildings, the rooms on each floor you can choose, fences, vehicles, rocks and
+  forests where your game has them. Streets of Tarkov and Ground Zero show no forests, because these would
+  hide the paths in the parks.
+- Your marker stops at the lines you see. It also stops at walls that are invisible in the game, such as
+  those along the water. The map leaves these out.
 - The Lab, Icebreaker and The Labyrinth have a drawn map for the first time. Before, they only had
   satellite pictures.
-- The minimap draws each map by itself after it has read the walls, in up to 15 seconds. Until then you see
+- The minimap draws each map by itself when you first open it, usually within 15 seconds. Until then you see
   the old map.
+- Known fault: most garages of Storage on Customs look open, although most of them are shut.
 
 ## 0.2.2
 

@@ -7,6 +7,9 @@ you face, the exits you can use this raid, the way to your quests, and your frie
 
 ![The minimap on Customs, with your position, a quest route, exits and possible spawns](https://raw.githubusercontent.com/Ynd-i/tarkov-minimap/main/docs/minimap.png)
 
+Your map shows more than this picture. The minimap adds rooms, fences, vehicles and rocks from your own
+game files.
+
 ## What it shows
 
 - **You.** Each in-game screenshot gives your exact position and direction. In between, the marker
