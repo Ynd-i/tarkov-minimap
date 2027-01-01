@@ -48,6 +48,13 @@
 - A crash or a power cut no longer keeps the minimap from starting. If your settings or quest progress are
   damaged, it brings them back from its last start and tells you so. The damaged file stays next to them. Both
   files are now also saved in a way that survives a power cut.
+- If the minimap has to close because of an error, it now tells you, instead of just disappearing. What went
+  wrong is in `crash.log` in `%APPDATA%\Tarkov Minimap`. Attach that file if you open an issue. Your Windows
+  user name, account ids and invitation code are left out of it.
+- An error in the background no longer leaves a part of the minimap stuck until you restart it. You can update
+  the map data, read the exit list or check for updates again, and other maps are still drawn.
+- If the minimap stops reading the game's logs, your screenshots, the walls, or your mouse and keys, it says
+  so and starts again by itself.
 - The minimap does less work beside the game while it reads the walls of a map. It used to refresh everything
   for each part of the map, up to 246 times on Streets.
 - The new start option `--timings` measures how long the minimap's work takes on your PC. It writes

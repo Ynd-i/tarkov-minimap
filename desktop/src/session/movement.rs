@@ -40,6 +40,15 @@ impl Session {
         self.ui["status"]["facing"]["helper"] = status.into();
     }
 
+    /// Nothing reports the mouse and keys any more. A key that was down never
+    /// comes up again, so let go of it, or the marker walks on for good.
+    pub fn input_lost(&mut self, view: &mut MapView, t: i64) {
+        self.foreground(view, false, t);
+        self.tracker.keys(0, t, true);
+        self.keys = 0;
+        self.set_listening("failed");
+    }
+
     pub fn foreground(&mut self, view: &mut MapView, on: bool, t: i64) {
         self.gate_at = t;
         if !on {

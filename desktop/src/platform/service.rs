@@ -36,6 +36,10 @@ impl App<'_> {
 
     pub(super) fn rescan_logs(&mut self) {
         self.rescan = true;
+        self.start_logs();
+    }
+
+    fn start_logs(&mut self) {
         let dir = self.session.profile.settings["logsDir"]
             .as_str()
             .map(PathBuf::from);
@@ -43,7 +47,7 @@ impl App<'_> {
             self.window.wake(),
             dir,
             self.session.profile.root.clone(),
-            true,
+            self.rescan,
             self.options.isolated,
         );
     }
@@ -466,6 +470,7 @@ impl App<'_> {
             };
             match result {
                 Background::Data { store, complete } => {
+                    let store = store.unwrap_or_else(|| self.session.unrefreshed());
                     let wanted = self.session.requested_language();
                     if wanted == store.lang {
                         if !complete
@@ -482,10 +487,7 @@ impl App<'_> {
                         self.session.ui["status"]["data"]["error"] = store.meta["error"].clone();
                         self.session.ui["status"]["data"]["loading"] = false.into();
                         let had_map = self.session.detected.is_object();
-                        if !complete
-                            && !self.pending_refresh
-                            && std::mem::take(&mut self.report_refresh)
-                        {
+                        if !self.pending_refresh && std::mem::take(&mut self.report_refresh) {
                             let message = if store.has_data() && store.meta["error"].is_null() {
                                 "Map and quest data updated"
                             } else {
@@ -548,6 +550,61 @@ impl App<'_> {
                 &self.session.startup_report(),
             );
         }
+    }
+
+    /// Start what panicked once more. The reason can still be there, so the second
+    /// time it stays off.
+    fn revive(&mut self, t: i64) {
+        if self.logs.died() {
+            if self.retry("the game's logs") {
+                self.start_logs();
+            } else {
+                self.rescan = false;
+                if self.screens.is_none() {
+                    // Without them the app never gets ready, not even for an update.
+                    self.start_screens();
+                }
+            }
+        }
+        if self.screens.as_mut().is_some_and(Watcher::died) {
+            if self.retry("your screenshots") {
+                self.start_screens();
+            } else {
+                self.session.ui["ready"] = true.into();
+                self.sync();
+            }
+        }
+        if self.walls.as_mut().is_some_and(Watcher::died) {
+            if self.retry("the walls") {
+                self.watch_walls();
+            } else {
+                self.session.ui["status"]["wallSetup"] = Value::Null;
+            }
+        }
+        if self.input.as_mut().is_some_and(input::Listener::died) {
+            if self.retry("your mouse and keys") {
+                self.controls();
+            } else {
+                self.input = None;
+                self.input_mask = 0;
+                self.session.input_lost(&mut self.view, t);
+            }
+            self.sync();
+        }
+    }
+
+    /// Tell the player what stopped. True if it gets another try.
+    fn retry(&mut self, what: &'static str) -> bool {
+        let first = self.revived.insert(what);
+        if first {
+            self.notify(format!("Could not read {what}. Trying again."), 5000);
+        } else {
+            self.notify(
+                format!("Could not read {what}. Restart the minimap to try again."),
+                10_000,
+            );
+        }
+        first
     }
 
     fn control_file(&self) -> PathBuf {
@@ -690,6 +747,7 @@ impl App<'_> {
             self.apply_input(at, sample);
         }
         self.results(t);
+        self.revive(t);
         self.redraw |= self.session.show_aim(&mut self.view);
         let moving = self.session.tracker.moving();
         if (moving || self.was_moving) && t >= self.timers.movement {

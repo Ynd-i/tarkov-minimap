@@ -113,7 +113,6 @@ Found in the last check before 0.3.0. None of them was seen on a real PC.
 
 - [ ] Try the graphics card again after a while. When it fails, the processor draws the map until the window is hidden
       or changes its size.
-- [ ] Catch a panic in the map builder (`background.rs`, `plan`). No other map is drawn until the app restarts now.
 - [ ] Say so when a wall file gives an empty map. That happens when its meshes are not stored one after the other, so
       only with walls from another tool.
 - [ ] After an update that changes the maps, draw those that were open before while no raid is on. The first raid on

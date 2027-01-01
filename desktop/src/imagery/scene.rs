@@ -7,6 +7,7 @@ use super::{
     vector::{Drawing, Indoors},
     Pixels,
 };
+use crate::crash::spawn;
 use crate::layout::{Camera, Layers, MapView, Point, Projection, Rect};
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -38,7 +39,7 @@ impl TileLoader {
     fn start(cache: Cache, layers: Layers, wake: Wake) -> Self {
         let (request, job) = mpsc::channel::<Key>();
         let (done, results) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        spawn("map tiles", move || {
             while let Ok(key @ Key(layer, tile)) = job.recv() {
                 let tpl = if layer == Layer::Base {
                     &layers.base_tiles
@@ -122,7 +123,7 @@ impl TrayBuildings {
         let svg = svg.to_owned();
         let def = bundle["def"].clone();
         let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || {
+        spawn("buildings", move || {
             let hit = Drawing::parse(&svg, &def).and_then(|drawing| {
                 let tree = drawing.tree().ok()?;
                 Some(drawing.indoors(&tree))
@@ -248,7 +249,7 @@ impl<B, S> Scene<B, S> {
             self.loading = self.source.take().map(|(svg, def)| {
                 let (done, results) = mpsc::channel();
                 let wake = self.wake.clone();
-                std::thread::spawn(move || {
+                spawn("map drawing", move || {
                     if done.send(Loaded::read(&svg, &def)).is_ok() {
                         wake();
                     }

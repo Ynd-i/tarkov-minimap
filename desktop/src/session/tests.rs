@@ -106,6 +106,20 @@ fn the_aim_is_shown_and_can_be_switched_by_the_player() {
 }
 
 #[test]
+fn a_key_that_was_down_when_the_input_was_lost_does_not_keep_the_player_moving() {
+    exercise("input-lost", |s| {
+        let mut view = MapView::default();
+        s.set_listening("listening");
+        s.foreground(&mut view, true, 1000);
+        s.keys(1, 2000);
+        assert!(s.tracker.moving() && s.watched());
+        s.input_lost(&mut view, 3000);
+        assert!(!s.tracker.moving() && !s.watched());
+        assert_eq!(s.ui["look"], false);
+    });
+}
+
+#[test]
 fn manual_capture_shows_live_options_and_rejects_an_unbound_preference() {
     exercise("screenshot-keys", |s| {
         s.isolated = false;
@@ -399,6 +413,28 @@ fn metadata_updates_preserve_the_scene_and_cached_data_across_language_changes()
         assert_eq!(retry.ui["status"]["lang"], "en");
         assert_eq!(retry.ui["status"]["requestedLang"], "es");
         assert!(retry.data.has_data() && retry.needs_refresh(20000));
+    });
+}
+
+#[test]
+fn a_refresh_that_panicked_keeps_the_catalogue() {
+    exercise("unrefreshed", |s| {
+        s.ui["status"]["data"]["loading"] = true.into();
+        let data = s.unrefreshed();
+        assert!(data.meta["error"].is_string());
+        assert!(!s.replace_data(data));
+        assert!(s.data.has_data() && s.needs_refresh(20000));
+        // The answer is for the new language, but the names are still the old ones.
+        s.set("language", "es".into());
+        let data = s.unrefreshed();
+        assert_eq!(
+            (data.lang.as_str(), &data.meta["lang"]),
+            ("es", &json!("en"))
+        );
+        // It died after the catalogue was in.
+        s.data.meta["error"] = Value::Null;
+        s.ui["status"]["data"]["loading"] = false.into();
+        assert!(s.unrefreshed().meta["error"].is_null());
     });
 }
 

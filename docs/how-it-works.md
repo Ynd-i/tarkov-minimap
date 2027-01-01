@@ -421,6 +421,7 @@ Settings and saved data live in `%APPDATA%\Tarkov Minimap`.
 | `accuracy.jsonl` | Each estimate compared with the next real position |
 | `last-start.json` | Detected paths, map, raid start and quest counts for troubleshooting. It omits invitation codes and player names. Check the paths for personal information before you share it. |
 | `timings.json` | How long the minimap's work takes on your PC. Only the start option `--timings` writes it. |
+| `crash.log` | The last 50 errors that stopped the app or a part of it: time, version, place in the program and message. It omits your Windows user name, account ids and invitation codes. It is missing if nothing went wrong. |
 | `mapdata` | Downloaded maps, quests and drawings |
 
 A crash or a power cut can damage `settings.json` or `quests.json`. At the next start the minimap moves the

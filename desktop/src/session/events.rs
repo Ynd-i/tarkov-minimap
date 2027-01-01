@@ -104,6 +104,18 @@ impl Session {
         true
     }
 
+    /// The current data, as if a download had failed. Stands in for a refresh that
+    /// panicked.
+    pub fn unrefreshed(&self) -> DataStore {
+        let mut data = self.data.clone();
+        data.lang = self.requested_language();
+        // The catalogue comes first. Without the rest it is still up to date.
+        if self.ui["status"]["data"]["loading"] == true {
+            data.meta["error"] = "The download stopped".into();
+        }
+        data
+    }
+
     pub fn replay(&mut self, events: Vec<Value>, now: i64) {
         self.detected_mode = self.quests.rebuild(&self.data, &events);
         let mut raid = Raid::default();
