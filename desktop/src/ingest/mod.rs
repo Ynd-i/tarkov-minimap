@@ -1,6 +1,6 @@
 //! Incremental readers for the log folders and screenshot filenames. No connection to the game.
 use crate::profile::{read_json, write_json};
-use chrono::{Local, NaiveDateTime, TimeZone};
+use chrono::{offset::LocalResult, Local, NaiveDateTime, TimeZone, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -21,7 +21,17 @@ pub use photos::{Photo, Photos};
 
 fn local_ms(date: &str, fmt: &str) -> Option<i64> {
     let d = NaiveDateTime::parse_from_str(date, fmt).ok()?;
-    Some(Local.from_local_datetime(&d).earliest()?.timestamp_millis())
+    let times = Local.from_local_datetime(&d).map(|t| t.timestamp_millis());
+    written_by(Utc::now().timestamp_millis(), times)
+}
+/// One hour comes twice when summer time ends. A line can't be from the future,
+/// so take the second one as soon as it has passed. An hour less would make a
+/// raid look older than it is, and its clock run out.
+fn written_by(now: i64, times: LocalResult<i64>) -> Option<i64> {
+    match times {
+        LocalResult::Ambiguous(_, second) if second <= now => Some(second),
+        times => times.earliest(),
+    }
 }
 fn stamp(line: &str) -> Option<i64> {
     local_ms(line.get(..23)?, "%Y-%m-%d %H:%M:%S%.3f")
@@ -491,6 +501,15 @@ mod tests {
         );
         assert!(logs.poll().is_empty());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_line_of_the_hour_that_comes_twice_is_never_from_the_future() {
+        let twice = LocalResult::Ambiguous(0, 3_600_000);
+        assert_eq!(written_by(1000, twice), Some(0));
+        assert_eq!(written_by(3_600_000, twice), Some(3_600_000));
+        assert_eq!(written_by(1000, LocalResult::Single(5000)), Some(5000));
+        assert_eq!(written_by(1000, LocalResult::None), None);
     }
 
     #[test]
