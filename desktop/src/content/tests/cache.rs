@@ -300,6 +300,27 @@ fn legacy_versions_load_but_need_refresh() {
 }
 
 #[test]
+fn a_placement_time_is_asked_only_for_objectives_it_can_tick() {
+    let cache = Cache::new();
+    let zones = json!([{"map":"m","x":1,"y":0,"z":1}]);
+    let data = cache.data(&json!({
+        "version":DATASET_VERSION,
+        "maps":{"m":{"id":"m","normalizedName":"customs","nameId":"bigmap"}},
+        "tasks":[{"id":"q","objectives":[
+            {"id":"stash","type":"plantItem","maps":["m"],"zones":zones},
+            {"id":"marker","type":"mark","maps":["m"],"zones":zones},
+            {"id":"timed marker","type":"mark","maps":["m"],"zones":zones,"plantTime":30}
+        ]}]
+    }));
+    let tasks = data.map_quests("Regular", "customs", &Value::Null, None);
+    let objs = &tasks[0]["objectives"];
+    assert_eq!(objs[0]["editableTime"], true);
+    assert_eq!(objs[1]["editableTime"], false);
+    // A known time is still shown.
+    assert_eq!(objs[2]["plantTime"], 30);
+}
+
+#[test]
 fn grid_projection_yields_to_published_art() {
     let cache = Cache::new();
     let mut store = DataStore::load(&cache.0, "en");
