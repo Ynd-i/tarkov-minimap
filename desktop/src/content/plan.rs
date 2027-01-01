@@ -12,9 +12,8 @@ fn r3(n: f64) -> f64 {
     round(n * 1000.0) / 1000.0
 }
 
-pub(super) fn standing(rewards: &[Value]) -> f64 {
+pub(super) fn standing<'a>(rewards: impl Iterator<Item = &'a Value>) -> f64 {
     r3(rewards
-        .iter()
         .map(|r| num(&r["standing"]))
         .filter(|n| *n > 0.0)
         .sum())
@@ -58,6 +57,7 @@ struct Work<'a> {
 
 #[derive(Default)]
 struct Score {
+    off: usize,
     value: f64,
     rep: f64,
     xp: f64,
@@ -91,12 +91,22 @@ impl DataStore {
             Value::Array(names) => names.iter().any(|n| n.as_str() == trader),
             _ => true,
         };
+        let one_trader = match &filter["trader"] {
+            Value::String(s) => !s.is_empty(),
+            other => other.is_array(),
+        };
         let mut work = vec![];
         for task in self.tasks(mode) {
             if !active.contains(&task.id) {
                 continue;
             }
-            let rep = standing(&task.rep);
+            // Working for one trader, only what raises that standing counts.
+            let rep = if one_trader {
+                let own = task.rep.iter().filter(|r| wanted(r["trader"].as_str()));
+                standing(own)
+            } else {
+                standing(task.rep.iter())
+            };
             if filter["onlyRep"] == true && rep <= 0.0 {
                 continue;
             }
@@ -146,6 +156,19 @@ impl DataStore {
         done: &IndexSet<String>,
         filter: &Value,
     ) -> Vec<Value> {
+        self.plan_without(mode, active, done, filter, &HashSet::new())
+    }
+
+    /// Rank the maps without the quests that are switched off there, given as
+    /// map and quest. Their map stays listed, so they can be switched on again.
+    pub(super) fn plan_without(
+        &self,
+        mode: &str,
+        active: &IndexSet<String>,
+        done: &IndexSet<String>,
+        filter: &Value,
+        off: &HashSet<(String, String)>,
+    ) -> Vec<Value> {
         let work = self.open_work(mode, active, done, filter);
         // Pre-reward caches use the number of quests the map can advance.
         let paid = work.iter().any(|w| w.standing > 0.0 || w.task.xp > 0.0);
@@ -154,6 +177,10 @@ impl DataStore {
             let xp = w.task.xp;
             for p in w.per_map {
                 let score = by.entry(p.key).or_default();
+                if off.contains(&(p.key.to_owned(), w.task.id.clone())) {
+                    score.off += 1;
+                    continue;
+                }
                 let share = p.open.len() as f64 / w.placed as f64;
                 let finish = p.open.len() == w.placed;
                 score.value += if paid {
@@ -189,6 +216,9 @@ impl DataStore {
                     "finishable": s.finishable
                 });
                 entry["tasks"] = Value::Array(s.tasks);
+                if s.off > 0 {
+                    entry["off"] = s.off.into();
+                }
                 entry
             })
             .collect();

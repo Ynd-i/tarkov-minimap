@@ -166,6 +166,49 @@ impl DataStore {
         )
     }
 
+    /// What the active quests of this map still ask for somewhere else, such as
+    /// handing over an item. Nothing on the map can stand for these.
+    pub(super) fn elsewhere(&self, mode: &str, key: &str, active: &IndexSet<String>) -> Value {
+        let ids: HashSet<_> = self
+            .variants(mode, key)
+            .into_iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        let Some(ds) = self.dataset(mode).filter(|_| !ids.is_empty()) else {
+            return json!({});
+        };
+        let by_id: HashMap<_, _> = entries(&ds.maps)
+            .filter_map(|(_, m)| Some((m["id"].as_str()?, self.key_for_map(m)?)))
+            .collect();
+        let mut out = json!({});
+        for task in ds.tasks.iter().filter(|t| active.contains(&t.id)) {
+            let (here, away): (Vec<_>, Vec<_>) = task
+                .objectives
+                .iter()
+                .partition(|o| objective_for(o, &ids, &Value::Null).is_some());
+            if here.is_empty() || away.is_empty() {
+                continue;
+            }
+            out[&task.id] = away
+                .into_iter()
+                .map(|o| {
+                    let mut row = o.label();
+                    let maps: IndexSet<_> = o
+                        .maps
+                        .iter()
+                        .filter_map(|id| by_id.get(id.as_str()))
+                        .map(|key| self.map_name(key))
+                        .collect();
+                    row["optional"] = (o.optional == Some(true)).into();
+                    row["count"] = o.amount().into();
+                    row["maps"] = json!(maps.into_iter().collect::<Vec<_>>());
+                    row
+                })
+                .collect();
+        }
+        out
+    }
+
     pub(super) fn map_quests(
         &self,
         mode: &str,
