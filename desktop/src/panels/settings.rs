@@ -30,6 +30,7 @@ const HOTKEYS: &[(&str, &str)] = &[
     ("zoomIn", "Zoom in"),
     ("zoomOut", "Zoom out"),
     ("nextTarget", "Next quest place"),
+    ("done", "Quest place · mark done"),
     ("side", "Exits · switch spawn side"),
     ("aim", "Aiming · switch on / off"),
 ];

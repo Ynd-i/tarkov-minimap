@@ -2,12 +2,13 @@ use crate::profile;
 use serde_json::{json, Value};
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
-const ACTIONS: [(&str, &[&str]); 7] = [
+const ACTIONS: [(&str, &[&str]); 8] = [
     ("toggle", &["Ctrl+Alt+H", "Ctrl+Shift+M", "Alt+Shift+M"]),
     ("lock", &["Ctrl+Alt+K", "Ctrl+Shift+L", "Alt+Shift+L"]),
     ("zoomIn", &["Ctrl+Alt+PageUp", "Ctrl+Alt+Right"]),
     ("zoomOut", &["Ctrl+Alt+PageDown", "Ctrl+Alt+Left"]),
     ("nextTarget", &["Ctrl+Alt+B", "Ctrl+Shift+N"]),
+    ("done", &["Ctrl+Alt+J", "Ctrl+Shift+K"]),
     ("side", &["Ctrl+Alt+X", "Ctrl+Shift+E"]),
     ("aim", &["Ctrl+Alt+Z", "Ctrl+Shift+A"]),
 ];

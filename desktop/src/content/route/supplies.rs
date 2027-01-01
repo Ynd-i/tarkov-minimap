@@ -72,7 +72,13 @@ pub(in crate::content) fn bring_list(
                 add(&mut keys, 'k', group, 1.0, stop);
             }
             if b["items"].is_array() {
-                let n = num(&b["n"]);
+                // Markers already placed need not be brought again.
+                let whole = num(&b["n"]);
+                let n = if whole > 1.0 && whole == num(&obj["count"]) {
+                    (whole - num(&obj["got"])).max(1.0)
+                } else {
+                    whole
+                };
                 add(
                     &mut items,
                     'i',

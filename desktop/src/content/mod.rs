@@ -115,6 +115,11 @@ fn tenth(n: f64) -> Value {
     number(round(n * 10.0) / 10.0)
 }
 
+/// Names one place of an objective in the list of places already checked.
+pub fn place_key(place: &Value) -> Option<String> {
+    Xz::point(place).map(Xz::key)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Xz {
     x: f64,
