@@ -1,9 +1,12 @@
 # Changelog
 
-## 0.3.0
+## Unreleased
 
-- Waiting beside a beacon target no longer checks it off. After placing the marker, right-click
-  its map pin or tick the objective under Quests.
+- Waiting beside a spot where you place a marker no longer ticks it off, because the game doesn't say when
+  a marker is placed. Right-click the spot on the map or tick it under Quests after you place it.
+- The Quests panel no longer asks how long it takes to place a marker.
+
+## 0.3.0
 
 **A map that stays sharp**
 

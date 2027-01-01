@@ -84,7 +84,7 @@ your position is estimated between screenshots and where that goes wrong.
   when one requirement is. The minimap ticks a requirement itself when a screenshot shows you
   inside a "go there" zone, when the corrected path between two screenshots clearly crossed it, or
   when you stood still inside a "plant / stash" zone for as long as the planting takes
-  (`data\plant-times.json`). Waiting beside a spot that needs a marker, such as an MS2000, does not
+  (`data\plant-times.json`). Waiting beside a spot that needs an MS2000 marker or a signal jammer does not
   tick it, because the minimap can't see whether you used one. After you place the marker,
   right-click its place on the map or tick the requirement under Quests. Until then the requirement
   stays open. Stopping at the place of a quest item only fades that place on the map ("probably"),
