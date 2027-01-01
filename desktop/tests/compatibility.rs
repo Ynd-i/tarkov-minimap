@@ -376,6 +376,36 @@ fn log_to_session_to_saved_profile() {
 }
 
 #[test]
+fn starting_the_game_after_a_crash_ends_the_raid_once() {
+    let mut run = Run::new("crash");
+    run.app.isolated = false;
+    run.log(6, "output", TIMER);
+    assert!(run.app.in_raid());
+    run.restart();
+    assert!(run.app.in_raid());
+    run.app.isolated = false;
+    let next = run.root.join("Logs/log_2026.01.15_12-10-00");
+    fs::create_dir(&next).unwrap();
+    fs::write(
+        next.join("test application.log"),
+        "2026-01-15 12:11:00.000|1|Info|application|Session mode: Regular\n",
+    )
+    .unwrap();
+    run.now = at(660);
+    for _ in 0..2 {
+        for event in run.logs.poll() {
+            run.app.event(event, run.now);
+        }
+        assert!(!run.app.in_raid());
+        let records = fs::read_to_string(run.root.join("raids.jsonl")).unwrap();
+        assert_eq!(records.lines().count(), 1);
+        run.restart();
+        assert!(!run.app.in_raid());
+        run.app.isolated = false;
+    }
+}
+
+#[test]
 fn replacing_a_quest_also_retires_saved_corrections() {
     let mut run = Run::new("wipe");
     run.chat(1, 10, "first");
