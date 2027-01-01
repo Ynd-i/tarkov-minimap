@@ -5,6 +5,8 @@
 - Waiting beside a spot where you place a marker no longer ticks it off, because the game doesn't say when
   a marker is placed. Right-click the spot on the map or tick it under Quests after you place it.
 - The Quests panel no longer asks how long it takes to place a marker.
+- The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and
+  distances and prices are written the English way, such as 1.2 km and 41,000 ₽.
 
 ## 0.3.0
 

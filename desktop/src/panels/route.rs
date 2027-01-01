@@ -436,7 +436,7 @@ impl Ui<'_> {
             self.note("Everything on this map is done.", MUTED);
             return;
         }
-        self.note("Quests that give the most loyalty and experience come first. Low tiers join when they are on the way. Click a quest to see what it needs.", MUTED);
+        self.note("Quests that give the most loyalty and experience come first. Low-tier quests are added when they are on the way. Click a quest to see what it needs.", MUTED);
         for q in list {
             let id = text(&q["id"]);
             let name = text(&q["name"]);
