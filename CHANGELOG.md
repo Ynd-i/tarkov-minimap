@@ -10,6 +10,8 @@
 - The map also appears sooner when you open the minimap, and needs less memory. Only the satellite style
   still loads pictures.
 - The floor you choose now lies on top of the dimmed ones, even when it is underground.
+- The switch to draw the map on the CPU is gone. Tarkov needs the processor most, and the new map is little
+  work for a graphics card. Without a suitable one, the minimap still uses the processor by itself.
 
 **A new map from your own game files**
 

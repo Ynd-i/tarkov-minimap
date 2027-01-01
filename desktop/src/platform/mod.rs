@@ -306,7 +306,8 @@ impl<'a> App<'a> {
         }
         if self.display.is_none() {
             self.tray_buildings = None;
-            let display = Display::new(&self.window, self.cache.clone(), &self.session.ui)?;
+            let on_cpu = self.options.has("bench-warp");
+            let display = Display::new(&self.window, self.cache.clone(), &self.session.ui, on_cpu)?;
             self.session.ui["status"]["softwareRendering"] = display.device.software.into();
             self.display = Some(display);
         }

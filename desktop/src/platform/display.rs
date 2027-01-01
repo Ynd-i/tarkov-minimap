@@ -102,14 +102,14 @@ impl Pointer {
 }
 
 impl Display {
-    pub fn new(window: &Window, cache: Cache, ui: &Value) -> Result<Self> {
+    pub fn new(window: &Window, cache: Cache, ui: &Value, on_cpu: bool) -> Result<Self> {
         let device = unsafe {
             Device::new(
                 window.hwnd,
                 window.width,
                 window.height,
                 window.dpi as f32,
-                ui["settings"]["renderOnCpu"] == true,
+                on_cpu,
             )
         }?;
         let mut missing_drawings = Vec::new();

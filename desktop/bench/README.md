@@ -75,11 +75,11 @@ used a controlled input driver. Neither test sends input to a game.
 
 ### CPU rendering and desktop composition
 
-The optional **Settings > UI > Window > Render the map on the CPU** switch
-uses the Windows Advanced Rasterization Platform (WARP). The switch is off
-by default. The native benchmark flag `--bench-warp` selects the same
-software renderer. In a separate set of measurements, hardware Direct2D,
-WARP and Electron each ran six times, once in each possible order.
+Without a suitable graphics card the app draws with the Windows Advanced
+Rasterization Platform (WARP) on the processor. The flag `--bench-warp`
+selects the same software renderer. In a separate set of measurements,
+hardware Direct2D, WARP and Electron each ran six times, once in each
+possible order.
 
 GPU columns in this table include only the Parallels display adapter.
 Windows still uses the GPU to compose the desktop when the app renders on
@@ -186,8 +186,7 @@ An additional six sets ran each ordering of native hardware, native software
 and Electron once. These trials used the same route with a separate sampler
 that identifies the display and software adapters and also counts Windows
 Desktop Window Manager (DWM). The native `--bench-warp` flag selects the
-same Direct2D software renderer as **Settings > Overlay > Render the map on
-the CPU**. The production setting is off by default.
+software renderer.
 
 | Moving with indoor zoom | App MiB | App CPU | App GPU | App + DWM GPU | Whole VM GPU |
 |---|---:|---:|---:|---:|---:|

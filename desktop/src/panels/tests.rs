@@ -491,10 +491,7 @@ fn settings_tabs_keep_disclosures_reset_scroll_and_use_one_tab_stop() {
     key(&mut m, "ArrowRight");
     let f = frame(&mut m, &s, size);
     assert_eq!(m.settings_tab, SettingsTab::Ui);
-    assert_eq!(
-        f.hit(Point::new(310., 170.)).unwrap().title,
-        "Render the map on the CPU"
-    );
+    assert!(f.hits.iter().any(|h| h.title == "Hide bars when locked"));
     m.close();
     m.toggle(Panel::Settings);
     assert_eq!(m.focus, Some(SettingsTab::Ui as usize));
@@ -777,7 +774,6 @@ fn settings_cover_all_toggles_options_and_folders() {
         "compact",
         "startWithWindows",
         "autoUpdate",
-        "renderOnCpu",
         "follow",
         "show.clock",
         "autoZoom",
@@ -865,10 +861,6 @@ fn settings_cover_all_toggles_options_and_folders() {
     assert_eq!(
         click(&mut m, &s, "Always on top"),
         vec![Action::Set("alwaysOnTop".into(), json!(false))]
-    );
-    assert_eq!(
-        click(&mut m, &s, "Render the map on the CPU"),
-        vec![Action::Set("renderOnCpu".into(), json!(true))]
     );
     click(&mut m, &s, "Preferences");
     assert_eq!(
