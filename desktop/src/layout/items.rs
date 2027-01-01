@@ -90,7 +90,7 @@ fn brief(task: &Value, obj: &Value, quests: &Value, route: &Value) -> Brief {
     }
     if let Some(mut item) = array(&bring["items"]).first().and_then(name) {
         if array(&bring["items"]).len() > 1 {
-            item.push_str(" o similar");
+            item.push_str(" or similar");
         }
         let n = rounded(number(&bring["n"]));
         let left = if n == count { n - got } else { n };
@@ -102,15 +102,15 @@ fn brief(task: &Value, obj: &Value, quests: &Value, route: &Value) -> Brief {
     needs.extend(array(&bring["gear"]).iter().take(3).filter_map(name));
     let mut lines = Vec::new();
     if !needs.is_empty() {
-        lines.push(format!("Usa: {}", needs.join(", ")));
+        lines.push(format!("Use: {}", needs.join(", ")));
     }
     let seconds = number(&obj["plantTime"]);
     if seconds > 0. {
-        lines.push(format!("Quédate {seconds} s"));
+        lines.push(format!("Stay for {seconds} s"));
     }
     if !bring["from"].is_null() {
         lines.push(format!(
-            "De {}:00 a {}:00",
+            "Between {}:00 and {}:00",
             number(&bring["from"]),
             number(&bring["to"])
         ));

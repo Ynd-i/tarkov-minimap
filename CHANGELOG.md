@@ -4,14 +4,14 @@
 
 **A route for one trader**
 
-- Pick a trader at the top of **Quests > Ruta**. The maps are then ranked by the standing you gain with them,
+- Pick a trader at the top of **Quests > Route**. The maps are then ranked by the standing you gain with them,
   and the route takes all their quests. Quests of other traders only join if they add at most 100 m.
 - Quests that are switched off in the route no longer count in the ranking of the maps either. Their map stays in
   the list, so you can switch them on again.
 
 **A star for quests that open many others**
 
-- A ★ marks each quest with at least five more behind it, in **This map**, **Ruta** and **All quests**.
+- A ★ marks each quest with at least five more behind it, in **This map**, **Route** and **All quests**.
 
 **What to do at a quest place**
 
@@ -21,8 +21,8 @@
 
 **Tick off everything, also in parts**
 
-- Every step in **Ruta** has a box. Finished steps stay in the list under **Ya hecho**, so in a later raid you can
-  bring back what is still missing.
+- Every step in **Route** has a box. Finished steps stay in the list under **Already done**, so in a later raid
+  you can bring back what is still missing.
 - Things you do several times have a counter, such as 1 / 3. What to bring counts only the rest.
 - If a quest has several places, you can cross off one of them.
 - You can tick a whole quest at once, and also its steps on other maps.
@@ -32,6 +32,11 @@
 - Waiting beside a spot where you place a marker no longer ticks it off, because the game doesn't say when
   a marker is placed. Right-click the spot on the map or tick it under Quests after you place it.
 - The Quests panel no longer asks how long it takes to place a marker.
+
+**Fixes**
+
+- The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and
+  distances and prices are written the English way, such as 1.2 km and 41,000 ₽.
 
 ## 0.3.0
 

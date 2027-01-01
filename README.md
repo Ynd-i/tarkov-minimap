@@ -94,10 +94,10 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | Follow yourself up close outside | Turn on **Settings > Preferences > Raid zoom > Zoom in at raid start** |
 | Always see the whole map | Turn off **Settings > Preferences > Raid zoom > Auto zoom** |
 | Tick off what you just did at a quest place | `Ctrl+Alt+K`, also while the map is locked. Or right-click its marker. |
-| Correct a part you ticked or missed | **Quests > This map** or **Quests > Ruta > Recorrido**. Use the boxes, or − and + for things you do several times. |
+| Correct a part you ticked or missed | **Quests > This map** or **Quests > Route > Stops**. Use the boxes, or − and + for things you do several times. |
 | Go to the next quest place | `Ctrl+Alt+N` |
-| Plan a raid | **Quests > Ruta** ranks the maps by what your quests pay and lists what to bring |
-| Level one trader first | Pick them at the top of **Quests > Ruta** |
+| Plan a raid | **Quests > Route** ranks the maps by what your quests pay and lists what to bring |
+| Level one trader first | Pick them at the top of **Quests > Route** |
 | Correct your character | **Quests > Exits > Character this raid** |
 | Change your spawn side | `Ctrl+Alt+E`, or click it in the bottom line |
 | Find your backpack | Drop it as usual and follow the orange mark. Right-click the mark to remove it. |

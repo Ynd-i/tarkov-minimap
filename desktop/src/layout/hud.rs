@@ -634,8 +634,8 @@ fn arrival(
     let inner = width - 36.;
     let mut place = distance(player.pos.distance(it.pos()));
     match it.level(player.height, true, true) {
-        "▲" => place.push_str(" · arriba"),
-        "▼" => place.push_str(" · abajo"),
+        "▲" => place.push_str(" · above"),
+        "▼" => place.push_str(" · below"),
         _ => {}
     }
     let place_w = measure(&place, HEAD);
@@ -650,24 +650,24 @@ fn arrival(
         action.into_iter().map(|s| (s, WHAT, TEXT)).collect();
     let mut notes = vec![(what.needs.clone(), 0xffffce90)];
     if what.count > 1 {
-        let done = format!("Llevas {} de {}", what.got, what.count);
+        let done = format!("{} of {} done", what.got, what.count);
         notes.push((done, QUEST));
     }
     if what.any && what.places > 1 {
-        let many = format!("Puede estar en {} sitios", what.places);
+        let many = format!("In one of {} places", what.places);
         notes.push((many, MUTED));
     }
     if !view.opts.done_key.is_empty() {
         let verb = if what.count > 1 {
-            "sumar uno"
+            "add one"
         } else {
-            "marcar hecho"
+            "mark done"
         };
         notes.push((format!("{}: {verb}", view.opts.done_key), MUTED));
     }
     for &i in view.near.items.iter().skip(1).take(2) {
         if let Some(q) = &view.contents.items[i].quest {
-            let also = format!("También aquí: {}", q.task.action);
+            let also = format!("Also here: {}", q.task.action);
             let also = ellipsize(&also, inner, NOTE, measure);
             notes.push((also, TEXT));
         }
@@ -729,7 +729,7 @@ fn arrival(
         action: Action::Done(q.objective.clone(), it.part()),
         title: what.action.clone(),
         detail: what.needs.clone(),
-        tip: "Clic: marcar hecho".into(),
+        tip: "Click to mark it done".into(),
     })
 }
 
