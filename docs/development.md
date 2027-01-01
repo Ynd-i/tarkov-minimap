@@ -59,7 +59,8 @@ it like this, play, and quit it from the tray icon.
 
 The result is `%APPDATA%\Tarkov Minimap\timings.json`, or `timings.json` in the `--user-data` folder. The app
 writes it once a minute and when it quits. Every start with `--timings` replaces it, also the restart after
-an automatic update, so copy the file before you start again.
+an automatic update. Turn off **Settings > Preferences > Updates** while you measure, and copy the file
+before you start again.
 
 The file holds the app's version, how many minutes it ran, the name of the graphics card and whether the
 processor draws instead (`software`). It holds no paths, player names or positions. The times are in
