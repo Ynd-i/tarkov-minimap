@@ -403,6 +403,28 @@ fn metadata_updates_preserve_the_scene_and_cached_data_across_language_changes()
 }
 
 #[test]
+fn a_refresh_that_panicked_keeps_the_catalogue() {
+    exercise("unrefreshed", |s| {
+        s.ui["status"]["data"]["loading"] = true.into();
+        let data = s.unrefreshed();
+        assert!(data.meta["error"].is_string());
+        assert!(!s.replace_data(data));
+        assert!(s.data.has_data() && s.needs_refresh(20000));
+        // The answer is for the new language, but the names are still the old ones.
+        s.set("language", "es".into());
+        let data = s.unrefreshed();
+        assert_eq!(
+            (data.lang.as_str(), &data.meta["lang"]),
+            ("es", &json!("en"))
+        );
+        // It died after the catalogue was in.
+        s.data.meta["error"] = Value::Null;
+        s.ui["status"]["data"]["loading"] = false.into();
+        assert!(s.unrefreshed().meta["error"].is_null());
+    });
+}
+
+#[test]
 fn early_photo_and_exit_fallback_survive_a_cold_start_and_missing_listener() {
     exercise("cold", |s| {
         let regular = s.data.clone();

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     content::{update_plan, DataStore},
+    crash::spawn,
     extract,
     imagery::{
         scene::{offline_jobs, Wake},
@@ -20,6 +21,7 @@ use crate::{
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -278,13 +280,35 @@ impl Watcher {
 }
 
 pub(super) enum Background {
-    Data { store: DataStore, complete: bool },
-    Offline { tiles: usize, done: bool },
+    /// The catalogue, or None if its refresh panicked.
+    Data {
+        store: Option<DataStore>,
+        complete: bool,
+    },
+    Offline {
+        tiles: usize,
+        done: bool,
+    },
     Panel(Inspection),
     Retry(Recycle),
     Drawing(String),
     Plan(io::Result<bool>),
     Update(Result<Option<Update>, String>),
+}
+
+/// Run a job on its own thread. The app waits for an answer before it starts the
+/// same job again, so one that panics still sends `lost`.
+fn job(
+    name: &str,
+    post: Post<Background>,
+    lost: Background,
+    run: impl FnOnce(&Post<Background>) + Send + 'static,
+) {
+    spawn(name, move || {
+        if panic::catch_unwind(AssertUnwindSafe(|| run(&post))).is_err() {
+            post.send(lost);
+        }
+    });
 }
 
 pub(super) fn refresh(
@@ -295,7 +319,11 @@ pub(super) fn refresh(
     items: bool,
     post: Post<Background>,
 ) {
-    std::thread::spawn(move || {
+    let lost = Background::Data {
+        store: None,
+        complete: true,
+    };
+    job("data download", post, lost, move |post| {
         let fetch = |url: &str| cache.downloads.fetch(url);
         if update {
             let _ = store.refresh(now(), &fetch);
@@ -304,7 +332,7 @@ pub(super) fn refresh(
             let _ = store.get_svg(&map, &fetch);
         }
         if !post.send(Background::Data {
-            store: store.clone(),
+            store: Some(store.clone()),
             complete: false,
         }) {
             return;
@@ -314,7 +342,7 @@ pub(super) fn refresh(
             let _ = store.refresh_items(now(), &fetch);
         }
         post.send(Background::Data {
-            store,
+            store: Some(store),
             complete: true,
         });
     });
@@ -337,14 +365,16 @@ fn yield_to_game() {
 }
 
 pub(super) fn plan(root: PathBuf, cache: PathBuf, def: Value, post: Post<Background>) {
-    std::thread::spawn(move || {
+    let lost = Background::Plan(Err(io::Error::other("it stopped")));
+    job("floor plan", post, lost, move |post| {
         yield_to_game();
         post.send(Background::Plan(update_plan(&root, &cache, &def)));
     });
 }
 
 pub(super) fn find_update(exe: PathBuf, post: Post<Background>) {
-    std::thread::spawn(move || {
+    let lost = Background::Update(Err("The check stopped. Try again later.".into()));
+    job("update check", post, lost, move |post| {
         yield_to_game();
         post.send(Background::Update(update::find(
             &exe,
@@ -354,10 +384,22 @@ pub(super) fn find_update(exe: PathBuf, post: Post<Background>) {
 }
 
 pub(super) fn prefetch(cache: Cache, defs: Arc<Vec<Value>>, post: Post<Background>) {
-    std::thread::spawn(move || {
+    let lost = Background::Offline {
+        tiles: 0,
+        done: false,
+    };
+    job("tile download", post, lost, move |post| {
         let mut saved = 0;
         let done = cache.prefetch(&offline_jobs(&defs), |n| saved = n);
         post.send(Background::Offline { tiles: saved, done });
+    });
+}
+
+pub(super) fn drawing(store: DataStore, cache: Cache, key: String, post: Post<Background>) {
+    let lost = Background::Drawing(key.clone());
+    job("drawing download", post, lost, move |post| {
+        let _ = store.get_svg(&key, &|url| cache.downloads.fetch(url));
+        post.send(Background::Drawing(key));
     });
 }
 
@@ -384,7 +426,7 @@ impl Icons {
         let (request, rx) = mpsc::sync_channel::<String>(32);
         let stopped = Arc::new(AtomicBool::new(false));
         let quit = stopped.clone();
-        std::thread::spawn(move || {
+        spawn("icons", move || {
             while let Ok(id) = rx.recv() {
                 if quit.load(Ordering::Acquire) {
                     break;
@@ -444,7 +486,7 @@ impl Recycle {
         })
     }
     pub fn launch(mut self, post: Post<Background>) {
-        std::thread::spawn(move || {
+        spawn("recycle bin", move || {
             use windows::Win32::System::Com::{
                 CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
             };
@@ -486,7 +528,13 @@ pub(super) fn inspect(
     identity: Value,
     post: Post<Background>,
 ) {
-    std::thread::spawn(move || {
+    let lost = Background::Panel(Inspection {
+        identity: identity.clone(),
+        asked,
+        result: read.then(|| Err("The text recognition stopped.".into())),
+        recycle: None,
+    });
+    job("screenshot reader", post, lost, move |post| {
         let mut recycle = if discard {
             Recycle::new(&file, own)
         } else {
@@ -511,6 +559,24 @@ mod tests {
     use std::fs::{self, FileTimes, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+
+    #[test]
+    fn a_job_that_panics_still_sends_an_answer() {
+        for (broken, answers) in [(false, vec!["first"]), (true, vec!["first", "lost"])] {
+            let Mail { read, post } = Mail::new(Arc::new(|| {}));
+            let lost = Background::Drawing("lost".into());
+            job("test", post, lost, move |post| {
+                post.send(Background::Drawing("first".into()));
+                assert!(!broken, "broken on purpose");
+            });
+            // The job drops its end of the queue when it is over.
+            let sent = read.iter().map(|answer| match answer {
+                Background::Drawing(key) => key,
+                _ => unreachable!(),
+            });
+            assert_eq!(sent.collect::<Vec<_>>(), answers);
+        }
+    }
 
     #[test]
     fn discarding_the_display_stops_queued_icon_loads_and_late_paints() {

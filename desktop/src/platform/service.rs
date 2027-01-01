@@ -466,6 +466,7 @@ impl App<'_> {
             };
             match result {
                 Background::Data { store, complete } => {
+                    let store = store.unwrap_or_else(|| self.session.unrefreshed());
                     let wanted = self.session.requested_language();
                     if wanted == store.lang {
                         if !complete
@@ -482,10 +483,7 @@ impl App<'_> {
                         self.session.ui["status"]["data"]["error"] = store.meta["error"].clone();
                         self.session.ui["status"]["data"]["loading"] = false.into();
                         let had_map = self.session.detected.is_object();
-                        if !complete
-                            && !self.pending_refresh
-                            && std::mem::take(&mut self.report_refresh)
-                        {
+                        if !self.pending_refresh && std::mem::take(&mut self.report_refresh) {
                             let message = if store.has_data() && store.meta["error"].is_null() {
                                 "Map and quest data updated"
                             } else {

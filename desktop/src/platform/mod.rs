@@ -357,13 +357,12 @@ impl<'a> App<'a> {
             {
                 continue;
             }
-            let store = self.session.data.clone();
-            let downloads = self.cache.downloads.clone();
-            let post = self.jobs.post.clone();
-            std::thread::spawn(move || {
-                let _ = store.get_svg(&key, &|url| downloads.fetch(url));
-                post.send(Background::Drawing(key));
-            });
+            background::drawing(
+                self.session.data.clone(),
+                self.cache.clone(),
+                key,
+                self.jobs.post.clone(),
+            );
         }
         Ok(())
     }
