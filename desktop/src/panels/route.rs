@@ -337,13 +337,13 @@ impl Ui<'_> {
             let action = Action::Command("routeTrader", json!([name]));
             Choice::new(label, name == current, action)
         };
-        let mut choices = vec![choice("Todos los traders".into(), "")];
+        let mut choices = vec![choice("All traders".into(), "")];
         for t in traders {
             let name = text(&t["trader"]);
             let tasks = num(&t["tasks"]) as usize;
             let mut label = name.to_owned();
             if tasks > 0 {
-                label.push_str(&format!(" · {}", plural(tasks, "misión", "misiones")));
+                label.push_str(&format!(" · {}", plural(tasks, "quest", "quests")));
             }
             if num(&t["rep"]) > 0. {
                 label.push_str(&format!(" · {}", standing(&t["rep"])));
@@ -355,16 +355,16 @@ impl Ui<'_> {
         }
         self.left(
             box_at(self.x, self.y, self.width(), LINE_H),
-            "Ruta óptima para",
+            "Best route for",
             SMALL,
             MUTED,
         );
         self.y += LINE_H + 2.;
         let r = self.row(26.);
-        self.select(r, "Trader de la ruta", choices);
+        self.select(r, "Trader for the route", choices);
         self.tip(
             r,
-            "Elige un trader para subir su lealtad lo antes posible. Las misiones de los demás solo entran si quedan de paso.",
+            "Choose a trader to raise their loyalty as soon as possible. Quests of other traders are only added when they are on the way.",
         );
         self.y += 7.;
     }
@@ -374,7 +374,7 @@ impl Ui<'_> {
         self.trader_choice();
         let trader = text(&self.state["route"]["trader"]);
         if maps.is_empty() && !trader.is_empty() {
-            self.note(&format!("Ninguna misión activa de {trader} tiene algo que hacer en un mapa. Elige otro trader o acepta más misiones suyas."), MUTED);
+            self.note(&format!("No active quests from {trader} with something to do on a map. Choose another trader or accept more of their quests."), MUTED);
             return;
         }
         if maps.is_empty() {
@@ -410,7 +410,7 @@ impl Ui<'_> {
             }
             let off = num(&m["off"]) as usize;
             if off > 0 {
-                line.push_str(&format!(", {off} fuera de la ruta"));
+                line.push_str(&format!(", {off} not on the route"));
             }
             self.note(&line, MUTED);
             let mut list: Vec<_> = supplies(m)
@@ -462,9 +462,9 @@ impl Ui<'_> {
             }
             if i == 0 {
                 if trader.is_empty() {
-                    self.note("Es el mapa que más te da ahora", MUTED);
+                    self.note("This map gives you the most right now", MUTED);
                 } else {
-                    self.note(&format!("Es el mapa que más te da con {trader}"), MUTED);
+                    self.note(&format!("This map gives you the most with {trader}"), MUTED);
                 }
                 let r = self.row(25.);
                 self.block(r, 5., QUEST);
@@ -491,21 +491,21 @@ impl Ui<'_> {
         let list = array(&d["quests"]);
         self.trader_choice();
         if list.is_empty() {
-            self.note("Todo hecho en este mapa.", MUTED);
+            self.note("Everything on this map is done.", MUTED);
             self.finished(d);
             return;
         }
         let trader = text(&d["trader"]);
         if trader.is_empty() {
-            self.note("Primero las que más lealtad y experiencia dan. Las de tier bajo entran si quedan de camino. Pulsa una para ver qué pide.", MUTED);
+            self.note("Quests that give the most loyalty and experience come first. Low-tier quests are added when they are on the way. Click a quest to see what it needs.", MUTED);
         } else {
-            self.note(&format!("Entran todas las que suben a {trader}. Las demás, solo si quedan de paso. Pulsa una para ver qué pide."), MUTED);
+            self.note(&format!("All quests that raise your standing with {trader} are on the route. Others are only added when they are on the way. Click a quest to see what it needs."), MUTED);
         }
         let mut others = false;
         for q in list {
             if !trader.is_empty() && q["mine"] == false && !others {
                 others = true;
-                self.section("De otros traders");
+                self.section("From other traders");
             }
             let id = text(&q["id"]);
             let name = text(&q["name"]);
@@ -527,7 +527,7 @@ impl Ui<'_> {
                 info.push(format!("{}k experience", (num(&q["xp"]) / 1000.).round()));
             }
             if num(&q["unlocks"]) > 0. {
-                info.push(format!("lleva a {} misiones más", num(&q["unlocks"])));
+                info.push(format!("leads to {} more quests", num(&q["unlocks"])));
             }
             let w = self.width() - 70.;
             let lines = self.wrap(&quests::starred(q), w, BOLD);
@@ -585,7 +585,7 @@ impl Ui<'_> {
                     self.route_action(d, o, true, o["done"] == true, text(&o["id"]));
                 }
                 self.single_button(
-                    "Marcar toda la misión",
+                    "Mark the whole quest done",
                     Op::command("questDone", json!([id, true])),
                 );
                 if q["placed"] != true {
@@ -615,9 +615,9 @@ impl Ui<'_> {
         if list.is_empty() {
             return;
         }
-        self.section("Ya hecho");
+        self.section("Already done");
         self.note(
-            "Desmarca lo que todavía te falte y vuelve a la ruta.",
+            "Untick what you still need to do, and it goes back on the route.",
             MUTED,
         );
         for o in list {
@@ -634,15 +634,15 @@ impl Ui<'_> {
             self.checkbox(check.center(), done, QUEST);
             self.hit(
                 check,
-                &format!("Hecho · {}", text(&o["text"])),
+                &format!("Done · {}", text(&o["text"])),
                 Op::command("objectiveDone", json!([id, !done])),
             );
             self.tip(
                 check,
                 if done {
-                    "Desmarcar: todavía falta"
+                    "Untick, still to do"
                 } else {
-                    "Marcar como hecho"
+                    "Mark as done"
                 },
             );
             self.x += 28.;

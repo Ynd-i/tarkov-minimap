@@ -319,10 +319,10 @@ impl App<'_> {
         let label = obj.map_or("", |o| text(&o["text"]));
         let message = match quests["tally"][id].as_i64() {
             Some(n) => format!(
-                "{n} de {} · {label}",
+                "{n} of {} · {label}",
                 obj.map_or(&Value::Null, |o| &o["count"])
             ),
-            None => format!("Hecho · {label}. Si no era así, desmárcalo en Quests."),
+            None => format!("Done · {label}. If that is wrong, untick it under Quests."),
         };
         self.notify(message, 3500);
     }
@@ -370,7 +370,7 @@ impl App<'_> {
             "done" => match self.view.at_hand() {
                 Some((id, place)) => self.mark(&id, place.into()),
                 None => self.notify(
-                    "No tienes ningún objetivo cerca. Acércate a uno o elígelo en el mapa.",
+                    "No objective near you. Move closer to one or choose it on the map.",
                     3000,
                 ),
             },

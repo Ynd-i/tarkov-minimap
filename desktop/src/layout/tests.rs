@@ -2180,12 +2180,12 @@ fn arrival_card_says_what_to_do_and_ticks_the_nearest_objective() {
     let card = f.hud.card.join(" | ");
     for part in [
         "Cache",
-        "25 m · arriba",
+        "25 m · above",
         "Mark the tanks",
-        "Usa: Gate key, Marker",
-        "Quédate 30 s",
-        "Llevas 1 de 2",
-        "Ctrl+Alt+K: sumar uno",
+        "Use: Gate key, Marker",
+        "Stay for 30 s",
+        "1 of 2 done",
+        "Ctrl+Alt+K: add one",
     ] {
         assert!(card.contains(part), "{part} missing from {card}");
     }

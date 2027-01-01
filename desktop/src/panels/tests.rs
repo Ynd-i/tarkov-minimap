@@ -1398,12 +1398,12 @@ fn quests_that_open_many_others_carry_a_star() {
         }
     }
     let mut m = panel(Panel::Quests);
-    click(&mut m, &s, "Ruta");
+    click(&mut m, &s, "Route");
     click(&mut m, &s, "Village");
     let body = labels(&frame(&mut m, &s, ROOM));
-    assert!(body.contains("★ Primera misión"), "{body}");
-    assert!(body.contains("lleva a 7 misiones más"), "{body}");
-    assert!(!body.contains("★ Desvío"), "{body}");
+    assert!(body.contains("★ First quest"), "{body}");
+    assert!(body.contains("leads to 7 more quests"), "{body}");
+    assert!(!body.contains("★ Side trip"), "{body}");
 }
 
 #[test]
@@ -1452,7 +1452,7 @@ fn pack_and_steps_handle_counts_costs_gear_and_live_recalculation() {
         assert!(body.contains(label), "{body}");
     }
     // Finished steps stay, so a wrong tick can be corrected.
-    assert!(body.contains("Visita el punto"));
+    assert!(body.contains("Visit the point"));
     assert_eq!(
         click(&mut m, &s, "Open Village map"),
         command("selectMap", json!(["b"]))
@@ -1842,32 +1842,36 @@ fn every_step_can_be_ticked_counted_and_reopened_from_the_lists() {
     s["planRoute"]["objs"]["o"]["count"] = json!(3);
     s["planRoute"]["objs"]["o"]["got"] = json!(2);
     s["planRoute"]["finished"] =
-        json!([{"id":"past","text":"Deja la caja","task":"Otra","count":2}]);
-    for label in ["Ruta", "Village"] {
+        json!([{"id":"past","text":"Drop the box","task":"Another","count":2}]);
+    for label in ["Route", "Village"] {
         click(&mut m, &s, label);
     }
-    click(&mut m, &s, "Primera misión");
+    click(&mut m, &s, "First quest");
     assert_eq!(
-        click(&mut m, &s, "Marcar toda la misión"),
+        click(&mut m, &s, "Mark the whole quest done"),
         command("questDone", json!(["q", true]))
     );
-    click(&mut m, &s, "Recorrido");
+    click(&mut m, &s, "Stops");
     let body = labels(&frame(&mut m, &s, ROOM));
-    assert!(body.contains("YA HECHO") && body.contains("2 / 3"));
+    assert!(body.contains("ALREADY DONE") && body.contains("2 / 3"));
     for (label, name, args) in [
         (
-            "Hecho · Coloca el marcador",
+            "Done · Place the marker",
             "objectiveDone",
             json!(["o", true]),
         ),
-        ("+1 · Coloca el marcador", "objectiveCount", json!(["o", 3])),
+        ("+1 · Place the marker", "objectiveCount", json!(["o", 3])),
         (
-            "Hecho · Deja la caja",
+            "Done · Drop the box",
             "objectiveDone",
             json!(["past", false]),
         ),
-        ("−1 · Deja la caja", "objectiveCount", json!(["past", 1])),
-        ("Hecho · Usa el casco", "objectiveDone", json!(["g", true])),
+        ("−1 · Drop the box", "objectiveCount", json!(["past", 1])),
+        (
+            "Done · Wear the helmet",
+            "objectiveDone",
+            json!(["g", true]),
+        ),
     ] {
         assert_eq!(click(&mut m, &s, label), command(name, args));
     }
@@ -1886,26 +1890,26 @@ fn the_route_can_work_for_one_trader() {
     s["traders"] =
         json!([{"trader":"Prapor","tasks":2,"rep":0.07},{"trader":"Skier","tasks":1,"rep":0}]);
     let mut m = panel(Panel::Quests);
-    click(&mut m, &s, "Ruta");
-    click(&mut m, &s, "Trader de la ruta");
+    click(&mut m, &s, "Route");
+    click(&mut m, &s, "Trader for the route");
     assert_eq!(
-        click(&mut m, &s, "Prapor · 2 misiones · +0,07"),
+        click(&mut m, &s, "Prapor · 2 quests · +0.07"),
         command("routeTrader", json!(["Prapor"]))
     );
     s["route"]["trader"] = json!("Prapor");
-    assert!(labels(&frame(&mut m, &s, ROOM)).contains("más te da con Prapor"));
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("the most with Prapor"));
     s["planRoute"]["trader"] = json!("Prapor");
     s["planRoute"]["quests"][1]["mine"] = json!(false);
     click(&mut m, &s, "Village");
     let body = labels(&frame(&mut m, &s, ROOM));
-    assert!(body.contains("suben a Prapor") && body.contains("DE OTROS TRADERS"));
-    click(&mut m, &s, "Volver a los mapas");
+    assert!(body.contains("standing with Prapor") && body.contains("FROM OTHER TRADERS"));
+    click(&mut m, &s, "Back to maps");
     s["plan"] = json!([]);
     s["traders"] = json!([]);
-    assert!(labels(&frame(&mut m, &s, ROOM)).contains("Ninguna misión activa de Prapor"));
-    click(&mut m, &s, "Trader de la ruta");
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("No active quests from Prapor"));
+    click(&mut m, &s, "Trader for the route");
     assert_eq!(
-        click(&mut m, &s, "Todos los traders"),
+        click(&mut m, &s, "All traders"),
         command("routeTrader", json!([""]))
     );
 }
