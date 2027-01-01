@@ -160,6 +160,19 @@ impl Session {
     }
 
     pub fn event(&mut self, ev: Value, now: i64) {
+        // Zone entry is transient diagnostic evidence. Never replay it as quest progress.
+        if ev["kind"] == "markerZone" {
+            if self.trace_markers {
+                if let Some(record) = self.marker_trace(&ev) {
+                    if let Err(e) =
+                        profile::append(&self.profile.root, "marker-zones.jsonl", &record)
+                    {
+                        self.notice(format!("Could not save marker trace. {e}"), 6000);
+                    }
+                }
+            }
+            return;
+        }
         self.apply_event(&ev, now);
         self.history.push(ev);
     }
@@ -246,6 +259,17 @@ impl Session {
             }
             _ => {}
         }
+    }
+
+    fn marker_trace(&self, ev: &Value) -> Option<Value> {
+        let t = stamp(&ev["t"]);
+        if !self.in_raid() || t < stamp(&self.raid.data["startT"]) {
+            return None;
+        }
+        let zone = ev["zone"].as_str()?;
+        let map = self.detected["apiMapId"].as_str()?;
+        Some(json!({"t":t, "kind":"markerZone", "map":map, "zone":zone,
+            "matches":self.data.marker_objectives(self.mode(), map, zone)}))
     }
 
     fn opening_fix(&mut self, pos: &Value) {

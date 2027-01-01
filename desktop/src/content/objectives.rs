@@ -96,7 +96,9 @@ fn objective_for(obj: &Objective, ids: &HashSet<&str>, manual_times: &Value) -> 
             out["plantTime"] = number(seconds);
         }
     }
-    out["editableTime"] = (timed && known.is_none() && !points.is_empty()).into();
+    // A marker is ticked by hand, so its time is only information.
+    let by_time = timed && obj.kind.as_deref() != Some("mark");
+    out["editableTime"] = (by_time && known.is_none() && !points.is_empty()).into();
     out["anyOf"] = (zones.is_empty() && !locations.is_empty()).into();
     out["points"] = Value::Array(points);
     Some(out)
@@ -107,6 +109,26 @@ impl DataStore {
         self.dataset(mode)
             .map(|d| d.tasks.as_ref())
             .unwrap_or_default()
+    }
+
+    // Keep every match. Multiple catalog objectives may share a trigger.
+    pub(crate) fn marker_objectives(&self, mode: &str, map: &str, zone: &str) -> Vec<Value> {
+        let mut matches = Vec::new();
+        for task in self.tasks(mode) {
+            for obj in &task.objectives {
+                if obj.kind.as_deref() == Some("mark")
+                    && obj
+                        .zones
+                        .iter()
+                        .any(|z| z.map.as_deref() == Some(map) && z.id.as_deref() == Some(zone))
+                {
+                    if let Some(id) = &obj.id {
+                        matches.push(json!({"quest":task.id, "objective":id}));
+                    }
+                }
+            }
+        }
+        matches
     }
 
     pub fn quest_index(&self, mode: &str) -> Value {
