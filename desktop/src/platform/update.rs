@@ -143,6 +143,8 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
 /// A checked new version waiting beside the running program.
 pub(super) struct Update {
     pub version: String,
+    /// It already ended badly here, so only the player may install it again.
+    pub failed: bool,
     exe: PathBuf,
 }
 
@@ -170,6 +172,7 @@ fn prepare(exe: &Path, current: &str, fetch: Fetch) -> Result<Option<Update>, St
     }
     let program = unpack(&zip).ok_or("The download has no program in it.")?;
     let update = Update {
+        failed: tried(exe).is_some_and(|tried| tried == release.version),
         version: release.version,
         exe: exe.into(),
     };
@@ -181,7 +184,7 @@ fn prepare(exe: &Path, current: &str, fetch: Fetch) -> Result<Option<Update>, St
 }
 
 /// The version that last started here as an update and has not proved that it
-/// works.
+/// works. The note outlives one that failed, so that isn't installed again.
 fn tried(exe: &Path) -> Option<String> {
     fs::read_to_string(beside(exe, ".tried")).ok()
 }
@@ -227,6 +230,7 @@ pub(super) fn go_back(exe: &Path, version: &str) -> Option<Update> {
     swap(exe, ".old", ".new").ok()?;
     Some(Update {
         version: version.into(),
+        failed: true,
         exe: exe.into(),
     })
 }
@@ -248,6 +252,7 @@ impl Update {
         let started = swap(&self.exe, ".new", ".old").and_then(|()| {
             self.start("updated", &args).inspect_err(|_| {
                 let _ = rename(&beside(&self.exe, ".old"), &self.exe);
+                set_tried(&self.exe, &self.version);
             })
         });
         started.or_else(|_| self.start("update-failed", &args))
@@ -294,9 +299,12 @@ pub(super) fn arguments(current: impl Iterator<Item = OsString>, visible: bool) 
 }
 
 /// Remove what an update left behind. The note goes first, so that a previous
-/// version that can't be deleted yet never comes back.
-pub(super) fn tidy(exe: &Path) {
-    let _ = fs::remove_file(beside(exe, ".tried"));
+/// version that can't be deleted yet never comes back. It stays only if it is
+/// about a newer version that failed.
+pub(super) fn tidy(exe: &Path, version: &str) {
+    if tried(exe).is_some_and(|tried| !newer(&tried, version)) {
+        let _ = fs::remove_file(beside(exe, ".tried"));
+    }
     let _ = fs::remove_file(beside(exe, ".new"));
     let old = beside(exe, ".old");
     // Antivirus software or a version that still watches this one can hold it.
@@ -396,10 +404,14 @@ mod tests {
         };
         let update = run("0.2.1", &latest, &zip).unwrap().unwrap();
         assert_eq!(update.version, "9.8.7");
+        assert!(!update.failed);
         assert_eq!(fs::read(update.staged()).unwrap(), program);
         let new = update.staged();
         drop(update);
         assert!(!new.exists());
+
+        set_tried(&exe, "9.8.7");
+        assert!(run("0.2.1", &latest, &zip).unwrap().unwrap().failed);
 
         assert!(run("9.8.7", &latest, &[]).unwrap().is_none());
         assert!(run("0.2.1", &latest, &zip[1..]).is_err());
@@ -424,6 +436,7 @@ mod tests {
         let exe = dir.join(PROGRAM);
         let update = || Update {
             version: "9.8.7".into(),
+            failed: false,
             exe: exe.clone(),
         };
         let original = fs::read(system.join("ping.exe")).unwrap();
@@ -439,6 +452,7 @@ mod tests {
         fs::copy(system.join("whoami.exe"), &new).unwrap();
         let _ = update().restart(vec![]);
         assert_eq!(fs::read(&exe).unwrap(), original);
+        assert_eq!(tried(&exe).unwrap(), "9.8.7");
 
         let replacement = fs::read(system.join("hostname.exe")).unwrap();
         fs::write(&new, &replacement).unwrap();
@@ -448,7 +462,7 @@ mod tests {
 
         running.kill().unwrap();
         running.wait().unwrap();
-        tidy(&exe);
+        tidy(&exe, "9.8.7");
         for _ in 0..50 {
             if !beside(&exe, ".old").exists() {
                 break;
@@ -481,10 +495,14 @@ mod tests {
         // The previous version cleans up now and on every start after that.
         for _ in 0..2 {
             assert!(!on_trial(&exe, "1.0.0") && go_back(&exe, "1.0.0").is_none());
-            tidy(&exe);
+            tidy(&exe, "1.0.0");
             assert!(!beside(&exe, ".old").exists() && !beside(&exe, ".new").exists());
+            assert_eq!(tried(&exe).unwrap(), "1.0.1");
         }
         assert_eq!(fs::read_to_string(&exe).unwrap(), "1.0.0");
+        // A newer version makes the note about the failed one useless.
+        tidy(&exe, "1.0.2");
+        assert!(tried(&exe).is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -503,7 +521,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&exe).unwrap(), "1.0.1");
         assert!(on_trial(&exe, "1.0.1"));
         // It ran for a while, but the previous version can't be deleted.
-        tidy(&exe);
+        tidy(&exe, "1.0.1");
         assert!(!on_trial(&exe, "1.0.1") && go_back(&exe, "1.0.1").is_none());
         drop(locked);
         // It may be deleted just now.

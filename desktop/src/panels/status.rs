@@ -468,12 +468,14 @@ impl Ui<'_> {
             }
             "checking" => self.note("Looking for a new version…", MUTED),
             "ready" => {
-                let line = if self.state["settings"]["autoUpdate"] == true {
-                    format!("Version {next} is ready. It installs between raids, once you close this panel.")
+                let (line, color) = if update["failed"] == true {
+                    (format!("Version {next} did not work here before, so it does not install by itself."), BAD)
+                } else if self.state["settings"]["autoUpdate"] == true {
+                    (format!("Version {next} is ready. It installs between raids, once you close this panel."), GOOD)
                 } else {
-                    format!("Version {next} is ready")
+                    (format!("Version {next} is ready"), GOOD)
                 };
-                self.note(&line, GOOD);
+                self.note(&line, color);
                 self.single_button("Update now", Op::command("installUpdate", json!([])));
             }
             state => {

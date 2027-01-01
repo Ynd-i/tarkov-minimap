@@ -109,7 +109,8 @@ need a higher version.
   version does this itself before it opens anything else. It can't if Windows stops it with an error box
   before its own code runs, for example because a DLL is missing.
 - `Tarkov Minimap.exe.tried` names the version on trial. If that is the running version and the previous one
-  is still there, the last run ended badly.
+  is still there, the last run ended badly. If it is a newer version, that one failed on this PC and only
+  installs when the player asks for it. A later release installs as usual.
 - Switching off the PC or ending the process in that minute counts as a failure too.
 
 [`update.rs`](../desktop/src/platform/update.rs) looks for `Tarkov-Minimap-<version>.zip` in the release and
