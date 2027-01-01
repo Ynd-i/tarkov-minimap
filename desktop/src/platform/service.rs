@@ -585,11 +585,9 @@ impl App<'_> {
             if self.retry("your mouse and keys") {
                 self.controls();
             } else {
-                // A key that was down must not move the marker for good.
                 self.input = None;
                 self.input_mask = 0;
-                self.session.foreground(&mut self.view, false, t);
-                self.session.set_listening("failed");
+                self.session.input_lost(&mut self.view, t);
             }
             self.sync();
         }

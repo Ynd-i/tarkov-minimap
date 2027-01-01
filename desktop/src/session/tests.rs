@@ -106,6 +106,20 @@ fn the_aim_is_shown_and_can_be_switched_by_the_player() {
 }
 
 #[test]
+fn a_key_that_was_down_when_the_input_was_lost_does_not_keep_the_player_moving() {
+    exercise("input-lost", |s| {
+        let mut view = MapView::default();
+        s.set_listening("listening");
+        s.foreground(&mut view, true, 1000);
+        s.keys(1, 2000);
+        assert!(s.tracker.moving() && s.watched());
+        s.input_lost(&mut view, 3000);
+        assert!(!s.tracker.moving() && !s.watched());
+        assert_eq!(s.ui["look"], false);
+    });
+}
+
+#[test]
 fn manual_capture_shows_live_options_and_rejects_an_unbound_preference() {
     exercise("screenshot-keys", |s| {
         s.isolated = false;
