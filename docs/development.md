@@ -64,11 +64,12 @@ an automatic update, so copy the file before you start again.
 The file holds the app's version, how many minutes it ran, the name of the graphics card and whether the
 processor draws instead (`software`). It holds no paths, player names or positions. The times are in
 milliseconds, for raids under `inRaid` and for everything else, loading screens included, under
-`outsideRaid`. The maximum is exact and the percentiles are at most 3% off.
+`outsideRaid`. The maximum is exact and the percentiles are at most 3% off. A `pass` that waited for you in
+the tray menu or in a folder dialog is left out.
 
 | Name | What it times |
 | --- | --- |
-| `pass` | One round of input, files and timers, with the `sync` and `save` in it. An open folder dialog counts. |
+| `pass` | One round of input, files and timers, with the `sync` and `save` in it |
 | `sync` | A full refresh of the quests, exits, route and map |
 | `save` | Writing the settings or the quests |
 | `frame` | Working out what the map shows |

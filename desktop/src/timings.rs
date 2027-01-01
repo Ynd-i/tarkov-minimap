@@ -66,6 +66,8 @@ struct Timings {
     file: PathBuf,
     begun: Instant,
     written: Instant,
+    /// When the app last stopped waiting for the player.
+    waited: Instant,
     in_raid: bool,
     device: (Value, Value),
     /// Outside a raid, then in a raid.
@@ -85,10 +87,16 @@ pub fn begin(folder: &Path) {
         file: folder.join("timings.json"),
         begun: now,
         written: now,
+        waited: now,
         in_raid: false,
         device: Default::default(),
         steps: [[Histogram::EMPTY; NAMES.len()]; 2],
     })));
+}
+
+/// Call this after a menu or dialog closes. What was timed meanwhile does not count.
+pub fn waited() {
+    with(|t| t.waited = Instant::now());
 }
 
 pub fn device(adapter: &str, software: bool) {
@@ -136,7 +144,11 @@ impl Timer {
     pub fn stop(self) {
         if let Some((step, begun)) = self.0 {
             let time = begun.elapsed();
-            with(|t| t.steps[usize::from(t.in_raid)][step as usize].add(time));
+            with(|t| {
+                if begun >= t.waited {
+                    t.steps[usize::from(t.in_raid)][step as usize].add(time);
+                }
+            });
         }
     }
 }
@@ -172,6 +184,22 @@ mod tests {
         }
         assert_eq!(long["maxMs"], 3_600_000.);
         assert_eq!(summary([]), json!({"count":0}));
+    }
+
+    #[test]
+    fn a_pass_that_waits_for_the_player_does_not_count() {
+        begin(&std::env::temp_dir());
+        let pass = start(Step::Pass);
+        std::thread::sleep(Duration::from_millis(1));
+        waited();
+        // What the player chose in the menu is work again.
+        start(Step::Sync).stop();
+        pass.stop();
+        start(Step::Pass).stop();
+        with(|t| {
+            let counts = t.steps[0].map(|step| step.summary()["count"].clone());
+            assert_eq!(counts, [1, 1, 0, 0, 0, 0]);
+        });
     }
 
     #[test]

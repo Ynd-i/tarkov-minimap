@@ -2,6 +2,7 @@
 //! application state across Win32 calls that can dispatch nested messages.
 use super::{keys, system::wide};
 use crate::layout::{Point, Rect};
+use crate::timings;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -777,6 +778,7 @@ impl Window {
                 self.hwnd,
                 None,
             );
+            timings::waited();
             let _ = PostMessageW(self.hwnd, WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             Ok(answer.0)
