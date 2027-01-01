@@ -77,7 +77,7 @@ impl App<'_> {
                 self.session.ui["status"]["paths"]["logsOk"] = known.into();
                 self.session.ui["status"]["logFolders"] = count.into();
                 let previous = self.session.raid.data["startT"].clone();
-                self.session.replay(events);
+                self.session.replay(events, now());
                 if self.screens.is_none() || previous != self.session.raid.data["startT"] {
                     self.start_screens();
                 }
@@ -770,6 +770,9 @@ impl App<'_> {
         }
         if t >= self.timers.flush {
             self.timers.flush = t + 2000;
+            if self.session.end_overdue(now()) {
+                self.sync();
+            }
             if !self.options.isolated {
                 self.session.flush();
             }

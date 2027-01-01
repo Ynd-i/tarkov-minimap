@@ -287,6 +287,9 @@ for 8 seconds before it centres on you again.
 ## Map and controls
 
 You are the cyan dot with the view cone. Choose an arrow under **Settings > UI > Appearance**.
+When a raid starts the window opens and locks itself, so that your clicks go to the game. It unlocks
+after the raid, even if the minimap was closed before the end. A lock you set outside a raid stays. You
+can turn the automatic lock off under **Settings > Preferences > Startup**.
 While locked in a raid the window shows only the map. For exits near the edge or out of view,
 green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
 window, "EX2" appears beside the dot. To see the exit's name in both places instead, choose it under
@@ -350,6 +353,10 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
 - When you die or extract, the server's "match over" notice in the game's backend log ends the raid
   for the minimap, although the game keeps it open while you watch your group. No pictures are
   taken after that.
+- If the game crashes or is closed during a raid, its logs never say that the raid is over. The
+  minimap then ends it when you start the game again, or five minutes after the raid clock has run out.
+  If the logs had no clock, it ends two hours after the raid started. If you come back into the same raid,
+  the minimap treats it as a new one, so take a screenshot and repeat any correction you made.
 - `raid-now.json` keeps the current raid's character correction, spawn, exit list, hidden exits
   and backpack mark across a restart. Only the matching raid start time can restore them.
 - Pictures cannot be dropped altogether: a minute without one typically leaves the position 20 m

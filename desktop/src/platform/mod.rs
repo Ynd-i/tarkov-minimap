@@ -89,7 +89,6 @@ struct App<'a> {
     /// When drawing failed the last two times.
     failed: [i64; 2],
     raid_shown: bool,
-    raid_locked: bool,
     was_moving: bool,
     rescan: bool,
     startup_pending: bool,
@@ -223,7 +222,6 @@ impl<'a> App<'a> {
             failures: 0,
             failed: [0; 2],
             raid_shown: false,
-            raid_locked: false,
             was_moving: false,
             rescan: false,
             startup_pending: !options.isolated,

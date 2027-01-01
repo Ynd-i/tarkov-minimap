@@ -88,7 +88,7 @@ fn fixture(root: &Path) {
     write_json(&dir.join("dataset_pve.json"), &ds).unwrap();
 }
 
-fn boot(root: &Path) -> (Session, LogWatcher) {
+fn boot(root: &Path, now: i64) -> (Session, LogWatcher) {
     let (logs, events) = LogWatcher::replay(&root.join("Logs"), root, false);
     let mut app = Session::new(
         Profile::load(root.into()).unwrap(),
@@ -96,7 +96,7 @@ fn boot(root: &Path) -> (Session, LogWatcher) {
         &root.join("test.exe"),
         true,
     );
-    app.replay(events);
+    app.replay(events, now);
     (app, logs)
 }
 
@@ -119,7 +119,7 @@ impl Run {
         let root = std::env::temp_dir().join(format!("mm-compat-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fixture(&root);
-        let (app, logs) = boot(&root);
+        let (app, logs) = boot(&root, at(0));
         Self {
             root,
             app,
@@ -181,7 +181,7 @@ impl Run {
 
     fn restart(&mut self) {
         self.app.flush();
-        (self.app, self.logs) = boot(&self.root);
+        (self.app, self.logs) = boot(&self.root, self.now);
     }
 
     fn check(&mut self, name: &str) {
@@ -390,6 +390,37 @@ fn log_to_session_to_saved_profile() {
                 assert_eq!(&state[key], value, "{name}: {key}");
             }
         }
+    }
+}
+
+#[test]
+fn starting_the_game_after_a_crash_ends_the_raid_once() {
+    let mut run = Run::new("crash");
+    run.app.isolated = false;
+    run.log(6, "output", TIMER);
+    assert!(run.app.in_raid());
+    // The minimap starts while the game is loading and has not logged anything yet.
+    let next = run.root.join("Logs/log_2026.01.15_12-10-00");
+    fs::create_dir(&next).unwrap();
+    run.restart();
+    assert!(run.app.in_raid());
+    run.app.isolated = false;
+    fs::write(
+        next.join("test application.log"),
+        "2026-01-15 12:11:00.000|1|Info|application|Session mode: Regular\n",
+    )
+    .unwrap();
+    run.now = at(660);
+    for _ in 0..2 {
+        for event in run.logs.poll() {
+            run.app.event(event, run.now);
+        }
+        assert!(!run.app.in_raid());
+        let records = fs::read_to_string(run.root.join("raids.jsonl")).unwrap();
+        assert_eq!(records.lines().count(), 1);
+        run.restart();
+        assert!(!run.app.in_raid());
+        run.app.isolated = false;
     }
 }
 

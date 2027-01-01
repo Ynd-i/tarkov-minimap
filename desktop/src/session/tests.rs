@@ -119,7 +119,7 @@ fn manual_capture_shows_live_options_and_rejects_an_unbound_preference() {
         assert!(!s.set("autoShotKey", "F11".into()));
         assert!(s.set("autoShotKey", "F12".into()));
         s.bind_controls(Ok(controls), 1500);
-        s.replay(history());
+        s.replay(history(), 14500);
         s.sync(false);
         let status = &s.ui["status"]["autoShot"];
         assert_eq!(status["state"], "off");
@@ -210,7 +210,7 @@ fn facing_notice_only_on_new_measurement() {
 fn a_changed_turn_speed_moves_the_arrow_and_measuring_again_clears_the_normal_one() {
     exercise("turn-speed", |s| {
         let mut view = MapView::default();
-        s.replay(history());
+        s.replay(history(), 14500);
         s.photo(photo(11000, 0.), false, 11000);
         s.tracker.turn(900., 12000);
         let mut turned = photo(13000, 0.);
@@ -238,7 +238,7 @@ fn startup_report_preserves_raid_times_without_party_invites() {
     exercise("report", |s| {
         s.sync(false);
         assert!(s.startup_report()["raid"]["started"].is_null());
-        s.replay(history());
+        s.replay(history(), 14500);
         s.sync(false);
         s.ui["status"]["party"] = json!({"on":true,"code":"invitation","name":"player"});
         let report = s.startup_report();
@@ -253,7 +253,7 @@ fn raid_start_enables_follow_through_the_next_sync_and_restart() {
     exercise("follow", |s| {
         s.set("follow", false.into());
         s.set("zoomOnStart", true.into());
-        s.replay(history());
+        s.replay(history(), 14500);
         let mut view = MapView::default();
         view.resize(340., 372.);
         s.sync(false);
@@ -268,6 +268,72 @@ fn raid_start_enables_follow_through_the_next_sync_and_restart() {
             Profile::load(s.profile.root.clone()).unwrap().settings["follow"],
             true
         );
+    });
+}
+
+/// What the window does when a raid starts or ends.
+fn raid_window(s: &mut Session, start: bool) {
+    if s.profile.raid_lock(start) {
+        assert!(s.set("locked", start.into()));
+    }
+}
+/// Whether the window is locked, and whether it will be after a restart.
+fn locks(s: &Session) -> [bool; 2] {
+    let saved = Profile::load(s.profile.root.clone()).unwrap().settings;
+    [&s.profile.settings, &saved].map(|settings| settings["locked"] == true)
+}
+
+#[test]
+fn the_lock_of_a_raid_is_never_saved_as_the_choice_of_the_player() {
+    exercise("raid-lock", |s| {
+        raid_window(s, true);
+        assert_eq!(locks(s), [true, false]);
+        s.set("rotate", true.into());
+        s.remember_zoom(2.);
+        s.save_settings();
+        assert_eq!(locks(s), [true, false]);
+        // The minimap closes during the raid and starts again.
+        s.profile = Profile::load(s.profile.root.clone()).unwrap();
+        assert_eq!(s.profile.settings["rotate"], true);
+        raid_window(s, true);
+        assert_eq!(locks(s), [true, false]);
+        raid_window(s, false);
+        assert_eq!(locks(s), [false, false]);
+        // A lock from before the raid is not the raid's to undo.
+        s.set("locked", true.into());
+        for start in [true, false] {
+            raid_window(s, start);
+            s.save_settings();
+            assert_eq!(locks(s), [true, true]);
+        }
+    });
+}
+
+#[test]
+fn the_player_can_change_the_lock_during_a_raid() {
+    exercise("own-lock", |s| {
+        // Unlocked for good, or only until the player goes on playing.
+        for after in [false, true] {
+            raid_window(s, true);
+            s.set("locked", false.into());
+            assert_eq!(locks(s), [false, false]);
+            if after {
+                s.set("locked", true.into());
+                assert_eq!(locks(s), [true, false]);
+            }
+            raid_window(s, false);
+            assert_eq!(locks(s), [false, false]);
+        }
+        // Without the automatic lock every lock is the player's own.
+        raid_window(s, true);
+        s.set("locked", false.into());
+        s.set("raidShow", false.into());
+        s.set("locked", true.into());
+        assert_eq!(locks(s), [true, true]);
+        raid_window(s, true);
+        s.set("locked", false.into());
+        raid_window(s, false);
+        assert_eq!(locks(s), [false, false]);
     });
 }
 
@@ -303,7 +369,7 @@ fn a_rescan_applies_only_the_final_sensitivity_once() {
             json!({"kind":"sens","value":1.0}),
         ];
         for _ in 0..2 {
-            s.replay(events.clone());
+            s.replay(events.clone(), 14500);
             s.flush();
             assert_eq!(s.profile.settings["facing"]["k"], 0.1);
             assert_eq!(s.profile.settings["facing"]["sens"], 1.);
@@ -314,7 +380,7 @@ fn a_rescan_applies_only_the_final_sensitivity_once() {
 #[test]
 fn metadata_updates_preserve_the_scene_and_cached_data_across_language_changes() {
     exercise("catalog", |s| {
-        s.replay(history());
+        s.replay(history(), 14500);
         assert!(s.sync(true));
         let mut data = s.data.clone();
         data.meta["fetchedAt"] = 20000.into();
@@ -341,7 +407,7 @@ fn early_photo_and_exit_fallback_survive_a_cold_start_and_missing_listener() {
     exercise("cold", |s| {
         let regular = s.data.clone();
         s.data = DataStore::load(s.profile.root.join("empty"), "en");
-        s.replay(history());
+        s.replay(history(), 14500);
         assert!(s.raid.started() && !s.in_raid());
         s.photo(photo(6990, 99.), true, 70000);
         assert!(s.ui["player"].is_null());
@@ -376,7 +442,7 @@ fn early_photo_and_exit_fallback_survive_a_cold_start_and_missing_listener() {
 #[test]
 fn startup_and_live_events_rebuild_the_same_raid() {
     exercise("replay", |s| {
-        s.replay(history());
+        s.replay(history(), 14500);
         s.first_photo(&photo(11000, 180.));
         s.photo(photo(14000, 182.), true, 14500);
         assert!(s.sync(true));
@@ -418,10 +484,130 @@ fn startup_and_live_events_rebuild_the_same_raid() {
     });
 }
 
+const MINUTE: i64 = 60_000;
+
+/// The raid of `history`, with 30 minutes on its clock.
+fn raid_with_clock() -> Vec<Value> {
+    let mut events = history();
+    events.push(json!({"kind":"clock","t":11000,"endT":10000 + 30 * MINUTE}));
+    events
+}
+fn raid_ends(s: &mut Session) -> usize {
+    let effects = std::mem::take(&mut s.effects);
+    let ends = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::RaidWindow(false)));
+    ends.count()
+}
+fn records(s: &Session) -> Vec<Value> {
+    let lines = fs::read_to_string(s.profile.root.join("raids.jsonl")).unwrap_or_default();
+    lines
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_raid_whose_end_was_never_logged_is_over_once_its_clock_has_run_out() {
+    exercise("overdue", |s| {
+        s.isolated = false;
+        s.replay(vec![], 1000);
+        for ev in raid_with_clock() {
+            s.event(ev, 11000);
+        }
+        s.event(json!({"kind":"pos","t":15000,"x":55,"y":4,"z":20}), 15000);
+        s.raid.pack = json!({"key":"customs","x":1});
+        // The game may still be showing the end screen.
+        let out = 10000 + 30 * MINUTE;
+        assert!(!s.end_overdue(out + MINUTE));
+        assert!(s.in_raid());
+        assert_eq!(raid_ends(s), 0);
+        s.flush();
+        let late = out + 20 * MINUTE;
+        assert!(s.end_overdue(late));
+        assert!(!s.in_raid() && !s.raid.started());
+        assert!(s.raid.pack.is_null());
+        assert_eq!(s.self_position(late), json!({"inRaid":false}));
+        assert!(!s.end_overdue(late + 2000));
+        // The line of the next launch comes too late to count.
+        s.event(json!({"kind":"end","t":late + MINUTE}), late + MINUTE);
+        assert_eq!(raid_ends(s), 1);
+        assert_eq!(records(s).len(), 1);
+        assert_eq!(records(s)[0]["t"], 10000);
+
+        // The logs are the same after a restart, and still without an end.
+        let root = s.profile.root.clone();
+        let mut next = Session::new(Profile::load(root.clone()).unwrap(), "en", &root, false);
+        next.replay(raid_with_clock(), late);
+        assert!(next.detected.is_object() && !next.in_raid());
+        assert_eq!(next.raid.data["endT"], s.raid.data["endT"]);
+        assert!(!next.end_overdue(late));
+        assert_eq!(raid_ends(&mut next), 0);
+        assert_eq!(records(&next).len(), 1);
+    });
+}
+
+#[test]
+fn a_running_raid_goes_on_after_a_restart_a_transit_and_a_new_raid_clock() {
+    exercise("running", |s| {
+        let out = 10000 + 30 * MINUTE;
+        s.replay(raid_with_clock(), out - MINUTE);
+        assert!(s.in_raid());
+        // The server gives the raid more time.
+        s.event(
+            json!({"kind":"clock","t":out,"endT":out + 10 * MINUTE}),
+            out,
+        );
+        assert!(!s.end_overdue(out + 9 * MINUTE));
+        // The next map of a transit has its own start and its own clock.
+        let t = out + 9 * MINUTE;
+        s.event(json!({"kind":"transit","count":1,"t":t}), t);
+        for mut ev in history() {
+            ev["t"] = (t + ev["t"].as_i64().unwrap()).into();
+            s.event(ev, t + 10000);
+        }
+        assert!(!s.end_overdue(t + 50 * MINUTE));
+        assert!(s.in_raid());
+    });
+}
+
+#[test]
+fn coming_back_after_a_crash_begins_a_new_raid() {
+    exercise("crash", |s| {
+        s.isolated = false;
+        s.replay(raid_with_clock(), 14500);
+        let t = 10 * MINUTE;
+        s.event(json!({"kind":"end","t":t}), t);
+        assert!(!s.in_raid());
+        assert_eq!(raid_ends(s), 1);
+        for mut ev in history() {
+            ev["t"] = (t + ev["t"].as_i64().unwrap()).into();
+            s.event(ev, t + 10000);
+        }
+        assert!(s.in_raid());
+        assert_eq!(s.raid.data["startT"], t + 10000);
+        assert_eq!(records(s).len(), 1);
+    });
+}
+
+#[test]
+fn a_raid_that_ends_while_the_logs_are_read_again_lets_the_window_go() {
+    exercise("reread", |s| {
+        s.replay(history(), 14500);
+        assert_eq!(raid_ends(s), 0);
+        let mut events = history();
+        events.push(json!({"kind":"end","t":15000}));
+        for count in [1, 0] {
+            s.replay(events.clone(), 16000);
+            assert_eq!(raid_ends(s), count);
+        }
+    });
+}
+
 #[test]
 fn unrelated_scene_does_not_inherit_player_or_wall_identity() {
     exercise("variant", |s| {
-        s.replay(history());
+        s.replay(history(), 14500);
         s.photo(photo(11000, 1.), false, 11000);
         assert!(s.ui["player"].is_object());
         s.event(
@@ -449,7 +635,7 @@ fn unrelated_scene_does_not_inherit_player_or_wall_identity() {
 #[test]
 fn delayed_photo_refines_spawn_without_overwriting_newer_fix() {
     exercise("position", |s| {
-        s.replay(history());
+        s.replay(history(), 14500);
         s.event(json!({"kind":"pos","t":15000,"x":55,"y":4,"z":20}), 15000);
         s.photo(photo(12000, 60.), false, 16000);
         assert_eq!(s.raid.data["firstPos"]["t"], 12000);
@@ -461,7 +647,7 @@ fn delayed_photo_refines_spawn_without_overwriting_newer_fix() {
         s.photo(photo(18100, 58.), false, 18100);
         assert_eq!(s.raid.pack["pending"], false);
         s.raid.data["hidden"] = json!(["d"]);
-        s.replay(history());
+        s.replay(history(), 14500);
         assert_eq!(s.raid.data["hidden"], json!(["d"]));
         assert_eq!(s.raid.pack["key"], "customs");
         s.set("autoShot", true.into());
@@ -490,7 +676,7 @@ fn beacon_entry_is_diagnostic_only_during_the_current_raid() {
     exercise("marker-zone", |app| {
         let path = app.profile.root.join("marker-zones.jsonl");
         let ev = json!({"kind":"markerZone","zone":"place_peacemaker_002_N3","t":11_000});
-        app.replay(history());
+        app.replay(history(), 14500);
         let before = app.profile.quests.clone();
         app.event(ev.clone(), 11_000);
         assert!(!path.exists());
