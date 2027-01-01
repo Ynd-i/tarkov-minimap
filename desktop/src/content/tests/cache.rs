@@ -26,7 +26,10 @@ fn feed(url: &str) -> Result<Vec<u8>, String> {
         "bosses":[{"mob":"bossKilla","spawnChance":rate,"spawnLocations":[{"chance":0.1,"positions":[p]}]}]
     });
     let task = json!({"id":mode,"name":"task","trader":"p","objectives":[
-        {"id":"known","type":"mark","description":"plant","zones":[{"map":"m","position":p}],
+        {"id":"known","type":"mark","description":"plant","zones":[
+            {"id":"place_peacemaker_002_N1","map":"m","position":p},
+            {"id":"place_peacemaker_002_N3","map":"m","position":p},
+            {"id":"place_peacemaker_002_N2","map":"m","position":p}],
             "markerItem":"ms","requiredKeys":[["k1","k2"]],"plantTime":12},
         {"id":"other","type":"plantItem","zones":[{"map":"m","position":p}],"items":["box"]},
         {"id":"59674fe586f7744f4e358aa2","type":"plantQuestItem","zones":[{"map":"m","position":p}]},
@@ -66,6 +69,18 @@ fn refresh_and_offline_restart_keep_modes_separate() {
     for (mode, rate) in [("Regular", 55), ("Pve", 75), ("PvpSeason", 30)] {
         let dataset = store.dataset(mode).unwrap();
         assert_eq!(dataset.version, DATASET_VERSION);
+        for zone in [
+            "place_peacemaker_002_N1",
+            "place_peacemaker_002_N2",
+            "place_peacemaker_002_N3",
+        ] {
+            assert_eq!(
+                store.marker_objectives(mode, "m", zone),
+                vec![json!({"quest":data_mode(mode),"objective":"known"})]
+            );
+            assert!(store.marker_objectives(mode, "other", zone).is_empty());
+        }
+        assert!(store.marker_objectives(mode, "m", "unknown").is_empty());
         assert_eq!(dataset.tasks[0].id, data_mode(mode));
         assert_eq!(dataset.maps["m"]["spawns"], json!([[14, 22]]));
         let bundle = store.map_bundle(GRID, mode, "");
@@ -267,11 +282,11 @@ fn legacy_versions_load_but_need_refresh() {
         "maps":{"m":{"id":"m","normalizedName":"customs","nameId":"bigmap"}},
         "tasks":[{"id":"q","objectives":[{"id":"o","maps":["m"]}]}]
     });
-    for version in [3, 4, 5, 6, 7, 8] {
+    for version in 3..=DATASET_VERSION + 1 {
         ds["version"] = version.into();
         let data = cache.data(&ds);
-        assert_eq!(data.has_data(), (4..=7).contains(&version));
-        assert_eq!(data.is_stale(NOW), version != 7);
+        assert_eq!(data.has_data(), (4..=DATASET_VERSION).contains(&version));
+        assert_eq!(data.is_stale(NOW), version != DATASET_VERSION);
         if version == 4 {
             let tasks = data.map_quests("Regular", "customs", &Value::Null, None);
             assert_eq!(tasks[0]["xp"], 0);
@@ -282,6 +297,27 @@ fn legacy_versions_load_but_need_refresh() {
             assert_eq!(plan[0]["score"], 1);
         }
     }
+}
+
+#[test]
+fn a_placement_time_is_asked_only_for_objectives_it_can_tick() {
+    let cache = Cache::new();
+    let zones = json!([{"map":"m","x":1,"y":0,"z":1}]);
+    let data = cache.data(&json!({
+        "version":DATASET_VERSION,
+        "maps":{"m":{"id":"m","normalizedName":"customs","nameId":"bigmap"}},
+        "tasks":[{"id":"q","objectives":[
+            {"id":"stash","type":"plantItem","maps":["m"],"zones":zones},
+            {"id":"marker","type":"mark","maps":["m"],"zones":zones},
+            {"id":"timed marker","type":"mark","maps":["m"],"zones":zones,"plantTime":30}
+        ]}]
+    }));
+    let tasks = data.map_quests("Regular", "customs", &Value::Null, None);
+    let objs = &tasks[0]["objectives"];
+    assert_eq!(objs[0]["editableTime"], true);
+    assert_eq!(objs[1]["editableTime"], false);
+    // A known time is still shown.
+    assert_eq!(objs[2]["plantTime"], 30);
 }
 
 #[test]

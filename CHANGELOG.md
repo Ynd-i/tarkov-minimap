@@ -27,6 +27,12 @@
 - If a quest has several places, you can cross off one of them.
 - You can tick a whole quest at once, and also its steps on other maps.
 
+**Markers you place**
+
+- Waiting beside a spot where you place a marker no longer ticks it off, because the game doesn't say when
+  a marker is placed. Right-click the spot on the map or tick it under Quests after you place it.
+- The Quests panel no longer asks how long it takes to place a marker.
+
 ## 0.3.0
 
 **A map that stays sharp**

@@ -39,6 +39,7 @@ npm start -- "--user-data=$env:LOCALAPPDATA\Tarkov Minimap Trial"
 | `--no-refresh` | Skip automatic catalogue updates while usable data is cached |
 | `--offline` | No downloads and no friends |
 | `--logs-dir=PATH`, `--screens-dir=PATH`, `--controls-dir=PATH` | Override the game folders |
+| `--marker-trace` | Record the marker zones you enter in a raid, for the [marker test](marker-test.md) |
 
 Quote the entire argument if a path contains spaces.
 

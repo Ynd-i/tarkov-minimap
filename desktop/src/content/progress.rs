@@ -210,7 +210,8 @@ impl Progress {
                         }
                     }
                 }
-                "mark" | "plantItem" | "plantQuestItem" => {
+                // Neither a long stay nor a beacon trigger proves a marker was placed.
+                "plantItem" | "plantQuestItem" => {
                     let seconds = obj["plantTime"]
                         .as_f64()
                         .filter(|n| *n > 0.0)

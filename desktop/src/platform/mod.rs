@@ -162,6 +162,7 @@ impl<'a> App<'a> {
             profile.save_settings()?;
         }
         let mut session = Session::new(profile, &game, &exe, options.isolated);
+        session.trace_markers = !options.isolated && options.has("marker-trace");
         session.ui["status"]["data"]["offline"] = options.offline.into();
         session.ui["status"]["party"] = party.status();
         let wake = window.wake();

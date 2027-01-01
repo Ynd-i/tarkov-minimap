@@ -54,7 +54,7 @@ fn visits_use_depth_height_and_trusted_samples() {
 
 #[test]
 fn unknown_plant_duration_checks_only_and_verified_duration_spans_multiple_legs() {
-    for kind in ["mark", "plantItem", "plantQuestItem"] {
+    for kind in ["plantItem", "plantQuestItem"] {
         let objs = json!([
             {"id":"known","type":kind,"points":[zone(0,0,1.5,0.0)],"plantTime":30},
             {"id":"missing","type":kind,"points":[zone(0,0,1.5,0.0)]}
@@ -71,6 +71,12 @@ fn unknown_plant_duration_checks_only_and_verified_duration_spans_multiple_legs(
             ]
         );
     }
+}
+
+#[test]
+fn waiting_in_a_beacon_zone_does_not_mark_it() {
+    let objs = json!([{"id":"third","type":"mark","plantTime":10,"points":[zone(0,0,1.5,0.0)]}]);
+    assert!(evidence(&mut Progress::default(), &objs, &still(0.5, 0.0, 0, 35_000)).is_empty());
 }
 
 #[test]

@@ -83,10 +83,13 @@ your position is estimated between screenshots and where that goes wrong.
 - **Quest requirements done during the raid**: the game logs when a whole quest is finished, not
   when one requirement is. The minimap ticks a requirement itself when a screenshot shows you
   inside a "go there" zone, when the corrected path between two screenshots clearly crossed it, or
-  when you stood still inside a "plant / mark / stash" zone for as long as the planting takes
-  (`data\plant-times.json`). Stopping at the place of a quest item only fades the marker
-  ("probably"), because picking it up cannot be seen. Kills, hand-overs and found-in-raid items
-  are never guessed. A wrong tick is undone by clicking it under Quests. You can count these yourself:
+  when you stood still inside a "plant / stash" zone for as long as the planting takes
+  (`data\plant-times.json`). Waiting beside a spot that needs an MS2000 marker or a signal jammer does not
+  tick it, because the minimap can't see whether you used one. After you place the marker,
+  right-click its place on the map or tick the requirement under Quests. Until then the requirement
+  stays open. Stopping at the place of a quest item only fades that place on the map ("probably"),
+  because picking it up cannot be seen. Kills, hand-overs and found-in-raid items are never guessed.
+  A wrong tick is undone by clicking it under Quests. You can count these yourself:
   `Ctrl+Alt+K` adds one to the objective you are at, and the lists have − and +.
 - **The quest route** (`desktop/src/content/route`): every open requirement with a place becomes a stop; places within
   75 m of each other share one. The order is the shortest way from the first position of the raid (take a
