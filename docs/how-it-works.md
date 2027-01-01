@@ -285,6 +285,9 @@ for 8 seconds before it centres on you again.
 ## Map and controls
 
 You are the cyan dot with the view cone. Choose an arrow under **Settings > UI > Appearance**.
+When a raid starts the window opens and locks itself, so that your clicks go to the game. It unlocks
+after the raid, even if the minimap was closed before the end. A lock you set outside a raid stays. You
+can turn the automatic lock off under **Settings > Preferences > Startup**.
 While locked in a raid the window shows only the map. For exits near the edge or out of view,
 green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
 window, "EX2" appears beside the dot. To see the exit's name in both places instead, choose it under

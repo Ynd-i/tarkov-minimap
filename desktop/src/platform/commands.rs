@@ -79,25 +79,15 @@ impl App<'_> {
         if self.options.isolated || self.session.profile.settings["raidShow"] == false {
             return;
         }
-        let locked = self.session.profile.settings["locked"] == true;
-        if start {
-            if !self.window.visible() {
-                self.raid_shown = true;
-                self.show(false);
-            }
-            if !locked {
-                self.raid_locked = true;
-                self.set("locked", true.into());
-            }
-        } else {
-            if self.raid_locked && locked {
-                self.set("locked", false.into());
-            }
-            if self.raid_shown && self.window.visible() {
-                self.hide();
-            }
-            self.raid_locked = false;
-            self.raid_shown = false;
+        if start && !self.window.visible() {
+            self.raid_shown = true;
+            self.show(false);
+        }
+        if self.session.profile.raid_lock(start) {
+            self.set("locked", start.into());
+        }
+        if !start && std::mem::take(&mut self.raid_shown) && self.window.visible() {
+            self.hide();
         }
     }
 

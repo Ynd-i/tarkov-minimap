@@ -271,6 +271,72 @@ fn raid_start_enables_follow_through_the_next_sync_and_restart() {
     });
 }
 
+/// What the window does when a raid starts or ends.
+fn raid_window(s: &mut Session, start: bool) {
+    if s.profile.raid_lock(start) {
+        assert!(s.set("locked", start.into()));
+    }
+}
+/// Whether the window is locked, and whether it will be after a restart.
+fn locks(s: &Session) -> [bool; 2] {
+    let saved = Profile::load(s.profile.root.clone()).unwrap().settings;
+    [&s.profile.settings, &saved].map(|settings| settings["locked"] == true)
+}
+
+#[test]
+fn the_lock_of_a_raid_is_never_saved_as_the_choice_of_the_player() {
+    exercise("raid-lock", |s| {
+        raid_window(s, true);
+        assert_eq!(locks(s), [true, false]);
+        s.set("rotate", true.into());
+        s.remember_zoom(2.);
+        s.save_settings();
+        assert_eq!(locks(s), [true, false]);
+        // The minimap closes during the raid and starts again.
+        s.profile = Profile::load(s.profile.root.clone()).unwrap();
+        assert_eq!(s.profile.settings["rotate"], true);
+        raid_window(s, true);
+        assert_eq!(locks(s), [true, false]);
+        raid_window(s, false);
+        assert_eq!(locks(s), [false, false]);
+        // A lock from before the raid is not the raid's to undo.
+        s.set("locked", true.into());
+        for start in [true, false] {
+            raid_window(s, start);
+            s.save_settings();
+            assert_eq!(locks(s), [true, true]);
+        }
+    });
+}
+
+#[test]
+fn the_player_can_change_the_lock_during_a_raid() {
+    exercise("own-lock", |s| {
+        // Unlocked for good, or only until the player goes on playing.
+        for after in [false, true] {
+            raid_window(s, true);
+            s.set("locked", false.into());
+            assert_eq!(locks(s), [false, false]);
+            if after {
+                s.set("locked", true.into());
+                assert_eq!(locks(s), [true, false]);
+            }
+            raid_window(s, false);
+            assert_eq!(locks(s), [false, false]);
+        }
+        // Without the automatic lock every lock is the player's own.
+        raid_window(s, true);
+        s.set("locked", false.into());
+        s.set("raidShow", false.into());
+        s.set("locked", true.into());
+        assert_eq!(locks(s), [true, true]);
+        raid_window(s, true);
+        s.set("locked", false.into());
+        raid_window(s, false);
+        assert_eq!(locks(s), [false, false]);
+    });
+}
+
 #[test]
 fn switching_maps_before_the_zoom_save_does_not_redirect_the_update() {
     exercise("zoom", |s| {

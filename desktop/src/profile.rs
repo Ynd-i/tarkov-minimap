@@ -192,6 +192,8 @@ pub struct Profile {
     pub quests: Value,
     /// Tells the player that a damaged file was replaced.
     pub restored: Option<String>,
+    /// A raid locked the window and has not ended yet.
+    raid_locked: bool,
 }
 
 impl Profile {
@@ -226,6 +228,7 @@ impl Profile {
             root,
             settings,
             quests,
+            raid_locked: false,
             restored: (!restored.is_empty()).then(|| {
                 let done = restored.join(" and ");
                 format!("A saved file was damaged, so the minimap {done}.")
@@ -233,7 +236,24 @@ impl Profile {
         })
     }
     pub fn save_settings(&self) -> io::Result<()> {
-        self.save("settings.json", &self.settings)
+        if !self.raid_locked {
+            return self.save("settings.json", &self.settings);
+        }
+        // The window unlocks after the raid, also if the minimap closes before.
+        let mut saved = self.settings.clone();
+        saved["locked"] = false.into();
+        self.save("settings.json", &saved)
+    }
+    /// Whether the window must be locked because a raid starts, or unlocked because
+    /// that raid is over. A window the player had locked already stays locked.
+    pub fn raid_lock(&mut self, start: bool) -> bool {
+        let locked = self.settings["locked"] == true;
+        if start {
+            self.raid_locked |= !locked;
+            !locked
+        } else {
+            std::mem::take(&mut self.raid_locked) && locked
+        }
     }
     pub fn save_quests(&self) -> io::Result<()> {
         self.save("quests.json", &self.quests)
@@ -332,6 +352,10 @@ impl Profile {
             return false;
         }
         *field = next;
+        if key == "raidShow" {
+            // The raid's end no longer unlocks, so a lock is the player's again.
+            self.raid_locked = false;
+        }
         true
     }
 }
