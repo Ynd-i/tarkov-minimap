@@ -360,6 +360,7 @@ impl App<'_> {
             return;
         };
         let version = env!("CARGO_PKG_VERSION");
+        update::clear_staged(exe);
         if update::on_trial(exe, version) {
             self.timers.trial = Some(ticks() + TRIAL);
         } else {
