@@ -631,6 +631,8 @@ fn balls_and_capsules_have_the_right_size() {
         (Some((10., 2)), 2),
     ] {
         let shape = shapes::round(2., stretch, [4., -2., 1.]).unwrap();
+        // The floor plan tells trees and balls by these numbers.
+        assert_eq!(shape.faces.len(), if long < 3 { 256 } else { 224 });
         for (axis, center) in [4., -2., 1.].into_iter().enumerate() {
             let half = if axis == long { 5. } else { 2. };
             assert!(near(bounds(&shape, axis), [center - half, center + half]));

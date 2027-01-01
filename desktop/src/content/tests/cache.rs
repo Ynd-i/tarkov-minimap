@@ -298,7 +298,10 @@ fn grid_projection_yields_to_published_art() {
     let bundle = store.map_bundle(GRID, "regular", "");
     assert_eq!(bundle["def"]["grid"], true);
     assert_eq!(bundle["def"]["transform"], json!([0.64, 80, 0.64, 96]));
-    assert!(text(&bundle["svg"]).contains("25 m grid"));
+    let svg = text(&bundle["svg"]);
+    assert!(svg.contains("25 m grid"));
+    assert!(svg.contains("M5 0V"), "a line every five metres");
+    assert!(!svg.contains("pattern"), "the map view draws none");
     assert_eq!(bundle["def"]["hasSvg"], true);
     store
         .refresh(NOW + 1, &|url| {

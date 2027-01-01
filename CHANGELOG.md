@@ -11,6 +11,15 @@
   still loads pictures.
 - The floor you choose now lies on top of the dimmed ones, even when it is underground.
 
+**A new map from your own game files**
+
+- All 14 maps now show the buildings, the rooms of every floor, fences, vehicles, rocks and forests where
+  your game has them. Your marker stops at the same lines you see.
+- The Lab, Icebreaker and The Labyrinth have a drawn map for the first time. Before, they only had
+  satellite pictures.
+- The minimap draws each map by itself after it has read the walls, in up to 15 seconds. Until then you see
+  the old map.
+
 ## 0.2.2
 
 Version 0.2.1 was never published, so this is everything new since 0.2.0. It is also the first version that

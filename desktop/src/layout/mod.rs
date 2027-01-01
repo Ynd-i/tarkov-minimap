@@ -276,11 +276,8 @@ impl MapView {
             self.map.is_some(),
             self.player.is_some(),
         );
-        if self.nav.auto_floor
-            && (changed
-                || new_fix
-                || old.map(|p| p.place.height) != self.player.map(|p| p.place.height))
-        {
+        // The floors of a map can come later than the player.
+        if self.nav.auto_floor {
             self.set_floor(-1, true);
         }
         let new_raid = self.on_raid(started(raid));

@@ -548,6 +548,10 @@ impl Ui<'_> {
                 "Draw buildings and walls from the local files",
                 "floorPlans",
             );
+            let s = &self.state["settings"];
+            if s["floorPlans"] != false && (s["liveMove"] != true || s["liveGeometry"] != true) {
+                self.note("New maps are only drawn while movement tracking and the walls for your marker are on.", AMBER);
+            }
             self.floor_plan_status();
             self.geometry_status();
             self.dir_pair("geometry", "Auto");

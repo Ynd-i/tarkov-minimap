@@ -299,9 +299,14 @@ pub(super) struct Map {
     pub svg_rect: Rect,
     pub grid: bool,
     pub has_svg: bool,
+    /// Not a plan on an empty drawing.
+    published: bool,
     base: Floor,
     floors: Vec<Floor>,
     buildings: Buildings,
+    /// The storeys that the published ranges miss, if the drawing is a plan of
+    /// the walls.
+    storeys: Option<Buildings>,
 }
 
 impl Map {
@@ -328,9 +333,13 @@ impl Map {
             svg_rect,
             grid: def["grid"] == true,
             has_svg: def["hasSvg"] == true || !text(&bundle["svg"]).is_empty(),
+            published: def["hasSvg"] == true && def["svgLayer"] != "mm-ground",
             base,
             floors,
-            buildings: Buildings::read(def),
+            buildings: Buildings::read(&def["buildings"]),
+            storeys: def["storeys"]
+                .is_array()
+                .then(|| Buildings::read(&def["storeys"])),
         })
     }
 
@@ -356,12 +365,21 @@ impl Map {
         building.filter(|_| p.height.is_some())
     }
 
-    fn measured_floor(&self, p: Place) -> Option<i32> {
-        self.building(p)?.floor(p.height?)
+    /// The same, or an area with storeys that the published ranges miss.
+    fn storeys_at(&self, p: Place) -> Option<&Building> {
+        p.height?;
+        let missed = || self.storeys.as_ref()?.at(p.pos.x, p.pos.y);
+        self.building(p).or_else(missed)
+    }
+
+    /// Whether the drawing is a plan of the walls. It shows every room.
+    pub fn planned(&self) -> bool {
+        self.storeys.is_some()
     }
 
     pub fn floor_for(&self, p: Place) -> i32 {
-        if let Some(floor) = self.measured_floor(p) {
+        let own = self.storeys_at(p).zip(p.height);
+        if let Some(floor) = own.and_then(|(building, y)| building.floor(y)) {
             return floor;
         }
         self.floors
@@ -372,16 +390,17 @@ impl Map {
 
     /// The bounds on the map of the building someone is in.
     pub fn indoors(&self, p: Place) -> Option<Rect> {
+        let y = p.height?;
+        let building = self.building(p);
         // The drawing tells whether someone on the base floor is inside. Without
         // one, the view would zoom in and out between the decks of a ship.
-        match self.measured_floor(p) {
-            Some(floor) if floor < 0 || self.has_svg => {
-                let building = self.building(p).filter(|_| floor >= 0)?;
+        match building.and_then(|b| b.floor(y)) {
+            Some(floor) if floor < 0 || self.published => {
+                let building = building.filter(|_| floor >= 0)?;
                 return Some(self.projection.rect_of(building.bounds()));
             }
             _ => {}
         }
-        p.height?;
         let extents = self.floors.iter().flat_map(|f| f.extents.iter().flatten());
         extents
             .filter(|ex| ex.covers(p).is_some())
@@ -400,7 +419,7 @@ impl Map {
     }
 
     pub fn visible(&self, floor: i32, mut p: Place) -> bool {
-        if let Some(building) = self.building(p).filter(|b| p.top >= b.lowest()) {
+        if let Some(building) = self.storeys_at(p).filter(|b| p.top >= b.lowest()) {
             if building.touches(floor, p.bottom, p.top) {
                 return true;
             }

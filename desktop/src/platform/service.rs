@@ -2,7 +2,7 @@ use super::background::{Files, Inspection, Wanted};
 use super::*;
 use crate::{
     ocr,
-    tracking::{read_controls, Controls},
+    tracking::{preset_of, read_controls, Controls},
 };
 
 const UPDATE_EVERY: i64 = 6 * 3_600_000;
@@ -159,7 +159,7 @@ impl App<'_> {
         let status = &self.session.ui["status"];
         let logs = status["paths"]["logs"].as_str().map(Path::new);
         let mut maps = vec![];
-        let shown = self.session.map_key();
+        let shown = preset_of(self.session.map_key());
         for map in [self.session.detected["preset"].as_str(), Some(shown)] {
             maps.extend(map.filter(|m| !m.is_empty()).map(str::to_owned));
         }
@@ -313,16 +313,11 @@ impl App<'_> {
         if !self.session.data.floor_plans || self.planning.is_some() || self.plans.contains(key) {
             return;
         }
-        // Maps that only have tiles have no drawing to put a plan in.
-        let Some(def) = self
-            .session
-            .data
-            .def(key)
-            .filter(|_| self.session.ui["bundle"]["svg"].is_string())
-        else {
+        let Some(def) = self.session.data.def(key) else {
             return;
         };
         self.planning = Some(key.to_owned());
+        self.plans.insert(key.to_owned());
         background::plan(
             root.into(),
             self.session.data.cache_dir.clone(),
@@ -349,7 +344,6 @@ impl App<'_> {
             self.session.reload_map();
             self.sync();
         }
-        self.plans.insert(key);
         self.redraw |= self.panels.open() == Some(Panel::Settings);
     }
 

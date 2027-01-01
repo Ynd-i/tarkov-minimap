@@ -769,9 +769,12 @@ impl MapView {
         let Some((map, player)) = self.map.as_ref().zip(self.player) else {
             return false;
         };
-        let mut inside = drawn
-            .filter(|_| map.use_svg(self.opts.tile))
-            .or_else(|| map.indoors(player.place));
+        let uses_svg = map.use_svg(self.opts.tile);
+        let mut inside = drawn.filter(|_| uses_svg);
+        // What a plan does not show as a room is outside.
+        if inside.is_none() && !(uses_svg && map.planned()) {
+            inside = map.indoors(player.place);
+        }
         let slack = SAME_BUILDING * map.projection.units_per_meter();
         if let Some((a, b)) = self.zoom.inside.zip(inside) {
             let moved = [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1];

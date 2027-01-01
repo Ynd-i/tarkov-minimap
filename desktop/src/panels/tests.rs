@@ -1025,6 +1025,26 @@ fn settings_show_where_walls_come_from_and_how_far_they_are() {
 }
 
 #[test]
+fn settings_tell_what_keeps_new_maps_from_being_drawn() {
+    let mut s = data();
+    let mut m = expanded_settings(&s);
+    click(&mut m, &s, "Advanced");
+    let mut told = |s: &Value| {
+        let body = labels(&frame(&mut m, s, ROOM));
+        body.contains("New maps are only drawn while")
+    };
+    assert!(!told(&s));
+    for needed in ["liveMove", "liveGeometry"] {
+        s["settings"][needed] = json!(false);
+        assert!(told(&s), "{needed}");
+        s["settings"][needed] = json!(true);
+    }
+    s["settings"]["liveMove"] = json!(false);
+    s["settings"]["floorPlans"] = json!(false);
+    assert!(!told(&s));
+}
+
+#[test]
 fn settings_show_every_step_of_an_update() {
     let mut s = data();
     let mut m = expanded_settings(&s);
