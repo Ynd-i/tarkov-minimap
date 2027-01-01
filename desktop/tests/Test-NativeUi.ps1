@@ -127,7 +127,7 @@ if ($states.active.items -le $states.opening.items -or $states.quests.panelHits.
 if ($states.chooser.panelHits.title -notcontains 'Factory' -or $states.another.panel -ne 'Quests' -or $states.another.map.key -ne 'factory') {throw 'Map change closed Quests'}
 if ($states.all.panelHits.title -notcontains 'Search quests or traders' -or $states.search.panelHits.title -notcontains 'Chumming' -or
     $states.search.panelHits.Count -ge $states.all.panelHits.Count) {throw 'Quest search failed'}
-if ($states.route.panelHits.title -notcontains 'Recorrido' -or $states.exits.panelHits.title -notcontains 'Character this raid') {throw 'Quest tabs failed'}
+if ($states.route.panelHits.title -notcontains 'Stops' -or $states.exits.panelHits.title -notcontains 'Character this raid') {throw 'Quest tabs failed'}
 if ($states.floor.floor -ne 0 -or [Math]::Abs($states.rotated.camera.theta) -lt 0.1) {throw 'Floor or rotation failed'}
 if (@($states.squad.markers|Where-Object kind -EQ 'friend').Count -ne 2) {throw 'Squad markers missing'}
 if (!$states.locked.compact -or $states.final.compact -or $states.final.map.key -ne 'customs') {throw 'Lock or return to raid failed'}
