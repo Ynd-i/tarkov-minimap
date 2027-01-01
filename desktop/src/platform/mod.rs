@@ -285,7 +285,7 @@ impl<'a> App<'a> {
         self.cancel_drag();
         self.window.release_pointer();
         self.window.hide();
-        if let Some(mut display) = self.display.take() {
+        if let Some(display) = self.display.take() {
             if self.view.watching_buildings() {
                 self.tray_buildings = display.scene.take_buildings();
             }
@@ -306,7 +306,8 @@ impl<'a> App<'a> {
         }
         if self.display.is_none() {
             self.tray_buildings = None;
-            let display = Display::new(&self.window, self.cache.clone(), &self.session.ui)?;
+            let on_cpu = self.options.has("bench-warp");
+            let display = Display::new(&self.window, self.cache.clone(), &self.session.ui, on_cpu)?;
             self.session.ui["status"]["softwareRendering"] = display.device.software.into();
             self.display = Some(display);
         }

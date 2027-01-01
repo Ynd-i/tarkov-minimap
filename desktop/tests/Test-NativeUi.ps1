@@ -39,10 +39,6 @@ $steps=@'
   {"type":"capture","name":"mapOptions"},
   {"type":"key","vk":39},
   {"type":"capture","name":"settings"},
-  {"type":"click","x":310,"y":200},
-  {"type":"capture","name":"software"},
-  {"type":"click","x":310,"y":200},
-  {"type":"capture","name":"hardware"},
   {"type":"key","vk":9,"ctrl":true},
   {"type":"click","x":120,"y":152},
   {"type":"wheel","x":200,"y":158,"delta":300},
@@ -127,9 +123,6 @@ if ($states.manual.panel -or $states.manual.camera.scale -le $states.overview.ca
     [math]::Abs($states.fitted.camera.scale - $states.overview.camera.scale) -gt 0.000001) {throw 'Manual zoom or refit failed'}
 if (!$states.mapOptions.following -or $states.mapOptions.panel -ne 'Settings' -or $states.mapOptions.hud.overview) {throw 'Returning to settings lost focus or zoom preference'}
 if ($states.settings.panelHits.title -notcontains 'Opacity' -or $states.facing.panelHits.title -notcontains 'Move my marker with the movement keys between screenshots') {throw 'Settings did not scroll'}
-if ($states.software.panelHits.title -notcontains 'Render the map on the CPU' -or
-    $states.software.engine.features.gpu_compositing -ne 'software' -or
-    $states.hardware.engine.features.gpu_compositing -ne 'enabled') {throw 'Switching rendering adapters failed'}
 if ($states.active.items -le $states.opening.items -or $states.quests.panelHits.title -notcontains 'Stop showing this quest') {throw 'Activation did not display quest marker'}
 if ($states.chooser.panelHits.title -notcontains 'Factory' -or $states.another.panel -ne 'Quests' -or $states.another.map.key -ne 'factory') {throw 'Map change closed Quests'}
 if ($states.all.panelHits.title -notcontains 'Search quests or traders' -or $states.search.panelHits.title -notcontains 'Chumming' -or

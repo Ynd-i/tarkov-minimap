@@ -56,6 +56,14 @@ pub fn bundle_for(preset: &str) -> Option<&'static str> {
         .find_map(|&(id, key)| (key == preset).then_some(id))
 }
 
+/// The name of the walls of a map. It differs for one map.
+pub fn preset_of(key: &str) -> &str {
+    match key {
+        "end-of-the-line" => "end-of-line",
+        key => key,
+    }
+}
+
 pub fn event_base(preset: &str) -> Option<&'static str> {
     match preset {
         "factory-event" => Some("factory4_day"),

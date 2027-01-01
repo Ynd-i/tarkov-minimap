@@ -491,10 +491,7 @@ fn settings_tabs_keep_disclosures_reset_scroll_and_use_one_tab_stop() {
     key(&mut m, "ArrowRight");
     let f = frame(&mut m, &s, size);
     assert_eq!(m.settings_tab, SettingsTab::Ui);
-    assert_eq!(
-        f.hit(Point::new(310., 170.)).unwrap().title,
-        "Render the map on the CPU"
-    );
+    assert!(f.hits.iter().any(|h| h.title == "Hide bars when locked"));
     m.close();
     m.toggle(Panel::Settings);
     assert_eq!(m.focus, Some(SettingsTab::Ui as usize));
@@ -777,7 +774,6 @@ fn settings_cover_all_toggles_options_and_folders() {
         "compact",
         "startWithWindows",
         "autoUpdate",
-        "renderOnCpu",
         "follow",
         "show.clock",
         "autoZoom",
@@ -865,10 +861,6 @@ fn settings_cover_all_toggles_options_and_folders() {
     assert_eq!(
         click(&mut m, &s, "Always on top"),
         vec![Action::Set("alwaysOnTop".into(), json!(false))]
-    );
-    assert_eq!(
-        click(&mut m, &s, "Render the map on the CPU"),
-        vec![Action::Set("renderOnCpu".into(), json!(true))]
     );
     click(&mut m, &s, "Preferences");
     assert_eq!(
@@ -1022,6 +1014,26 @@ fn settings_show_where_walls_come_from_and_how_far_they_are() {
     s["status"]["wallError"] = Value::Null;
     s["status"]["paths"]["logsOk"] = json!(false);
     shows(&s, "Choose your game folder above to get walls");
+}
+
+#[test]
+fn settings_tell_what_keeps_new_maps_from_being_drawn() {
+    let mut s = data();
+    let mut m = expanded_settings(&s);
+    click(&mut m, &s, "Advanced");
+    let mut told = |s: &Value| {
+        let body = labels(&frame(&mut m, s, ROOM));
+        body.contains("New maps are only drawn while")
+    };
+    assert!(!told(&s));
+    for needed in ["liveMove", "liveGeometry"] {
+        s["settings"][needed] = json!(false);
+        assert!(told(&s), "{needed}");
+        s["settings"][needed] = json!(true);
+    }
+    s["settings"]["liveMove"] = json!(false);
+    s["settings"]["floorPlans"] = json!(false);
+    assert!(!told(&s));
 }
 
 #[test]

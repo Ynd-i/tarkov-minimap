@@ -1,7 +1,8 @@
 # Walls from your own game files
 
-Your marker stops at walls and slides along them, and the map shows the buildings, rooms, fences and
-vehicles where the game has them. The minimap sets this up by itself.
+Your marker stops at walls and slides along them, and the map shows the buildings, rooms, fences,
+vehicles, rocks and forests where the game has them. The Lab, Icebreaker and The Labyrinth, which only
+have satellite pictures otherwise, get a drawing too. The minimap sets this up by itself.
 
 The shapes come from the game installed on your PC. They are made from Battlestate's files, so the
 project doesn't publish them. **Keep your walls private.**
@@ -56,12 +57,29 @@ If data is missing, stale or damaged, the ordinary estimate carries on.
 
 ## What it does to the map
 
-Light areas can be entered. Dark ones have a roof but no way in from the ground. Thin lines are
-obstacles below 1.7 m. Roads, land, water, danger zones and stairs come from the published drawing.
-Exits, spawns, labels and your marker keep their positions.
+Light areas are rooms, which one can enter from the ground or by stairs from another floor. Dark ones
+have a roof but no way in, for example behind a door that never opens. Yards and places below a canopy
+are open ground. Vehicles, containers and other solid things are filled in blue grey. Rocks are
+sand-coloured and forests dark green. Thin lines are obstacles below 1.7 m.
+
+Your marker stops at the lines. A filled thing is drawn as it looks from above, but the marker only stops at
+parts higher than 0.9 m, so it can cross the bonnet of a car. It also stops at walls that nobody sees in the
+game, such as those along the water. The map leaves these out.
+
+Roads, land, water, danger zones, stairs and the black line around the playable area come from the published
+drawing. Roads and water cover the rocks and forests of the export. On Lighthouse the sea lies below the land, so
+the app leaves out the rocks under water itself. Streets of Tarkov and Ground Zero show no forests, as these would
+hide the paths in the parks. Exits, spawns, labels and your marker keep their positions.
+
+The Lab, Icebreaker and The Labyrinth have no published drawing. End of the Line has a grid, and only
+gets its floors from the export. On these maps the ground comes from the export as well, and stairs are
+not marked.
+
+The app tells what is what by shape alone, as the export has no names. A small hut without a roof or a
+boulder with flat sides can be taken for something else.
 
 The app draws a map the first time you open it. A background thread reads the whole map once, which
-takes 1–14 s and up to 250 MB. Until then you see the published drawing. To turn this off, use
+takes up to 15 s and 400 MB. Until then you see the published drawing. To turn this off, use
 **Settings > Advanced > Local walls > Draw buildings and walls from the local files**.
 
 The result is saved in `%APPDATA%\Tarkov Minimap\mapdata\plans`, one file per map and up to 1 MB each.

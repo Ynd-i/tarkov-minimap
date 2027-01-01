@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -462,6 +463,53 @@ impl Index {
         })
     }
 
+    /// Keep this many pages in memory, for a caller that reads the whole map.
+    pub fn keep(mut self, pages: usize) -> Self {
+        for part in [&mut self.points, &mut self.faces, &mut self.ids] {
+            part.limit = pages;
+        }
+        self
+    }
+
+    pub fn triangle(&mut self, id: usize) -> io::Result<[Vertex; 3]> {
+        let indices = self.faces.triple(&mut self.map, id)?;
+        let mut points = [Vertex::default(); 3];
+        for (p, i) in points.iter_mut().zip(indices) {
+            let [x, y, z] = self
+                .points
+                .triple(&mut self.map, i as usize)?
+                .map(|bits| f32::from_bits(bits) as f64);
+            *p = Vertex::new(x, y, z);
+        }
+        Ok(points)
+    }
+
+    /// The triangles of each mesh. The exporter writes one mesh after the
+    /// other, each with its own range of vertices.
+    pub fn meshes(&mut self) -> io::Result<Vec<Range<usize>>> {
+        // The first vertex of each triangle, and the last one up to it.
+        let mut first = Vec::with_capacity(self.triangles);
+        let mut last = Vec::with_capacity(self.triangles);
+        let mut most = 0;
+        for id in 0..self.triangles {
+            let [a, b, c] = self.faces.triple(&mut self.map, id)?;
+            most = most.max(a).max(b).max(c);
+            first.push(a.min(b).min(c));
+            last.push(most);
+        }
+        let mut out = vec![];
+        let (mut end, mut least) = (self.triangles, u32::MAX);
+        for id in (0..self.triangles).rev() {
+            least = least.min(first[id]);
+            if id == 0 || least > last[id - 1] {
+                out.push(id..end);
+                end = id;
+            }
+        }
+        out.reverse();
+        Ok(out)
+    }
+
     fn candidates(&mut self, center: Xz, r: f64) -> io::Result<Vec<u32>> {
         let mut ranges = Vec::new();
         let mut total = 0;
@@ -523,15 +571,7 @@ impl Triangles for Index {
             return Err(invalid("TGEO files changed during use"));
         }
         for id in self.candidates(center, r)? {
-            let indices = self.faces.triple(&mut self.map, id as usize)?;
-            let mut points = [Vertex::default(); 3];
-            for (p, i) in points.iter_mut().zip(indices) {
-                let [x, y, z] = self
-                    .points
-                    .triple(&mut self.map, i as usize)?
-                    .map(|bits| f32::from_bits(bits) as f64);
-                *p = Vertex::new(x, y, z);
-            }
+            let points = self.triangle(id as usize)?;
             let face = Face { id, points };
             if face.within(center, r) {
                 visit(face);
@@ -614,6 +654,26 @@ pub(super) mod tests {
             meta.extend(Sha256::digest(&meta));
             meta.extend(refs);
             fs::write(index, meta).unwrap();
+        }
+
+        /// Write meshes as the exporter does, each with its own vertices.
+        pub fn export(&self, name: &str, meshes: &[Vec<Tri>]) {
+            let (mut points, mut faces) = (vec![], vec![]);
+            for mesh in meshes {
+                let at = |v: &Vertex| [v.pos.x, v.y, v.pos.z].map(|n| n as f32);
+                let mut own: Vec<_> = mesh.iter().flatten().map(at).collect();
+                own.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                own.dedup();
+                let start = points.len() as u32;
+                let id = |v: Vertex| {
+                    let order = |p: &[f32; 3]| p.partial_cmp(&at(&v)).unwrap();
+                    own.binary_search_by(order).unwrap() as u32
+                };
+                faces.extend(mesh.iter().map(|face| face.map(|v| start + id(v))));
+                points.extend(own);
+            }
+            let ids = (0..faces.len() as u32).collect();
+            self.write(name, &points, &faces, &[(GLOBAL, ids)]);
         }
 
         pub fn factory(&self) {
@@ -807,6 +867,19 @@ pub(super) mod tests {
             .query(Xz::new(100.0, 100.0), 0.0, |face| ids.push(face.id))
             .unwrap();
         assert_eq!(ids, [12300]);
+    }
+
+    #[test]
+    fn tells_which_triangles_make_a_mesh() {
+        let f = Fixture::new();
+        let shed = [
+            cuboid([0., 1., 0., 2., 0., 9.]),
+            cuboid([0., 9., 2., 3., 0., 9.]),
+        ]
+        .concat();
+        f.export("yard", &[ground(), shed, ground(), ground()]);
+        let mut index = Index::open(&f.0, "yard").unwrap();
+        assert_eq!(index.meshes().unwrap(), [0..2, 2..26, 26..28, 28..30]);
     }
 
     #[test]

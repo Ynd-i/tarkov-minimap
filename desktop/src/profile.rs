@@ -20,7 +20,7 @@ pub fn defaults() -> Value {
         },
         "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot","exitLabel":"number",
         "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,"autoUpdate":true,
-        "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto","renderOnCpu":false,
+        "compact":true,"exitBox":false,"exitRead":true,"raidView":"auto",
         "autoZoom":true,"zoomOnStart":false,"indoorZoom":true,"outdoorZoom":true,"zoomOnEnd":false,
         "exitList":true,"party":{"code":"","name":""},"questFilter":{"trader":"","loyalty":false},
         "trashScreenshots":false,"myExits":true,"liveFacing":true,"liveMove":true,"walkSpeed":0,"sprintSpeed":0,
@@ -101,8 +101,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         WRITE.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
+    let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    written.inspect_err(|_| {
         let _ = fs::remove_file(tmp);
     })
 }
@@ -277,8 +277,6 @@ mod tests {
         assert!(profile.set("autoZoom", false.into()));
         assert_eq!(profile.settings["show"]["clock"], true);
         assert_eq!(profile.settings["show"]["labels"], false);
-        assert_eq!(profile.settings["renderOnCpu"], false);
-        assert!(profile.set("renderOnCpu", true.into()));
         assert!(profile.set("raidView", json!(160)));
         assert!(profile.set("autoShotSeconds", json!(2)));
         assert!(!profile.set("autoShot", json!("yes")));
@@ -313,7 +311,6 @@ mod tests {
         profile.save_quests().unwrap();
         let reloaded = Profile::load(dir.clone()).unwrap();
         assert_eq!(reloaded.settings["show"]["future"], 1);
-        assert_eq!(reloaded.settings["renderOnCpu"], true);
         assert_eq!(reloaded.settings["raidView"], 160);
         assert_eq!(reloaded.settings["indoorZoom"], false);
         assert_eq!(reloaded.settings["outdoorZoom"], true);

@@ -212,8 +212,6 @@ impl Driver {
                     || !app.window.visible()
                     || !app.session.in_raid()
                     || display.device.software != app.options.has("bench-warp")
-                    || display.device.software
-                        != (app.session.profile.settings["renderOnCpu"] == true)
                 {
                     return Err("Missing visible raid state or unexpected rendering adapter".into());
                 }

@@ -107,6 +107,7 @@
     {"name": "dome lift and stair house", "area": [[-29.9, 177.4], [-20.4, 177.4], [-20.4, 185.5], [-29.9, 185.5]], "floors": [["Ground", 18.2], ["2nd Floor", 22.8]]},
     {"name": "guard tower at the west wall", "area": [[-297.6, -83.4], [-290.7, -85.2], [-290.3, -89.3], [-291, -92], [-292.6, -93], [-299.7, -91.1]], "floors": [["Ground", -6.8], ["2nd Floor", 2.8]]},
     {"name": "control tower by the depot tracks", "area": [[112.2, -89.5], [123.2, -92.4], [125.8, -82.8], [114.8, -79.8]], "floors": [["Ground", -7.3], ["2nd Floor", -3.4], ["3rd Floor", -0.6]]},
+    {"name": "garages above the storage hall", "area": [[68.1, -202.8], [15, -189], [24.3, -149.9], [77.5, -164.1]], "floors": [["Bunkers", -12.35], ["2nd Floor", -7.06], ["Ground", -2.4]]},
     {"name": "north-west bunker", "area": [[-223.4, 52], [-208.4, 52], [-208.4, 69.2], [-223.4, 69.2]], "floors": [["Bunkers", -11.1], ["Ground", -5.6]]},
     {"name": "d-2 exit room", "area": [[-131, 173], [-127, 180], [-124, 178.3], [-124, 169.4], [-125, 169.4]], "floors": [["Bunkers", -18.5], ["Ground", -10]]},
     {"name": "open ground around the e2 bunkers", "area": [[126, -26], [238, -26], [238, 45], [126, 45]], "floors": [["Ground", -8]]}

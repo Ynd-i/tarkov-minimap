@@ -91,8 +91,18 @@ impl Building {
     }
 
     pub fn floor(&self, y: f64) -> Option<i32> {
-        let floor = self.floors.iter().rev().find(|f| y >= f.1)?;
-        Some(floor.0)
+        Some(self.storey(y)?.0)
+    }
+
+    /// The floor at a height, and where it starts.
+    pub fn storey(&self, y: f64) -> Option<(i32, f64)> {
+        self.floors.iter().rev().find(|f| y >= f.1).copied()
+    }
+
+    /// Whether a height belongs to a storey above the base floor.
+    pub fn upstairs(&self, y: f64) -> bool {
+        let base = self.floors.iter().position(|f| f.0 < 0);
+        self.floors.iter().rposition(|f| y >= f.1) > base
     }
 
     /// Whether something from `bottom` to `top` is at least partly on a floor.
@@ -105,14 +115,13 @@ impl Building {
     }
 }
 
-/// The measured buildings of a map definition.
+/// The buildings of a map definition that have floors of their own.
 #[derive(Debug)]
 pub(crate) struct Buildings(Vec<Building>);
 
 impl Buildings {
-    pub fn read(def: &Value) -> Self {
-        let list = array(&def["buildings"]).iter();
-        Self(list.filter_map(Building::read).collect())
+    pub fn read(list: &Value) -> Self {
+        Self(array(list).iter().filter_map(Building::read).collect())
     }
 
     pub fn at(&self, x: f64, z: f64) -> Option<&Building> {
@@ -209,7 +218,7 @@ mod tests {
             all.iter().filter(named).count()
         };
         let here = |def: &Value| {
-            let buildings = Buildings::read(def);
+            let buildings = Buildings::read(&def["buildings"]);
             buildings.at(44.36, 107.29).and_then(|b| b.floor(8.61))
         };
         assert_eq!(here(&streets(|_| ())), Some(1));

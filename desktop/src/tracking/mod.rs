@@ -22,12 +22,16 @@ pub use controls::{
     read_controls, sync_binding, Binding, Controls, DoubleTap, Groups, EXITS_BIT, PACK_BIT,
 };
 pub use facing::{quat_of_yaw, turn_range, yaw_of, Turn, SHOT_LAG_MS};
-pub use floorplan::{floorplan, source as floorplan_source, Floor, VERSION as FLOORPLAN_VERSION};
+pub use floorplan::{
+    floorplan, source as floorplan_source, Floor, Plan, VERSION as FLOORPLAN_VERSION,
+};
 pub use learning::speed_range;
 pub use library::Library;
 pub use motion::{Check, Estimate, Parts};
 pub use track::{extend_trail, Leg, Point};
-pub use walls::{bundle_for, catalog, event_base, preset_for, Catalog, MapRow, WallLayer};
+pub use walls::{
+    bundle_for, catalog, event_base, preset_for, preset_of, Catalog, MapRow, WallLayer,
+};
 
 use diagnostics::Diagnostics;
 use motion::Motion;

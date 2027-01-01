@@ -37,9 +37,23 @@ pub(super) fn definitions(groups: &Value) -> Option<Vec<Value>> {
         .iter()
         .any(|d| d["key"] == GRID || array(&d["altMaps"]).iter().any(|a| a == GRID))
     {
+        // Each starts just below its largest storey, so that the height of the
+        // feet fits as well as that of the camera.
+        let floors = [
+            ("Catwalks", -15.0, -3.0),
+            ("2nd Floor", -3.0, 5.2),
+            ("3rd Floor", 5.2, 9.2),
+            ("4th Floor", 9.2, 13.3),
+            ("5th Floor", 13.3, 17.2),
+            ("6th Floor", 17.2, 23.3),
+            ("7th Floor", 23.3, 10000.0),
+        ];
+        let layers =
+            floors.map(|(name, low, high)| json!({"name":name,"extents":[{"height":[low, high]}]}));
         defs.push(
-            json!({"key":GRID,"group":GRID,"bounds":[[-225,-150],[125,150]],
-            "coordinateRotation":180,"transform":[0.64,80,0.64,96]}),
+            json!({"key":GRID,"group":GRID,"bounds":[[-225,-150],[125,230]],
+            "coordinateRotation":180,"transform":[0.64,80,0.64,96],
+            "svgLayer":"mm-ground","layers":layers}),
         );
     }
     Some(defs)
@@ -57,14 +71,20 @@ pub(super) fn is_grid(def: &Value) -> bool {
 
 // End of the Line's fallback projection maps one SVG unit to one metre.
 pub(super) fn grid_svg() -> String {
-    let (mut lines, mut labels) = (String::new(), String::new());
+    let (mut fine, mut lines, mut labels) = (String::new(), String::new(), String::new());
+    for x in (5..350).step_by(5) {
+        write!(fine, "M{x} 0V380").unwrap();
+    }
+    for z in (5..380).step_by(5) {
+        write!(fine, "M0 {z}H350").unwrap();
+    }
     for x in (25..350).step_by(25) {
-        write!(lines, "M{x} 0V300").unwrap();
+        write!(lines, "M{x} 0V380").unwrap();
         if (125 - x) % 50 == 0 {
             write!(labels, r#"<text x="{x}" y="13">{}</text>"#, 125 - x).unwrap();
         }
     }
-    for z in (25..300).step_by(25) {
+    for z in (25..380).step_by(25) {
         write!(lines, "M0 {z}H350").unwrap();
         if z % 50 == 0 {
             write!(labels, r#"<text x="15" y="{}">{}</text>"#, z + 3, z - 150).unwrap();
@@ -72,19 +92,18 @@ pub(super) fn grid_svg() -> String {
     }
     format!(
         concat!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 300">"##,
-            r##"<defs><pattern id="minor" width="5" height="5" patternUnits="userSpaceOnUse">"##,
-            r##"<path d="M5 0H0V5" fill="none" stroke="#27343c" stroke-width=".35"/></pattern></defs>"##,
-            r##"<rect width="350" height="300" fill="#141e25"/><rect width="350" height="300" fill="url(#minor)"/>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 380">"##,
+            r##"<rect width="350" height="380" fill="#141e25"/>"##,
+            r##"<path d="{}" stroke="#27343c" stroke-width=".175"/>"##,
             r##"<path d="{}" stroke="#384c55" stroke-width=".6"/>"##,
-            r##"<path d="M125 0V300M0 150H350" stroke="#56747e" stroke-width=".9"/>"##,
+            r##"<path d="M125 0V380M0 150H350" stroke="#56747e" stroke-width=".9"/>"##,
             r##"<g fill="#89a5af" font-family="Consolas, monospace" font-size="8" text-anchor="middle">"##,
-            r##"{}<text x="8" y="13">X</text><text x="15" y="287">Z</text></g>"##,
-            r##"<path d="M30 269v5h50v-5M55 271v3" fill="none" stroke="#aacabf" stroke-width="1"/>"##,
+            r##"{}<text x="8" y="13">X</text><text x="15" y="367">Z</text></g>"##,
+            r##"<path d="M275 349v5h50v-5M300 351v3" fill="none" stroke="#aacabf" stroke-width="1"/>"##,
             r##"<g fill="#aacabf" font-family="Segoe UI, sans-serif" font-size="9">"##,
-            r##"<text x="30" y="287">50 m</text><text x="325" y="39" text-anchor="end">25 m grid  /  All levels</text></g></svg>"##
+            r##"<text x="275" y="367">50 m</text><text x="325" y="39" text-anchor="end">25 m grid</text></g></svg>"##
         ),
-        lines, labels
+        fine, lines, labels
     )
 }
 
@@ -181,7 +200,7 @@ fn drawing(def: &Value) -> Value {
     json!({
         "key": def["key"], "grid": is_grid(def), "transform": def["transform"],
         "coordinateRotation": default("coordinateRotation", 0), "bounds": def["bounds"],
-        "svgBounds": def["svgBounds"], "svgLayer": def["svgLayer"],
+        "svgPath": def["svgPath"], "svgBounds": def["svgBounds"], "svgLayer": def["svgLayer"],
         "heightRange": def["heightRange"], "layerLabel": def["layerLabel"],
         "tilePath": def["tilePath"], "tileSize": default("tileSize", 256),
         "minZoom": default("minZoom", 0), "maxZoom": default("maxZoom", 5),
@@ -365,6 +384,10 @@ impl DataStore {
         } else {
             None
         };
+        if plan.is_none() && def["grid"] == true {
+            // Its floors are only in the plan.
+            def["layers"] = json!([]);
+        }
         bundle["svg"] = plan.unwrap_or(svg).into();
     }
 
@@ -407,6 +430,8 @@ impl DataStore {
         });
         if let Some(svg) = self.cached_svg(def) {
             self.set_drawing(&mut bundle, svg);
+        } else if self.floor_plans && text(&def["svgPath"]).is_empty() {
+            bundle["svg"] = floorplan::plan_alone(&self.cache_dir, &mut bundle["def"]).into();
         }
         bundle
     }

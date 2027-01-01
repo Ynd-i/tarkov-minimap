@@ -284,15 +284,19 @@ fn measured_floors_replace_the_published_ranges_only_in_their_building() {
         published.indoors(at(5., 2.5)).is_some(),
         "the published block"
     );
-    // On tiles alone only the published block proves that someone is inside.
-    let mut tiles = bundle.clone();
-    tiles["svg"] = Value::Null;
-    tiles["def"]["hasSvg"] = false.into();
-    let tiles = Map::read(&tiles).unwrap();
-    assert!(!tiles.has_svg);
-    for (y, inside) in [(1., false), (2.5, false), (8., true), (25., false)] {
-        assert_eq!(tiles.indoors(at(5., y)).is_some(), inside, "{y} on tiles");
-        assert_eq!(tiles.floor_for(at(5., y)), map.floor_for(at(5., y)));
+    // On tiles alone only the published block proves that someone is inside,
+    // also with a plan for the drawn style.
+    for (drawn, group) in [(false, "ground"), (true, "mm-ground")] {
+        let mut tiles = bundle.clone();
+        tiles["svg"] = Value::Null;
+        tiles["def"]["hasSvg"] = drawn.into();
+        tiles["def"]["svgLayer"] = group.into();
+        let tiles = Map::read(&tiles).unwrap();
+        assert_eq!(tiles.has_svg, drawn);
+        for (y, inside) in [(1., false), (2.5, false), (8., true), (25., false)] {
+            assert_eq!(tiles.indoors(at(5., y)).is_some(), inside, "{y} on tiles");
+            assert_eq!(tiles.floor_for(at(5., y)), map.floor_for(at(5., y)));
+        }
     }
     // Below the lowest floor and next to the house nothing changes.
     let same = (-40..0).map(|y| at(5., f64::from(y) / 2. - 3.01));
@@ -309,6 +313,46 @@ fn measured_floors_replace_the_published_ranges_only_in_their_building() {
     assert!(map.indoors(flat).is_none());
     for n in -1..3 {
         assert_eq!(map.visible(n, flat), published.visible(n, flat), "{n}");
+    }
+}
+
+#[test]
+fn a_plan_tells_the_storeys_around_measured_buildings() {
+    let mut s = house();
+    s["bundle"]["def"]["storeys"] = json!([
+        {"area":[[-30,-30],[30,-30],[30,30],[-30,30]],"floors":[[-1,0],[1,5]]}
+    ]);
+    let map = Map::read(&s["bundle"]).unwrap();
+    for (x, y, floor) in [(5., 4., 0), (5., 6., 0), (25., 4., -1), (25., 6., 1)] {
+        let p = Place::read(&json!({"x":x,"y":y,"z":0})).unwrap();
+        assert_eq!(map.floor_for(p), floor, "{x} {y}");
+        for n in -1..3 {
+            assert_eq!(map.visible(n, p), n == floor, "{x} {y} on {n}");
+        }
+    }
+}
+
+#[test]
+fn only_the_rooms_of_a_plan_are_indoors() {
+    let inside = |s: &Value, drawn: Option<Rect>| {
+        let mut v = view(s, 400., 300.);
+        enter(&mut v, drawn, NOW);
+        v.indoors().then(|| v.span().round())
+    };
+    // On the second floor of a measured house, and next to it in a published
+    // block, where the plan has a storey of its own.
+    for (x, span) in [(5, 48.), (25, 156.)] {
+        let mut s = house();
+        s["player"] = json!({"x":x,"y":6,"z":0,"t":NOW});
+        assert_eq!(inside(&s, None), Some(span), "{x} as published");
+        s["bundle"]["def"]["storeys"] = json!([
+            {"area":[[-30,-30],[30,-30],[30,30],[-30,30]],"floors":[[-1,0],[0,5]]}
+        ]);
+        assert_eq!(inside(&s, None), None, "{x}");
+        assert_eq!(inside(&s, Some(HOUSE)), Some(36.), "{x}");
+        // Satellite pictures do not show the plan.
+        s["settings"]["style"] = "tile".into();
+        assert_eq!(inside(&s, None), Some(span), "{x} on tiles");
     }
 }
 
@@ -349,6 +393,18 @@ fn places_with_a_top_show_on_every_floor_of_a_building_they_reach() {
         v.set_floor(floor, false);
         assert_eq!(marker(&frame(&mut v, NOW), "pl:0").off_floor, off);
     }
+}
+
+#[test]
+fn floors_that_come_after_the_player_are_chosen() {
+    let mut s = state();
+    s["player"]["y"] = json!(3);
+    let layers = s["bundle"]["def"]["layers"].take();
+    let mut v = view(&s, 400., 300.);
+    assert_eq!(v.camera().unwrap().floor, -1);
+    s["bundle"]["def"]["layers"] = layers;
+    v.sync(&s, NOW);
+    assert_eq!(v.camera().unwrap().floor, 0);
 }
 
 #[test]

@@ -102,14 +102,14 @@ impl Pointer {
 }
 
 impl Display {
-    pub fn new(window: &Window, cache: Cache, ui: &Value) -> Result<Self> {
+    pub fn new(window: &Window, cache: Cache, ui: &Value, on_cpu: bool) -> Result<Self> {
         let device = unsafe {
             Device::new(
                 window.hwnd,
                 window.width,
                 window.height,
                 window.dpi as f32,
-                ui["settings"]["renderOnCpu"] == true,
+                on_cpu,
             )
         }?;
         let mut missing_drawings = Vec::new();
@@ -221,11 +221,14 @@ impl Display {
             .view
             .frame(t, false, None, |s, f| self.device.measure(s, f));
         if let Some(camera) = preview.frame.camera {
-            preview
-                .scene
-                .update(&preview.view, &camera, win.scale(), t, |p| {
-                    self.device.upload(p)
-                })?;
+            preview.scene.update(
+                &preview.view,
+                &camera,
+                win.scale(),
+                t,
+                |p| self.device.upload(p),
+                |m| self.device.upload_mesh(m),
+            )?;
         }
         Ok(())
     }
@@ -261,10 +264,14 @@ impl Display {
             && frame.paint == self.frame.paint;
         self.frame = frame;
         if let Some(camera) = self.frame.camera {
-            self.scene
-                .update(view, &camera, window.scale(), time, |p| {
-                    self.device.upload(p)
-                })?;
+            self.scene.update(
+                view,
+                &camera,
+                window.scale(),
+                time,
+                |p| self.device.upload(p),
+                |m| self.device.upload_mesh(m),
+            )?;
         }
         // A compact locked window has no visible toolbar or footer.
         let same_map = same_map && self.scene.ready();
@@ -321,11 +328,11 @@ impl Display {
         self.device.push_clip(stage);
         if matches!(panels.open(), Some(Panel::Quests | Panel::Settings)) {
             // These panels fill the stage. Consume the map layer without
-            // drawing any of the tiles or markers underneath.
+            // drawing the map or any of the markers underneath.
             self.device.paint(&[], origin)?;
         } else {
             if let Some(camera) = self.frame.camera {
-                self.device.background(&self.scene, &camera, origin);
+                self.device.background(&self.scene, &camera, stage)?;
             }
             self.device.paint(&self.frame.paint, origin)?;
         }
@@ -339,13 +346,14 @@ impl Display {
                 }
             }
             if let (Some(m), Some(preview)) = (&self.panels.mini, &self.preview) {
-                let top = Point::new(m.rect.x0 + origin.x, m.rect.y0 + origin.y);
+                let area = offset(m.rect, origin);
                 self.device.push_clip(offset(m.clip, origin));
-                self.device.push_clip(offset(m.rect, origin));
+                self.device.push_clip(area);
                 if let Some(camera) = preview.frame.camera {
-                    self.device.background(&preview.scene, &camera, top);
+                    self.device.background(&preview.scene, &camera, area)?;
                 }
-                self.device.paint(&preview.frame.paint, top)?;
+                self.device
+                    .paint(&preview.frame.paint, Point::new(area.x0, area.y0))?;
                 self.device.pop_clip();
                 self.device.pop_clip();
             }

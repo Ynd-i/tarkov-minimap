@@ -419,14 +419,7 @@ impl Ui<'_> {
         self.opacity();
         self.toggle("Always on top", "alwaysOnTop");
         self.toggle("Hide bars when locked", "compact");
-        self.toggle("Render the map on the CPU", "renderOnCpu");
-        if s["renderOnCpu"] == true {
-            if status["softwareRendering"] == false {
-                self.note("CPU rendering is unavailable. Using the GPU.", BAD);
-            } else {
-                self.note("Uses more CPU to leave GPU time for the game. Windows still composites the overlay.", MUTED);
-            }
-        } else if status["softwareRendering"] == true {
+        if status["softwareRendering"] == true {
             self.note("Hardware rendering is unavailable. Using the CPU.", MUTED);
         }
         self.action_row(
@@ -548,6 +541,10 @@ impl Ui<'_> {
                 "Draw buildings and walls from the local files",
                 "floorPlans",
             );
+            let s = &self.state["settings"];
+            if s["floorPlans"] != false && (s["liveMove"] != true || s["liveGeometry"] != true) {
+                self.note("New maps are only drawn while movement tracking and the walls for your marker are on.", AMBER);
+            }
             self.floor_plan_status();
             self.geometry_status();
             self.dir_pair("geometry", "Auto");
