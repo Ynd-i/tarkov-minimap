@@ -94,8 +94,11 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           zip="Tarkov-Minimap-$version.zip"
-          # The notes are this version's section of the changelog.
-          awk -v head="## $version" '$0 == head {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > changes.md
+          # The notes are this version's section of the changelog. GitHub shows
+          # every line end in them, so join the wrapped lines.
+          awk -v head="## $version" '$0 == head {on = 1; next} /^## / {on = 0} on' CHANGELOG.md |
+            awk '$0 == "" || /^(- |#|\*\*)/ {printf "%s%s", end, $0; end = "\n"; next}
+              {sub(/^ +/, ""); printf " %s", $0} END {print ""}' > changes.md
           grep -q '[^[:space:]]' changes.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
           {
             echo "**Download \`$zip\` below**, extract the whole ZIP and open **Tarkov Minimap.exe**."
