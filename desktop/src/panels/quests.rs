@@ -2,7 +2,7 @@
 //! availability evidence as the map. A filter never hides the other tabs.
 use super::draw::*;
 use super::*;
-use crate::content::{compare_name, exits::candidate};
+use crate::content::{compare_name, exits::candidate, place_key};
 use crate::layout::{exit_label, needs_short};
 use std::collections::HashSet;
 
@@ -44,6 +44,16 @@ pub(super) fn meters(d: f64) -> String {
 
 pub(super) fn standing(rep: f64) -> String {
     format!("+{:.2}", (rep * 100.).round() / 100.)
+}
+
+/// The name with a star if many other quests wait behind this one.
+pub(super) fn starred(quest: &Value) -> String {
+    let star = if num(&quest["unlocks"]) > 0. {
+        "★ "
+    } else {
+        ""
+    };
+    format!("{star}{}", text(&quest["name"]))
 }
 
 impl Panels {
@@ -162,8 +172,13 @@ impl Ui<'_> {
             self.note(&format!("No active quests with something to do on {map_name}. Quests you accept in game appear here on their own. You can also tick them below or under All quests."), MUTED);
         }
         for (task, _) in mine {
-            self.quest_head(task);
-            for obj in array(&task["objectives"]) {
+            let away = array(&q["elsewhere"][text(&task["id"])]);
+            let whole = array(&task["objectives"])
+                .iter()
+                .chain(away)
+                .all(|o| o["optional"] == true || done.contains(text(&o["id"])));
+            self.quest_head(task, whole);
+            for obj in array(&task["objectives"]).iter().chain(away) {
                 self.rule();
                 self.objective(obj, done.contains(text(&obj["id"])), player);
             }
@@ -200,17 +215,37 @@ impl Ui<'_> {
         }
     }
 
-    fn quest_head(&mut self, task: &Value) {
+    fn quest_head(&mut self, task: &Value, whole: bool) {
         let name = text(&task["name"]);
         let trader = text(&task["trader"]);
         let rep = num(&task["repOwn"]);
         let wiki = text(&task["wiki"]);
-        let w = self.width() - if wiki.is_empty() { 40. } else { 77. };
-        let lines = self.wrap(name, w, BOLD);
+        let w = self.width() - if wiki.is_empty() { 61. } else { 98. };
+        let lines = self.wrap(&starred(task), w, BOLD);
         let r = self.row(25. + (lines.len() as f64 * LINE_H).max(17.));
         self.block(r, 5., RAISE);
-        self.lines(r.x0 + 7., r.y0 + 4., w, &lines, BOLD, QUEST);
-        let meta = box_at(r.x0 + 7., r.y1 - 20., w, LINE_H);
+        let all = box_at(r.x0 + 1., r.y0 + 2., 24., 24.);
+        self.checkbox(all.center(), whole, QUEST);
+        self.hit(
+            all,
+            &format!("Whole quest done · {name}"),
+            Op::command("questDone", json!([task["id"], !whole])),
+        );
+        self.tip(
+            all,
+            if whole {
+                "Untick the whole quest"
+            } else {
+                "Tick the whole quest"
+            },
+        );
+        self.lines(r.x0 + 28., r.y0 + 4., w, &lines, BOLD, QUEST);
+        let unlocks = num(&task["unlocks"]);
+        if unlocks > 0. {
+            let title = box_at(r.x0 + 28., r.y0 + 4., w, lines.len() as f64 * LINE_H);
+            self.tip(title, format!("Leads to {unlocks} more quests"));
+        }
+        let meta = box_at(r.x0 + 28., r.y1 - 20., w, LINE_H);
         if rep > 0. {
             let tag = standing(rep);
             let tag_w = self.measure(&tag, META) + 10.;
@@ -262,7 +297,10 @@ impl Ui<'_> {
         let how = text(&self.state["quests"]["auto"][id]);
         let maybe = !done && !array(&self.state["quests"]["checked"][id]).is_empty();
         let points = array(&obj["points"]);
-        let mut meta = if points.is_empty() {
+        let maps = array(&obj["maps"]);
+        let mut meta = if !maps.is_empty() {
+            maps.iter().map(text).collect::<Vec<_>>().join(", ")
+        } else if points.is_empty() {
             if matches!(text(&obj["type"]), "plantItem" | "plantQuestItem" | "mark") {
                 "unmapped".into()
             } else {
@@ -402,6 +440,89 @@ impl Ui<'_> {
             )
         };
         self.left(m, &meta, SMALL, MUTED);
+        let indent = label.x0 - self.x;
+        self.x += indent;
+        let got = &self.state["quests"]["tally"][id];
+        self.counter(id, &title, num(&obj["count"]), num(got), done);
+        if points.len() > 1 && !done {
+            self.places(id, &title, points, player);
+        }
+        self.x -= indent;
+    }
+
+    /// Steps for an objective that is done in parts, such as three markers.
+    pub fn counter(&mut self, id: &str, title: &str, count: f64, got: f64, done: bool) {
+        if count < 2. {
+            return;
+        }
+        let got = if done { count } else { got.min(count) };
+        let r = self.row(27.);
+        let value = format!("{got} / {count}");
+        let w = self.measure(&value, BOLD) + 14.;
+        for (x, sign, n, on) in [
+            (r.x0, "−", got - 1., got > 0.),
+            (r.x0 + 26. + w, "+", got + 1., got < count),
+        ] {
+            let b = box_at(x, r.y0 + 1., 26., 23.);
+            if on {
+                let op = Op::command("objectiveCount", json!([id, n as i64]));
+                let fill = if self.hovered(b) { 0xff21373a } else { RAISE };
+                self.panel(b, 5., fill, LINE);
+                self.center(b, sign, BOLD, TEXT);
+                self.hit(b, &format!("{sign}1 · {title}"), op);
+            } else {
+                self.panel(b, 5., CARD, LINE);
+                self.center(b, sign, BOLD, LINE);
+            }
+        }
+        self.center(
+            box_at(r.x0 + 26., r.y0 + 1., w, 23.),
+            &value,
+            BOLD,
+            if got > 0. { QUEST } else { MUTED },
+        );
+    }
+
+    /// One chip for each place, to cross off those already searched.
+    fn places(&mut self, id: &str, title: &str, points: &[Value], player: Option<Point>) {
+        const SHOWN: usize = 12;
+        let checked = ids(&self.state["quests"]["checked"][id]);
+        let mut x = self.x;
+        let mut line = self.row(24.);
+        for (i, point) in points.iter().take(SHOWN).enumerate() {
+            let Some(key) = place_key(point) else {
+                continue;
+            };
+            let on = checked.contains(key.as_str());
+            let mut name = if player.is_some() {
+                meters(distance(std::slice::from_ref(point), player))
+            } else {
+                format!("#{}", i + 1)
+            };
+            if on {
+                name.insert_str(0, "✓ ");
+            }
+            let w = (self.measure(&name, META) + 16.).min(self.width());
+            if x + w > self.right && x > self.x {
+                line = self.row(24.);
+                x = self.x;
+            }
+            let r = box_at(x, line.y0 + 1., w, 20.);
+            let op = Op::command("placeChecked", json!([id, {"place": key, "on": !on}]));
+            self.chip(r, &name, on, op);
+            if let Some(hit) = self.page.frame.hits.last_mut().filter(|h| h.title == name) {
+                hit.title = format!("Place {} · {title}", i + 1);
+            }
+            self.tip(
+                r,
+                if on {
+                    "Already checked. Click to bring this place back."
+                } else {
+                    "Nothing here or already done? Click to cross off this place only."
+                },
+            );
+            x += w + 5.;
+        }
     }
 
     pub fn strike(&mut self, r: Rect, lines: &[String], font: Font) {
@@ -447,7 +568,7 @@ impl Ui<'_> {
             };
             self.left(
                 left,
-                name,
+                &starred(q),
                 if active { BOLD } else { NORMAL },
                 if active {
                     QUEST
@@ -460,6 +581,10 @@ impl Ui<'_> {
             self.left(right, &meta, SMALL, MUTED);
         }
         self.hit(r, name, Op::QuestActive(text(&q["id"]).into(), !active));
+        let unlocks = num(&q["unlocks"]);
+        if unlocks > 0. {
+            self.tip(r, format!("{name}\nLeads to {unlocks} more quests"));
+        }
     }
 
     fn all_quests(&mut self) {

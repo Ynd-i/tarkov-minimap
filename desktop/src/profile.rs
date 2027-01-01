@@ -29,7 +29,7 @@ pub fn defaults() -> Value {
         "autoShotSmart":true,"autoShotTrash":true,"forceShot":false,"forceInside":5,"forceOutside":12,
         "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
         "hotkeys":{"toggle":"Ctrl+Alt+M","lock":"Ctrl+Alt+L","zoomIn":"Ctrl+Alt+Up",
-            "zoomOut":"Ctrl+Alt+Down","nextTarget":"Ctrl+Alt+N","side":"Ctrl+Alt+E","aim":"Ctrl+Alt+A"}
+            "zoomOut":"Ctrl+Alt+Down","nextTarget":"Ctrl+Alt+N","done":"Ctrl+Alt+K","side":"Ctrl+Alt+E","aim":"Ctrl+Alt+A"}
     })
 }
 

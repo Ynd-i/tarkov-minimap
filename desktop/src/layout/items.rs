@@ -8,6 +8,7 @@ use chrono::{Local, TimeZone};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub fn needs_short(key: &str) -> &str {
     match key {
@@ -57,6 +58,76 @@ pub(super) struct Quest {
     pub next: bool,
     pub on_route: bool,
     pub selected: bool,
+    pub task: Rc<Brief>,
+}
+
+/// What to do at a quest place, in the words the player needs on arrival.
+#[derive(Default, Debug)]
+pub(super) struct Brief {
+    pub quest: String,
+    pub action: String,
+    pub needs: String,
+    pub count: i64,
+    pub got: i64,
+    pub places: usize,
+    pub any: bool,
+    /// Each place is used once, unlike an area where several kills count.
+    pub once: bool,
+}
+
+fn brief(task: &Value, obj: &Value, quests: &Value, route: &Value) -> Brief {
+    let bring = &obj["bring"];
+    let name = |id: &Value| {
+        let item = &route["items"][text(id)];
+        let name = [&item["name"], &item["short"]].into_iter().map(text);
+        name.into_iter().find(|s| !s.is_empty()).map(str::to_owned)
+    };
+    let count = rounded(number(&obj["count"]));
+    let got = rounded(number(&quests["tally"][text(&obj["id"])]));
+    let mut needs = Vec::new();
+    for key in array(&bring["keys"]) {
+        needs.extend(name(if key.is_array() { &key[0] } else { key }));
+    }
+    if let Some(mut item) = array(&bring["items"]).first().and_then(name) {
+        if array(&bring["items"]).len() > 1 {
+            item.push_str(" o similar");
+        }
+        let n = rounded(number(&bring["n"]));
+        let left = if n == count { n - got } else { n };
+        if left > 1 {
+            item.push_str(&format!(" ×{left}"));
+        }
+        needs.push(item);
+    }
+    needs.extend(array(&bring["gear"]).iter().take(3).filter_map(name));
+    let mut lines = Vec::new();
+    if !needs.is_empty() {
+        lines.push(format!("Usa: {}", needs.join(", ")));
+    }
+    let seconds = number(&obj["plantTime"]);
+    if seconds > 0. {
+        lines.push(format!("Quédate {seconds} s"));
+    }
+    if !bring["from"].is_null() {
+        lines.push(format!(
+            "De {}:00 a {}:00",
+            number(&bring["from"]),
+            number(&bring["to"])
+        ));
+    }
+    Brief {
+        quest: text(&task["name"]).into(),
+        action: text(&obj["text"]).into(),
+        needs: lines.join(" · "),
+        count,
+        got,
+        places: array(&obj["points"]).len(),
+        any: obj["anyOf"] == true,
+        once: matches!(
+            text(&obj["type"]),
+            "mark" | "plantItem" | "plantQuestItem" | "findQuestItem"
+        ),
+    }
 }
 
 #[derive(Debug)]
@@ -121,6 +192,14 @@ impl Item {
     }
     pub fn conditional(&self) -> bool {
         self.exit.as_ref().is_some_and(|e| e.conditional)
+    }
+    /// Names this place when an objective asks for one thing at each of several.
+    pub fn part(&self) -> Option<String> {
+        let what = &self.quest.as_ref()?.task;
+        (what.once && what.count > 1 && what.places > 1).then(|| {
+            let p = self.pos();
+            format!("{}:{}", rounded(p.x), rounded(p.y))
+        })
     }
     pub fn live_quest(&self) -> Option<&Quest> {
         self.quest.as_ref().filter(|_| !self.faded)
@@ -540,6 +619,11 @@ impl Contents {
                 }
                 let checked = array(&quests["checked"][id]);
                 let points = array(&obj["points"]);
+                let what = if on_route {
+                    Rc::new(brief(task, obj, quests, route))
+                } else {
+                    Rc::default()
+                };
                 for (i, point) in points.iter().enumerate() {
                     let Some(place) = Place::read(point) else {
                         continue;
@@ -581,6 +665,7 @@ impl Contents {
                         next: next.contains(&key),
                         on_route,
                         selected: false,
+                        task: what.clone(),
                     });
                     self.items.push(it);
                 }
@@ -592,6 +677,8 @@ impl Contents {
 pub(super) struct Near {
     pub since: i64,
     pub current: String,
+    /// Objectives within reach, nearest first, by their index on the map.
+    pub items: Vec<usize>,
     seen: HashSet<String>,
 }
 
@@ -601,6 +688,17 @@ impl MapView {
     }
     pub fn pin(&self) -> Option<&str> {
         self.pin.as_deref()
+    }
+
+    /// The objective to tick off from here: the one you stand at, or else the
+    /// one you picked. With several places it also names the nearest one.
+    pub fn at_hand(&self) -> Option<(String, Option<String>)> {
+        if let Some(&i) = self.near.items.first() {
+            let it = &self.contents.items[i];
+            let q = it.quest.as_ref()?;
+            return Some((q.objective.clone(), it.part()));
+        }
+        self.pin().map(|id| (id.to_owned(), None))
     }
 
     pub fn set_pin(&mut self, id: Option<String>) {
@@ -696,16 +794,20 @@ impl MapView {
         let current = &self.near.current;
         let mut nearest = f64::INFINITY;
         let mut hit = None;
+        let mut within: Vec<(f64, usize)> = Vec::new();
         if let Some(p) = self
             .player
             .filter(|_| self.hud.in_raid && self.contents.near_active)
         {
-            for item in &self.contents.items {
+            for (i, item) in self.contents.items.iter().enumerate() {
                 let Some(q) = item.live_quest().filter(|q| !q.optional && q.on_route) else {
                     continue;
                 };
                 let d = p.place.pos.distance(item.pos());
                 let reach = self.opts.near_meters * if &q.objective == current { 1.3 } else { 1. };
+                if d <= reach {
+                    within.push((d, i));
+                }
                 if d <= reach && d < nearest {
                     nearest = d;
                     hit = Some(&q.objective);
@@ -724,6 +826,14 @@ impl MapView {
             self.near.seen.clear();
         }
         self.hud.near = hit.is_some();
+        within.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut listed = HashSet::new();
+        let items = &self.contents.items;
+        within.retain(|&(_, i)| {
+            let q = items[i].quest.as_ref();
+            q.is_some_and(|q| listed.insert(&q.objective))
+        });
+        self.near.items = within.into_iter().map(|(_, i)| i).collect();
         self.hud.blink = hit.is_some() && now.saturating_sub(self.near.since) < 12_000;
     }
 

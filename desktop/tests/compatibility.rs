@@ -354,7 +354,25 @@ fn log_to_session_to_saved_profile() {
         assert_eq!(name, label);
         want.extend(changes);
         normalize(&mut state);
+        // The recording is older than the list of finished steps.
+        if let Some(route) = state["route"].as_object_mut() {
+            route.remove("finished");
+        }
         assert_eq!(state.as_object().unwrap().len(), want.len());
+        // In the recording, a quest switched off in the route still ranked its map.
+        let mut want = want.clone();
+        let maps = state["plan"].as_array_mut().into_iter().flatten();
+        for (i, map) in maps.enumerate().filter(|(_, map)| !map["off"].is_null()) {
+            assert_eq!(map["off"], 1, "{name}");
+            assert_eq!(map["tasks"], json!([]), "{name}");
+            for key in ["score", "rep", "xp", "finishable"] {
+                assert_eq!(map[key], 0, "{name}: {key}");
+            }
+            map.as_object_mut().unwrap().remove("off");
+            for key in ["tier", "score", "rep", "xp", "finishable", "tasks"] {
+                want["plan"][i][key] = map[key].clone();
+            }
+        }
         for (key, value) in &want {
             // The recording covers the settings and hotkeys that existed at the time.
             if let ("settings", Some(settings)) = (key.as_str(), value.as_object()) {
