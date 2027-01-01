@@ -2162,3 +2162,57 @@ fn listed_exits_show_their_name_on_request_and_their_number_without_room() {
         }
     }
 }
+
+#[test]
+fn arrival_card_says_what_to_do_and_ticks_the_nearest_objective() {
+    let mut s = quest_state();
+    s["quests"]["mapTasks"][0]["objectives"][0] = json!({
+        "id":"a","type":"mark","text":"Mark the tanks","count":2,"plantTime":30,
+        "bring":{"items":["ms"],"n":2,"keys":[["k"]]},
+        "points":[{"x":25,"z":0,"y":9},{"x":30,"z":0,"y":1}]});
+    s["quests"]["tally"] = json!({"a":1});
+    s["status"]["hotkeys"] = json!({"done":"ok"});
+    s["settings"]["hotkeys"] = json!({"done":"Ctrl+Alt+K"});
+    s["route"] = json!({"key":"customs","live":true,"quests":[{"id":"t","in":true}],"stops":[],
+        "items":{"ms":{"name":"Marker"},"k":{"name":"Gate key"}}});
+    let mut v = view(&s, 400., 400.);
+    let f = frame(&mut v, NOW);
+    let card = f.hud.card.join(" | ");
+    for part in [
+        "Cache",
+        "25 m · above",
+        "Mark the tanks",
+        "Use: Gate key, Marker",
+        "Stay for 30 s",
+        "1 of 2 done",
+        "Ctrl+Alt+K: add one",
+    ] {
+        assert!(card.contains(part), "{part} missing from {card}");
+    }
+    let place = Some("25:0".to_owned());
+    assert_eq!(v.at_hand(), Some(("a".into(), place.clone())));
+    let hit = f
+        .hits
+        .iter()
+        .find(|h| h.action == Action::Done("a".into(), place.clone()))
+        .unwrap();
+    assert!(hit.rect.y1 < 200. && hit.rect.x1 <= 400.);
+    // Several kills can count in the same area, so it is never crossed off.
+    let mut kills = s.clone();
+    kills["quests"]["mapTasks"][0]["objectives"][0]["type"] = json!("shoot");
+    v.sync(&kills, NOW);
+    assert_eq!(v.at_hand(), Some(("a".into(), None)));
+    // A place already checked leaves the other one as the next.
+    s["quests"]["checked"] = json!({"a":["25:0"]});
+    v.sync(&s, NOW);
+    assert_eq!(v.at_hand(), Some(("a".into(), Some("30:0".into()))));
+    let panel = v.frame(NOW, true, None, measure);
+    assert!(panel.hud.card.is_empty());
+    v.resize(150., 120.);
+    assert!(frame(&mut v, NOW).hud.card.is_empty());
+    s["quests"]["done"] = json!(["a"]);
+    v.sync(&s, NOW);
+    assert_eq!(v.at_hand(), None);
+    v.set_pin(Some("b".into()));
+    assert_eq!(v.at_hand(), Some(("b".into(), None)));
+}

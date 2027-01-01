@@ -42,6 +42,7 @@ pub struct Hud {
     pub inset_bottom: f64,
     pub exit_strip: Vec<String>,
     pub exit_list: Vec<String>,
+    pub card: Vec<String>,
 }
 
 fn hotkey<'a>(state: &'a Value, action: &str) -> &'a str {
@@ -271,6 +272,10 @@ impl Hud {
         .into()
     }
 
+    pub(super) fn done_key(state: &Value) -> String {
+        hotkey(state, "done").into()
+    }
+
     pub(super) fn refresh(&mut self, view: &MapView, now: i64) {
         self.follow = view.following();
         self.overview = view.overview();
@@ -492,6 +497,9 @@ pub(super) fn controls(
         }
         hud.raid_info = Some(Rect::new(right, 0., w, 16.));
     }
+    if hud.near && !panels_open {
+        frame.hits.extend(arrival(view, hud, cmd, measure));
+    }
     if let Some(camera) = frame.camera {
         if hud.in_raid && view.opts.exit_list && hud.hint.is_empty() && !panels_open {
             exit_panel(view, &camera, hud, cmd, measure);
@@ -600,6 +608,131 @@ pub(super) fn controls(
         frame.alert = Some(Stroke::new(color, if hud.blink { 6. } else { 3. }));
     }
 }
+
+/// On arrival, say what to do here, with what, and how to tick it off. It stays
+/// in the upper part of the map so the player's marker remains visible.
+fn arrival(
+    view: &MapView,
+    hud: &mut Hud,
+    cmd: &mut Vec<Paint>,
+    measure: &mut Measure<'_>,
+) -> Option<Hit> {
+    const TOP: f64 = 21.;
+    const HEAD: Font = Font::new(10.5, 600);
+    const WHAT: Font = Font::new(12., 700);
+    const NOTE: Font = Font::new(10.5, 400);
+    let Point { x: w, y: h } = view.viewport();
+    let it = &view.contents.items[*view.near.items.first()?];
+    let q = it.quest.as_ref()?;
+    let player = view.player?.place;
+    let limit = h / 2. - 12.;
+    if w < 170. || limit < TOP + 44. {
+        return None;
+    }
+    let what = &q.task;
+    let width = (w - 12.).min(310.);
+    let inner = width - 36.;
+    let mut place = distance(player.pos.distance(it.pos()));
+    match it.level(player.height, true, true) {
+        "▲" => place.push_str(" · above"),
+        "▼" => place.push_str(" · below"),
+        _ => {}
+    }
+    let place_w = measure(&place, HEAD);
+    let quest = ellipsize(&what.quest, inner - place_w - 8., HEAD, measure);
+    let mut action = wrap(&what.action, inner, WHAT, measure);
+    if action.len() > 3 {
+        action.truncate(3);
+        action[2].push('…');
+        action[2] = ellipsize(&action[2], inner, WHAT, measure);
+    }
+    let mut rows: Vec<(String, Font, Color)> =
+        action.into_iter().map(|s| (s, WHAT, TEXT)).collect();
+    let mut notes = vec![(what.needs.clone(), 0xffffce90)];
+    if what.count > 1 {
+        let done = format!("{} of {} done", what.got, what.count);
+        notes.push((done, QUEST));
+    }
+    if what.any && what.places > 1 {
+        let many = format!("In one of {} places", what.places);
+        notes.push((many, MUTED));
+    }
+    if !view.opts.done_key.is_empty() {
+        let verb = if what.count > 1 {
+            "add one"
+        } else {
+            "mark done"
+        };
+        notes.push((format!("{}: {verb}", view.opts.done_key), MUTED));
+    }
+    for &i in view.near.items.iter().skip(1).take(2) {
+        if let Some(q) = &view.contents.items[i].quest {
+            let also = format!("Also here: {}", q.task.action);
+            let also = ellipsize(&also, inner, NOTE, measure);
+            notes.push((also, TEXT));
+        }
+    }
+    for (note, color) in notes {
+        let lines = wrap(&note, inner, NOTE, measure);
+        rows.extend(lines.into_iter().map(|s| (s, NOTE, color)));
+    }
+    let line = |font: Font| font.size * 1.35;
+    let mut height = 10. + line(HEAD);
+    let mut shown = 0;
+    for (_, font, _) in &rows {
+        if TOP + height + line(*font) > limit {
+            break;
+        }
+        height += line(*font);
+        shown += 1;
+    }
+    rows.truncate(shown);
+    let rect = Rect::new(6., TOP, 6. + width, TOP + height);
+    hud.panels.push(rect);
+    cmd.push(Paint::Rect {
+        rect,
+        radius: 6.,
+        fill: Some(0xe60a1113),
+        stroke: Some(Stroke::new(fade(QUEST, 0.6), 1.)),
+    });
+    cmd.push(Paint::Rect {
+        rect: Rect::at(Point::new(rect.x0 + 15., rect.y0 + 28.), 13., 13.),
+        radius: 3.,
+        fill: None,
+        stroke: Some(Stroke::new(QUEST, 1.4)),
+    });
+    let left = rect.x0 + 28.;
+    let right = rect.x1 - 8.;
+    let mut y = rect.y0 + 5.;
+    let mut label = |s: &str, x: f64, y: f64, font: Font, color: Color, width: f64| {
+        cmd.push(Paint::label(
+            Rect::new(x, y, x + width, y + line(font)),
+            s,
+            font,
+            color,
+            false,
+        ));
+    };
+    let quest_w = measure(&quest, HEAD);
+    label(&quest, left, y, HEAD, QUEST, quest_w);
+    label(&place, right - place_w, y, HEAD, TEXT, place_w);
+    y += line(HEAD);
+    hud.card = vec![quest, place];
+    for (s, font, color) in rows {
+        let w = measure(&s, font);
+        label(&s, left, y, font, color, w);
+        y += line(font);
+        hud.card.push(s);
+    }
+    Some(Hit {
+        rect,
+        action: Action::Done(q.objective.clone(), it.part()),
+        title: what.action.clone(),
+        detail: what.needs.clone(),
+        tip: "Click to mark it done".into(),
+    })
+}
+
 fn exit_panel(
     view: &MapView,
     camera: &Camera,

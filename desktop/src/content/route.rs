@@ -309,13 +309,21 @@ struct Ranked<'a> {
     tier: &'static str,
     value: f64,
     rep: f64,
+    mine: bool,
     pick: Option<&'a str>,
     placed: bool,
     taken: bool,
     detour: Option<f64>,
 }
 
-fn rank<'a>(tasks: &'a [Value], done: &IndexSet<String>, picks: &'a Value) -> Vec<Ranked<'a>> {
+/// With a trader, every quest that helps them comes first and is taken. The
+/// others only join when they are practically on the way.
+fn rank<'a>(
+    tasks: &'a [Value],
+    done: &IndexSet<String>,
+    picks: &'a Value,
+    trader: &str,
+) -> Vec<Ranked<'a>> {
     let mut list = vec![];
     for task in tasks {
         let objectives = array(&task["objectives"]);
@@ -325,7 +333,14 @@ fn rank<'a>(tasks: &'a [Value], done: &IndexSet<String>, picks: &'a Value) -> Ve
         let placed = objectives
             .iter()
             .any(|o| open(o, done) && !array(&o["points"]).is_empty());
-        let rep = standing(array(&task["rep"]));
+        let rewards = array(&task["rep"]);
+        let own = standing(rewards.iter().filter(|r| r["trader"] == trader));
+        let mine = trader.is_empty() || task["trader"] == trader || own > 0.0;
+        let rep = if mine && !trader.is_empty() {
+            own
+        } else {
+            standing(rewards.iter())
+        };
         let value = round(1000.0 * rep + num(&task["xp"]) / 200.0) / 10.0;
         let tier = if value >= 60.0 {
             "S"
@@ -337,13 +352,18 @@ fn rank<'a>(tasks: &'a [Value], done: &IndexSet<String>, picks: &'a Value) -> Ve
             "C"
         };
         let pick = picks[text(&task["id"])].as_str().filter(|s| !s.is_empty());
-        let taken =
-            pick != Some("out") && (!placed || pick == Some("in") || matches!(tier, "S" | "A"));
+        let first = if trader.is_empty() {
+            matches!(tier, "S" | "A")
+        } else {
+            mine
+        };
+        let taken = pick != Some("out") && (!placed || pick == Some("in") || first);
         list.push(Ranked {
             task,
             tier,
             value,
             rep,
+            mine,
             pick,
             placed,
             taken,
@@ -351,8 +371,9 @@ fn rank<'a>(tasks: &'a [Value], done: &IndexSet<String>, picks: &'a Value) -> Ve
         });
     }
     list.sort_by(|a, b| {
-        b.value
-            .total_cmp(&a.value)
+        b.mine
+            .cmp(&a.mine)
+            .then_with(|| b.value.total_cmp(&a.value))
             .then_with(|| text(&a.task["id"]).cmp(text(&b.task["id"])))
     });
     list
@@ -365,9 +386,10 @@ pub(super) fn plan_route(
     exits: &Value,
     labels: &[Value],
     picks: &Value,
+    trader: &str,
 ) -> Value {
     let course = Course::new(start, exits, labels);
-    let mut quests = rank(tasks, done, picks);
+    let mut quests = rank(tasks, done, picks, trader);
     let mut taken: Vec<_> = quests.iter().filter(|q| q.taken).map(|q| q.task).collect();
     if !quests.iter().any(|q| q.taken && q.placed) {
         let first = quests
@@ -408,6 +430,7 @@ pub(super) fn plan_route(
         let extra = round(detour);
         q.detour = Some(extra);
         let budget = match q.tier {
+            _ if !trader.is_empty() => 100.0,
             "B" => 200.0,
             "C" => 100.0,
             _ => 0.0,
@@ -425,11 +448,15 @@ pub(super) fn plan_route(
         quests
             .into_iter()
             .map(|q| {
-                json!({
+                let mut quest = json!({
                     "id": q.task["id"], "value": number(q.value), "rep": number(q.rep),
                     "xp": number(num(&q.task["xp"])), "tier": q.tier, "pick": q.pick,
                     "detour": q.detour.map(number), "in": q.taken, "placed": q.placed
-                })
+                });
+                if !q.mine {
+                    quest["mine"] = false.into();
+                }
+                quest
             })
             .collect(),
     );

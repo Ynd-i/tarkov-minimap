@@ -380,7 +380,7 @@ impl Session {
         // A newer game event or a profile wipe can prune old manual marks
         // during payload construction. Persist those removals across restarts.
         let marks = |user: &Value| {
-            ["manual", "done", "auto", "checked"].map(|name| {
+            ["manual", "done", "auto", "checked", "tally"].map(|name| {
                 user[name][&mode]
                     .as_object()
                     .map_or(0, serde_json::Map::len)
@@ -411,11 +411,17 @@ impl Session {
             self.ui["plan"] =
                 self.quests
                     .plan(&self.data, &mut self.profile.quests, &mode, &mut ctx);
+            self.ui["traders"] = self
+                .quests
+                .traders(&self.data, &mut self.profile.quests, &mode);
             if self.ui["index"].is_null() {
                 self.ui["index"] = self.data.quest_index(&mode);
             }
         } else {
             self.ui["plan"] = Value::Null;
+            if let Some(ui) = self.ui.as_object_mut() {
+                ui.shift_remove("traders");
+            }
             self.ui["index"] = Value::Null;
         }
         self.ui["route"] = route;

@@ -2,7 +2,9 @@
 //! carry a timestamp so a newer game event or a wipe supersedes them.
 
 use super::{
-    array, entries, object,
+    array,
+    catalog::Objective,
+    entries, object,
     progress::{Evidence, Progress},
     text, DataStore, Xz,
 };
@@ -62,6 +64,31 @@ pub fn unpack_used(user: &mut Value) {
 fn bucket<'a>(user: &'a mut Value, name: &str, mode: &str) -> &'a mut Map<String, Value> {
     let group = object(user).entry(name).or_insert(Value::Null);
     object(object(group).entry(mode).or_insert(Value::Null))
+}
+
+/// Drop the counted parts without adding the field to files that never had any.
+fn clear_tally(user: &mut Value, mode: &str, id: &str) {
+    let counts = user.get_mut("tally").and_then(|t| t.get_mut(mode));
+    if let Some(counts) = counts.and_then(Value::as_object_mut) {
+        counts.shift_remove(id);
+    }
+}
+
+fn objective<'a>(data: &'a DataStore, mode: &str, id: &str) -> Option<&'a Objective> {
+    data.tasks(mode)
+        .iter()
+        .flat_map(|t| &t.objectives)
+        .find(|o| o.id.as_deref() == Some(id))
+}
+
+/// Parts already done of an objective that has to be done several times.
+pub(super) fn tally(user: &Value, mode: &str, id: &str) -> i64 {
+    user["tally"][mode][id]["n"].as_i64().unwrap_or_default()
+}
+
+/// The trader the route works for in this mode, or nothing for all of them.
+pub(super) fn route_trader<'a>(user: &'a Value, mode: &str) -> &'a str {
+    text(&user["routeTrader"][mode])
 }
 
 fn owner<'a>(data: &'a DataStore, mode: &str, id: &str) -> Option<&'a str> {
@@ -234,7 +261,7 @@ impl Quests {
                 }
             }
         }
-        for name in ["done", "auto", "checked"] {
+        for name in ["done", "auto", "checked", "tally"] {
             if !user[name][mode].is_object() {
                 continue;
             }
@@ -269,11 +296,19 @@ impl Quests {
         };
         let mut out = json!({
             "mode": mode, "mapKey": (!key.is_empty()).then_some(key),
-            "active": active.into_iter().collect::<Vec<_>>(),
+            "active": active.iter().collect::<Vec<_>>(),
             "completed": completed.into_iter().collect::<Vec<_>>(),
             "done": done_ids(user, mode).into_iter().collect::<Vec<_>>(),
             "auto": part("auto", "how"), "checked": part("checked", "keys")
         });
+        for (name, extra) in [
+            ("tally", part("tally", "n")),
+            ("elsewhere", data.elsewhere(mode, key, &active)),
+        ] {
+            if entries(&extra).next().is_some() {
+                out[name] = extra;
+            }
+        }
         out["mapTasks"] = Value::Array(data.map_quests(mode, key, &user["plantTimes"][mode], None));
         out
     }
@@ -345,6 +380,36 @@ impl Quests {
         changed.then(|| notes.join("\n"))
     }
 
+    /// Set how much of an objective is done. Reaching the full amount ticks it
+    /// off, and going back below it opens it again with the parts that remain.
+    fn count(
+        &mut self,
+        data: &DataStore,
+        user: &mut Value,
+        mode: &str,
+        id: &str,
+        n: i64,
+        now: i64,
+    ) -> bool {
+        let Some(amount) = objective(data, mode, id).map(Objective::amount) else {
+            return false;
+        };
+        clear_tally(user, mode, id);
+        if n >= amount {
+            bucket(user, "done", mode).insert(id.to_owned(), now.into());
+            return true;
+        }
+        for name in ["done", "auto"] {
+            if bucket(user, name, mode).shift_remove(id).is_some() {
+                self.progress.forget(id, now);
+            }
+        }
+        if n > 0 {
+            bucket(user, "tally", mode).insert(id.to_owned(), json!({"n": n, "t": now}));
+        }
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn edit(
         &mut self,
@@ -380,12 +445,69 @@ impl Quests {
             }
             "objective-done" if value == true => {
                 bucket(user, "done", mode).insert(id.to_owned(), now.into());
+                clear_tally(user, mode, id);
             }
             "objective-done" => {
                 for name in ["done", "auto", "checked"] {
                     bucket(user, name, mode).shift_remove(id);
                 }
+                clear_tally(user, mode, id);
                 self.progress.forget(id, now);
+            }
+            "objective-count" => {
+                let Some(n) = value.as_i64() else {
+                    return false;
+                };
+                return self.count(data, user, mode, id, n, now);
+            }
+            // One more part, such as the second of three markers.
+            "objective-step" => {
+                if done_ids(user, mode).contains(id) {
+                    return false;
+                }
+                let n = tally(user, mode, id) + 1;
+                if !self.count(data, user, mode, id, n, now) {
+                    return false;
+                }
+                if value.is_string() && !done_ids(user, mode).contains(id) {
+                    let place = json!({"place": value, "on": true});
+                    self.edit(data, user, mode, "place-checked", id, &place, now);
+                }
+            }
+            "quest-done" => {
+                let Some(task) = data.tasks(mode).iter().find(|t| t.id == id) else {
+                    return false;
+                };
+                let done = done_ids(user, mode);
+                for obj in task.objectives.iter().filter_map(|o| o.id.as_deref()) {
+                    // Keep the reason and time of what was ticked before.
+                    if value != true || !done.contains(obj) {
+                        self.edit(data, user, mode, "objective-done", obj, value, now);
+                    }
+                }
+            }
+            "place-checked" => {
+                let place = text(&value["place"]);
+                if place.is_empty() || objective(data, mode, id).is_none() {
+                    return false;
+                }
+                let checked = bucket(user, "checked", mode);
+                let mut keys = array(&checked.get(id).unwrap_or(&Value::Null)["keys"]).to_vec();
+                keys.retain(|k| k != place);
+                if value["on"] == true {
+                    keys.push(place.into());
+                } else {
+                    self.progress.forget(id, now);
+                }
+                if keys.is_empty() {
+                    checked.shift_remove(id);
+                } else {
+                    checked.insert(id.to_owned(), json!({"keys": keys, "t": now}));
+                }
+            }
+            "route-trader" => {
+                let group = object(user).entry("routeTrader").or_insert(Value::Null);
+                object(group).insert(mode.to_owned(), id.into());
             }
             "route-pick" => {
                 let picks = bucket(user, "routePick", mode);
