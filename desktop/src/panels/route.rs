@@ -1,4 +1,4 @@
-//! The Ruta tab owns its browsing state. Picking another map here is only
+//! The Route tab owns its browsing state. Picking another map here is only
 //! a preview until the user explicitly opens it in the main map.
 use super::draw::*;
 use super::*;
@@ -47,11 +47,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 fn meters(d: &Value) -> String {
-    quests::meters(num(d)).replace('.', ",")
+    quests::meters(num(d))
 }
 
 fn standing(rep: &Value) -> String {
-    quests::standing(num(rep)).replace('.', ",")
+    quests::standing(num(rep))
 }
 
 fn item<'a>(data: &'a Value, id: &str, short: bool) -> &'a str {
@@ -65,7 +65,7 @@ fn item<'a>(data: &'a Value, id: &str, short: bool) -> &'a str {
         .into_iter()
         .map(|field| text(&v[field]))
         .find(|s| !s.is_empty())
-        .unwrap_or("Objeto")
+        .unwrap_or("Item")
 }
 
 fn item_tip(data: &Value, ids: &[Value]) -> String {
@@ -75,7 +75,7 @@ fn item_tip(data: &Value, ids: &[Value]) -> String {
         .map(|id| item(data, text(id), false).to_owned())
         .collect();
     if ids.len() > names.len() {
-        names.push(format!("y {} más", ids.len() - names.len()));
+        names.push(format!("and {} more", ids.len() - names.len()));
     }
     names.join("\n")
 }
@@ -90,8 +90,8 @@ fn price(sum: f64) -> String {
     let digits = n.saturating_mul(1000).to_string();
     let mut value = String::new();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && digits.len() > 4 && (digits.len() - i) % 3 == 0 {
-            value.push('.');
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            value.push(',');
         }
         value.push(ch);
     }
@@ -113,8 +113,8 @@ impl Ui<'_> {
         };
         if route["key"] != key {
             self.start_body();
-            self.single_button("Volver a los mapas", Op::PlanBack);
-            self.note("Calculando la ruta…", MUTED);
+            self.single_button("Back to maps", Op::PlanBack);
+            self.note("Planning the route…", MUTED);
             return;
         }
         let list = array(&route["quests"]);
@@ -125,9 +125,9 @@ impl Ui<'_> {
             .count();
         let stops = array(&route["stops"]);
         let summary = format!(
-            "{} en {}",
-            plural(todo, "misión", "misiones"),
-            plural(stops.len(), "parada", "paradas")
+            "{}, {}",
+            plural(todo, "quest", "quests"),
+            plural(stops.len(), "stop", "stops")
         );
         let packed = array(&route["packed"]);
         let n = supplies(route).count();
@@ -178,21 +178,21 @@ impl Ui<'_> {
         let segments = [
             (
                 Segment::Quests,
-                "Misiones",
-                format!("{chosen} de {}", list.len()),
+                "Quests",
+                format!("{chosen} of {}", list.len()),
             ),
             (
                 Segment::Pack,
-                "Qué llevar",
+                "To bring",
                 if n == 0 {
                     String::new()
                 } else {
-                    format!("{count} de {n}")
+                    format!("{count} of {n}")
                 },
             ),
             (
                 Segment::Steps,
-                "Recorrido",
+                "Stops",
                 if num(&route["total"]) == 0. {
                     String::new()
                 } else {
@@ -204,7 +204,7 @@ impl Ui<'_> {
             let r = box_at(left + w * i as f64, tabs.y0, w, tabs.height());
             let full_label = format!("{label} {info}");
             let short = if w < 56. {
-                ["Misiones", "Llevar", "Ruta"][i]
+                ["Quests", "Bring", "Stops"][i]
             } else {
                 label
             };
@@ -263,8 +263,8 @@ impl Ui<'_> {
             TEXT,
             1.6,
         );
-        self.hit(r, "Volver a los mapas", Op::PlanBack);
-        self.tip(r, "Volver a los mapas");
+        self.hit(r, "Back to maps", Op::PlanBack);
+        self.tip(r, "Back to maps");
     }
 
     fn route_preview(&mut self, route: &Value, h: f64) {
@@ -329,7 +329,7 @@ impl Ui<'_> {
     fn plan_maps(&mut self) {
         let maps = array(&self.state["plan"]);
         if maps.is_empty() {
-            self.note("Ninguna misión activa tiene algo que hacer en un mapa. Las que aceptes en el juego aparecen aquí solas.", MUTED);
+            self.note("No active quests with something to do on a map. Quests you accept in game appear here on their own.", MUTED);
             return;
         }
         for (i, m) in maps.iter().enumerate() {
@@ -354,10 +354,10 @@ impl Ui<'_> {
                 TEXT,
             );
             self.center(box_at(head.x1 - w, head.y0, w, 24.), &rep, META, QUEST);
-            let mut line = plural(array(&m["tasks"]).len(), "misión", "misiones");
+            let mut line = plural(array(&m["tasks"]).len(), "quest", "quests");
             let stops = num(&m["stops"]) as usize;
             if stops > 0 {
-                line.push_str(&format!(", {}", plural(stops, "parada", "paradas")));
+                line.push_str(&format!(", {}", plural(stops, "stop", "stops")));
             }
             self.note(&line, MUTED);
             let mut list: Vec<_> = supplies(m)
@@ -373,10 +373,10 @@ impl Ui<'_> {
                 }
             }
             if list.is_empty() {
-                self.note("No hace falta llevar nada", MUTED);
+                self.note("Nothing to bring", MUTED);
             } else {
-                let label_w = self.measure("Llevar", SMALL) + 6.;
-                self.left(box_at(self.x, self.y, label_w, 26.), "Llevar", SMALL, MUTED);
+                let label_w = self.measure("Bring", SMALL) + 6.;
+                self.left(box_at(self.x, self.y, label_w, 26.), "Bring", SMALL, MUTED);
                 let mut x = self.x + label_w;
                 for (j, (ids, count)) in list.iter().take(10).enumerate() {
                     let qty = if *count > 1. {
@@ -408,10 +408,10 @@ impl Ui<'_> {
                 self.y += 31.;
             }
             if i == 0 {
-                self.note("Es el mapa que más te da ahora", MUTED);
+                self.note("This map gives you the most right now", MUTED);
                 let r = self.row(25.);
                 self.block(r, 5., QUEST);
-                self.center(r, "Preparar ruta", BOLD, BG);
+                self.center(r, "Plan route", BOLD, BG);
             }
             self.x -= 8.;
             self.right += 8.;
@@ -433,10 +433,10 @@ impl Ui<'_> {
     fn route_choices(&mut self, d: &Value) {
         let list = array(&d["quests"]);
         if list.is_empty() {
-            self.note("Todo hecho en este mapa.", MUTED);
+            self.note("Everything on this map is done.", MUTED);
             return;
         }
-        self.note("Primero las que más lealtad y experiencia dan. Las de tier bajo entran si quedan de camino. Pulsa una para ver qué pide.", MUTED);
+        self.note("Quests that give the most loyalty and experience come first. Low tiers join when they are on the way. Click a quest to see what it needs.", MUTED);
         for q in list {
             let id = text(&q["id"]);
             let name = text(&q["name"]);
@@ -455,10 +455,7 @@ impl Ui<'_> {
                 info.push(standing(&q["rep"]));
             }
             if num(&q["xp"]) > 0. {
-                info.push(format!(
-                    "{}k de experiencia",
-                    (num(&q["xp"]) / 1000.).round()
-                ));
+                info.push(format!("{}k experience", (num(&q["xp"]) / 1000.).round()));
             }
             let w = self.width() - 70.;
             let lines = self.wrap(name, w, BOLD);
@@ -486,9 +483,9 @@ impl Ui<'_> {
             self.hit(label, name, Op::Preview(id.into()));
             self.switch(toggle.center(), inside, true);
             let prompt = if inside {
-                "Quitar de la ruta"
+                "Remove from route"
             } else {
-                "Meter en la ruta"
+                "Add to route"
             };
             self.hit(
                 toggle,
@@ -498,13 +495,16 @@ impl Ui<'_> {
             self.tip(toggle, prompt);
             if !inside {
                 let mut why = if q["pick"] == "out" {
-                    "La has quitado tú"
+                    "Removed by you"
                 } else {
-                    "Fuera por ahora"
+                    "Left out for now"
                 }
                 .to_owned();
                 if !q["detour"].is_null() {
-                    why.push_str(&format!(", añade {} al recorrido", meters(&q["detour"])));
+                    why.push_str(&format!(
+                        ", would add {} to the route",
+                        meters(&q["detour"])
+                    ));
                 }
                 self.note(&why, AMBER);
             }
@@ -513,11 +513,11 @@ impl Ui<'_> {
                     self.route_action(d, o, true, o["done"] == true);
                 }
                 if q["placed"] != true {
-                    self.note("No tiene un sitio fijo en el mapa", AMBER);
+                    self.note("No fixed place on the map", AMBER);
                 }
                 if !text(&q["pick"]).is_empty() {
                     self.single_button(
-                        "Que decida la ruta",
+                        "Let the minimap decide",
                         Op::command("routePick", json!([id, null])),
                     );
                 }
@@ -563,7 +563,7 @@ impl Ui<'_> {
         let label = format!(
             "{}{}",
             if detail && o["optional"] == true {
-                "Opcional · "
+                "Optional · "
             } else {
                 ""
             },
@@ -586,13 +586,13 @@ impl Ui<'_> {
             let mut needs: Vec<_> = array(&b["keys"])
                 .iter()
                 .map(|g| item(data, text(&g[0]), false))
-                .filter(|s| *s != "Objeto")
+                .filter(|s| *s != "Item")
                 .map(str::to_owned)
                 .collect();
             if let Some(first) = items.first() {
                 let mut name = item(data, text(first), false).to_owned();
                 if items.len() > 1 {
-                    name.push_str(" o similar");
+                    name.push_str(" or similar");
                 }
                 if num(&b["n"]) > 1. {
                     name.push_str(&format!(" ×{}", num(&b["n"])));
@@ -600,19 +600,19 @@ impl Ui<'_> {
                 needs.push(name);
             }
             if !needs.is_empty() {
-                self.paragraph(&format!("Necesitas {}", needs.join(", ")), SMALL, QUEST);
+                self.paragraph(&format!("Needs {}", needs.join(", ")), SMALL, QUEST);
             }
         }
         if !b["from"].is_null() {
             self.paragraph(
-                &format!("De {}:00 a {}:00", num(&b["from"]), num(&b["to"])),
+                &format!("Between {}:00 and {}:00", num(&b["from"]), num(&b["to"])),
                 SMALL,
                 QUEST,
             );
         }
         if num(&o["many"]) > 0. {
             self.paragraph(
-                &format!("Puede estar en {} sitios", num(&o["many"])),
+                &format!("In one of {} places", num(&o["many"])),
                 SMALL,
                 MUTED,
             );
@@ -630,7 +630,7 @@ impl Ui<'_> {
         let gear = array(&bring["gear"]);
         let count = supplies(d).count();
         if count == 0 && gear.is_empty() {
-            self.note("Para esta ruta no hace falta llevar nada especial.", MUTED);
+            self.note("Nothing special to bring for this route.", MUTED);
             return;
         }
         let mut missing = 0;
@@ -646,17 +646,17 @@ impl Ui<'_> {
             }
         }
         let headline = match missing {
-            0 => "Lo llevas todo".into(),
-            1 => "Te falta 1 cosa".into(),
-            n => format!("Te faltan {n} cosas"),
+            0 => "You have everything".into(),
+            1 => "You still need 1 thing".into(),
+            n => format!("You still need {n} things"),
         };
         let cost = if d["prices"] == true && sum > 0. {
             let extra = if unpriced > 0 {
-                format!(", y {unpriced} sin precio")
+                format!(", plus {unpriced} without a price")
             } else {
                 String::new()
             };
-            format!("Unos {} ₽ en el mercadillo{extra}", price(sum))
+            format!("About {} ₽ on the flea market{extra}", price(sum))
         } else {
             String::new()
         };
@@ -676,7 +676,7 @@ impl Ui<'_> {
         if fixed {
             self.clip.y1 -= footer_h;
         }
-        for (group, title) in [("items", "Objetos"), ("keys", "Llaves")] {
+        for (group, title) in [("items", "Items"), ("keys", "Keys")] {
             let list = array(&bring[group]);
             if list.is_empty() {
                 continue;
@@ -693,11 +693,11 @@ impl Ui<'_> {
                     let ids = array(&b["ids"]);
                     let first = text(&b["ids"][0]);
                     let mut name = item(d, first, key.starts_with("k:")).to_owned();
-                    if name == "Objeto" && key.starts_with("k:") {
-                        name = "Llave".into();
+                    if name == "Item" && key.starts_with("k:") {
+                        name = "Key".into();
                     }
                     if ids.len() > 1 {
-                        name.push_str(" o similar");
+                        name.push_str(" or similar");
                     }
                     let mut lines = self.wrap(&name, w - 6., SMALL);
                     if lines.len() > 2 {
@@ -748,7 +748,7 @@ impl Ui<'_> {
             }
         }
         if !gear.is_empty() {
-            self.section("Equipo que te piden");
+            self.section("Required gear");
             for g in gear {
                 let obj = array(&d["loose"])
                     .iter()
@@ -790,8 +790,8 @@ impl Ui<'_> {
             box_at(self.right - 110., footer.center().y - 13., 110., 26.)
         };
         self.block(go, 5., QUEST);
-        self.center(go, "Ver recorrido", BOLD, BG);
-        self.hit(go, "Ver recorrido", Op::Segment(Segment::Steps));
+        self.center(go, "Show stops", BOLD, BG);
+        self.hit(go, "Show stops", Op::Segment(Segment::Steps));
         if fixed {
             self.body = true;
             self.clip = body;
@@ -809,20 +809,20 @@ impl Ui<'_> {
         if d["live"] == true {
             let from = &d["from"];
             let source = if from["here"] == true {
-                "Calculada desde donde estabas"
+                "Planned from where you were"
             } else if num(&from["secs"]) > 60. {
-                "Calculada desde tu primera captura"
+                "Planned from your first screenshot"
             } else {
-                "Calculada desde tu spawn"
+                "Planned from your spawn"
             };
             self.note(source, MUTED);
-            self.single_button("Recalcular desde aquí", Op::command("routeHere", json!([])));
+            self.single_button("Plan again from here", Op::command("routeHere", json!([])));
         } else {
-            self.note("Orden provisional. Al entrar, tu primera captura marca el spawn y la ruta y la salida se calculan desde ahí.", MUTED);
+            self.note("This order may change. In the raid, your first screenshot marks your spawn, and the route and the exit are planned from there.", MUTED);
         }
         if self.state["map"]["key"] != d["key"] {
             self.single_button(
-                &format!("Abrir {} en el mapa", text(&d["name"])),
+                &format!("Open {} map", text(&d["name"])),
                 Op::command("selectMap", json!([d["key"]])),
             );
         }
@@ -857,7 +857,7 @@ impl Ui<'_> {
         if !stops.is_empty() && d["exit"].is_object() {
             self.y += 6.;
             self.stop_name(
-                &format!("Salida · {}", text(&d["exit"]["name"])),
+                &format!("Exit · {}", text(&d["exit"]["name"])),
                 &d["exit"]["leg"],
                 None,
                 GOOD,
@@ -865,12 +865,12 @@ impl Ui<'_> {
         }
         let loose = array(&d["loose"]);
         if !loose.is_empty() {
-            self.section("Sin sitio fijo");
+            self.section("No fixed place");
             for o in loose {
                 self.route_action(d, o, false, false);
             }
         } else if stops.is_empty() {
-            self.note("No hay ninguna misión en la ruta.", MUTED);
+            self.note("No quests on the route.", MUTED);
         }
     }
 

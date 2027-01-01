@@ -95,7 +95,7 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | Always see the whole map | Turn off **Settings > Preferences > Raid zoom > Auto zoom** |
 | Tick off a quest place | Right-click its marker |
 | Go to the next quest place | `Ctrl+Alt+N` |
-| Plan a raid | **Quests > Ruta** ranks the maps by what your quests pay and lists what to bring |
+| Plan a raid | **Quests > Route** ranks the maps by what your quests pay and lists what to bring |
 | Correct your character | **Quests > Exits > Character this raid** |
 | Change your spawn side | `Ctrl+Alt+E`, or click it in the bottom line |
 | Find your backpack | Drop it as usual and follow the orange mark. Right-click the mark to remove it. |

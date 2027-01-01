@@ -459,7 +459,7 @@ impl Session {
             "route-here" => {
                 let ok = content::route_here(&mut self.raid.data, &self.ui["player"]);
                 if ok {
-                    self.notice("Ruta recalculada desde tu posición".into(), 2600);
+                    self.notice("New route from your position".into(), 2600);
                 }
                 return json!(ok);
             }

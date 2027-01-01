@@ -786,7 +786,7 @@ impl<'a> Ui<'a> {
                         format!("This map  {count}")
                     },
                     "All quests".into(),
-                    "Ruta".into(),
+                    "Route".into(),
                     "Exits".into(),
                 ]
             } else {
@@ -797,7 +797,7 @@ impl<'a> Ui<'a> {
                         format!("Map {count}")
                     },
                     "All".into(),
-                    "Ruta".into(),
+                    "Route".into(),
                     "Exits".into(),
                 ]
             };
@@ -823,7 +823,7 @@ impl<'a> Ui<'a> {
                 );
                 self.hit(
                     r,
-                    ["This map", "All quests", "Ruta", "Exits"][i],
+                    ["This map", "All quests", "Route", "Exits"][i],
                     Op::Tab(tab),
                 );
                 x = r.x1 + 2.;
