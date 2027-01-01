@@ -408,8 +408,15 @@ Settings and saved data live in `%APPDATA%\Tarkov Minimap`.
 | --- | --- |
 | `settings.json` | Your settings and measured speeds. It includes your invitation code, so don't share it. |
 | `quests.json` | Quest progress and corrections, per game mode |
+| `settings.backup.json`, `quests.backup.json` | Copies of these two files from the last start |
+| `settings.damaged.json`, `quests.damaged.json` | The last damaged file that the minimap replaced |
 | `raids.jsonl`, `raid-now.json` | Past raid decisions and the current raid |
 | `accuracy.jsonl` | Each estimate compared with the next real position |
 | `last-start.json` | Detected paths, map, raid start and quest counts for troubleshooting. It omits invitation codes and player names. Check the paths for personal information before you share it. |
 | `timings.json` | How long the minimap's work takes on your PC. Only the start option `--timings` writes it. |
 | `mapdata` | Downloaded maps, quests and drawings |
+
+A crash or a power cut can damage `settings.json` or `quests.json`. At the next start the minimap moves the
+damaged file aside, loads the copy from its last start and tells you so. Without a good copy it starts with
+the defaults. The copy and the damaged file of your settings can hold your invitation code too. If another
+program keeps `settings.json` or `quests.json` locked, the minimap shows an error instead of starting.

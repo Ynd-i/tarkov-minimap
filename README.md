@@ -142,7 +142,7 @@ so look before you shoot.
 | A friend is missing | Both of you need the same code, the same map and one screenshot after spawning. |
 
 Still stuck? [Open an issue](https://github.com/Ynd-i/tarkov-minimap/issues). Never post your invitation
-code or `settings.json`, which contains it.
+code or a `settings` file, which contains it.
 
 ## More
 
