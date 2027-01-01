@@ -58,7 +58,7 @@ never does this during a raid. You can turn it off or check yourself under
 If a new version crashes within its first minute, open the minimap again. It goes back to the version you
 had and skips that update, unless you choose **Update now** yourself.
 
-Version 0.2.0 and older can't do this. Quit them from the tray icon and open the new version once.
+Version 0.2.0 and older can't update themselves. Quit them from the tray icon and open the new version once.
 
 **To uninstall,** turn off **Settings > Preferences > Startup > Start with Windows** if you use it. Then
 delete the app's folder and `%APPDATA%\Tarkov Minimap`.

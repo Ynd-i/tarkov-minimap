@@ -18,6 +18,10 @@
 - A crash or a power cut no longer keeps the minimap from starting. If your settings or quest progress are
   damaged, it brings them back from its last start and tells you so. The damaged file stays next to them. Both
   files are now also saved in a way that survives a power cut.
+- If a new version crashes within its first minute, open the minimap again. It goes back to the version you
+  had and tells you so. Before, only a crash in the first three seconds was noticed.
+- A new version that failed on your PC is not installed again by itself. **Settings > Preferences > Updates**
+  says so and still lets you install it. The next version installs as usual.
 - If the minimap has to close because of an error, it now tells you, instead of just disappearing. What went
   wrong is in `crash.log` in `%APPDATA%\Tarkov Minimap`. Attach that file if you open an issue. Your Windows
   user name, account ids and invitation code are left out of it.
