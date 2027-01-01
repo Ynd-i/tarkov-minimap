@@ -70,6 +70,19 @@ jobs:
             echo "::error::The tag is $GITHUB_REF_NAME but package.json is at $version"; exit 1
           fi
       - run: npm run package -- --locked
+      # No test starts the app itself. Here it draws one picture, or gives up after 45 seconds.
+      - name: Start the packaged app
+        run: |
+          $exe = (Get-Item 'dist/Tarkov Minimap */Tarkov Minimap.exe').FullName
+          $picture = "$env:RUNNER_TEMP/start.png"
+          $failure = "$env:RUNNER_TEMP/start.error.txt"
+          $app = Start-Process $exe "--test-shot=$picture" -PassThru
+          # Without this, the exit code is lost.
+          [void]$app.Handle
+          if (!$app.WaitForExit(60000)) { $app.Kill(); throw 'The app was still running after a minute' }
+          if (Test-Path $failure) { throw (Get-Content $failure -Raw) }
+          if ($app.ExitCode -ne 0) { throw "The app ended with exit code $($app.ExitCode)" }
+          if (!(Test-Path $picture) -or !(Get-Item $picture).Length) { throw 'The app left no picture' }
       - uses: actions/upload-artifact@v7
         with:
           name: Tarkov-Minimap

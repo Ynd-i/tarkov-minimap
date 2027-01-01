@@ -113,6 +113,11 @@ need a higher version.
   installs when the player asks for it. A later release installs as usual.
 - Switching off the PC or ending the process in that minute counts as a failure too.
 
+**CI starts the packaged EXE once** before it keeps the ZIP. With `--test-shot`, the app draws one picture in
+an empty temporary profile. It has to end without an error within a minute, or there is no release. This
+leaves out the graphics card, the game, the tray icon, the hotkeys and all downloads, so still try the ZIP
+yourself.
+
 [`update.rs`](../desktop/src/platform/update.rs) looks for `Tarkov-Minimap-<version>.zip` in the release and
 `Tarkov Minimap.exe` in the ZIP, so keep those names. It only accepts a download that matches the SHA-256
 GitHub lists for it. That protects against a damaged download, not against someone who can publish releases
