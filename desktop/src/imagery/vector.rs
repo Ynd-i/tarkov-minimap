@@ -301,4 +301,58 @@ mod tests {
         assert_eq!(at(23., 23.), None);
         assert_eq!(at(70., 20.), Some([60., 10., 90., 30.]));
     }
+
+    /// Rooms on a drawing of 100 by 100 m, where one unit is a metre.
+    fn plan(ground: &str, up: &str) -> Indoors {
+        let def = json!({"bounds":[[0,0],[100,100]],"svgLayer":"ground",
+            "layers":[{"svgLayer":"up"}]});
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+            <g id="ground"><g class="building"><path d="{ground}"/></g></g>
+            <g id="up"><g class="building"><path d="{up}"/></g></g></svg>"#
+        );
+        let d = Drawing::parse(&svg, &def).unwrap();
+        d.indoors(&d.tree().unwrap())
+    }
+
+    fn around(hit: &Indoors, x: f64, y: f64, floor: &str) -> Option<[f64; 4]> {
+        let r = hit.around(Point::new(x / 100., y / 100.), floor)?;
+        Some([r.x0, r.y0, r.x1, r.y1].map(|v| (v * 1000.).round() / 10.))
+    }
+
+    #[test]
+    fn a_room_behind_a_wall_belongs_to_the_building_that_shows_it() {
+        // A hall with a corner cut out. In the corner are two rooms in a row behind
+        // thin walls and a shed that stands alone. A house shares the east wall.
+        let hall = "M10 10h40v20h-20v20h-20z";
+        let rooms = "M30.4 30.4h6v6h-6zM36.8 30.8h6v6h-6zM45 45h4v4h-4zM50.3 10h20v20h-20z";
+        let hit = plan(&format!("{hall}{rooms}"), "");
+        let all = Some([10., 10., 50., 50.]);
+        for (x, y, name) in [
+            (20., 20., "hall"),
+            (33., 33., "first room"),
+            (40., 33., "second room"),
+        ] {
+            assert_eq!(around(&hit, x, y, ""), all, "{name}");
+        }
+        assert_eq!(around(&hit, 47., 47., ""), Some([45., 45., 49., 49.]));
+        assert_eq!(around(&hit, 60., 20., ""), Some([50.3, 10., 70.3, 30.]));
+        assert_eq!(around(&hit, 30.2, 33., ""), None, "in the wall");
+    }
+
+    #[test]
+    fn a_room_upstairs_belongs_to_the_floor_above_the_same_building() {
+        // The upper floor has the outer walls of the hall, but is smaller. One room stands
+        // apart in its cut corner, another at the far end. The house next door has its own.
+        let hit = plan(
+            "M10 10h40v40h-40zM52 10h20v20h-20z",
+            "M10 10h20v10h-10v10h-10zM24 24h4v4h-4zM44 44h4v4h-4zM54 12h6v6h-6z",
+        );
+        let floor = Some([10., 10., 30., 30.]);
+        assert_eq!(around(&hit, 20., 15., "up"), floor);
+        assert_eq!(around(&hit, 26., 26., "up"), floor);
+        assert_eq!(around(&hit, 46., 46., "up"), Some([44., 44., 48., 48.]));
+        assert_eq!(around(&hit, 56., 14., "up"), Some([54., 12., 60., 18.]));
+        assert_eq!(around(&hit, 20., 15., ""), Some([10., 10., 50., 50.]));
+    }
 }
