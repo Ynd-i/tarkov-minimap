@@ -110,9 +110,10 @@ $controls=@{keyBindings=@(
     @{keyName='Console';variants=@(@{keyCode='F12'})}
 )}
 [IO.File]::WriteAllText("$root\controls\Control.ini",($controls|ConvertTo-Json -Depth 6),$utf8)
+# Follow is only offered in the close raid view.
 $settings=@{
     language='en';locked=$true;compact=$true;opacity=$Opacity;alwaysOnTop=$true;exitRead=$false
-    raidViewV=2;raidShow=$false;indoorZoom=$false;liveFacing=$false;liveMove=$false
+    raidViewV=2;raidShow=$false;zoomOnStart=$true;indoorZoom=$false;liveFacing=$false;liveMove=$false
     autoShot=$false;autoShotKey='F12';trashScreenshots=$false;packMark=$false;startWithWindows=$false
     window=@{x=96;y=96;width=340;height=372};follow=$false
 }

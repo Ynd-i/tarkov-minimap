@@ -317,9 +317,12 @@ The sampler reads one snapshot per second. The analysis retains snapshots from 2
 ## Check the Windows overlay
 
 Run this separately from performance measurements in a signed-in Windows
-desktop session. Use the same 100% scaling and public map fixture as above.
-The test refuses to start if a native minimap is already open. It uses a
-temporary profile and a black test surface behind the app. No game is needed.
+desktop session with 100% scaling. Use the public map fixture from above or
+current data. To get current data, start the app once online with
+`--user-data=FOLDER` and wait until it has downloaded the maps. Then pass
+`FOLDER\mapdata`. The test refuses to start if a native minimap is already
+open. It uses a temporary profile and a black test surface behind the app. No
+game is needed.
 
 ```powershell
 $repo = (Resolve-Path .).Path
@@ -328,13 +331,19 @@ $repo = (Resolve-Path .).Path
 ```
 
 The test checks hidden startup, opacity, click-through, shortcut registration,
-single-instance restore, keyboard handling and placement after a monitor
-disappears. The walkthrough saves 33 client images and corresponding JSON
-snapshots in its temporary folder. It checks both graphics adapters, canceled
-drags, queued input, map and quest controls, squad markers, and the alert
-border over both full-height panels. It also verifies keyboard access to all
-four settings tabs, zoom while a panel is open, manual screenshot selection, whole-map fitting and the
-size of the player at two zoom levels in a 240 × 240 window.
+single-instance restore, keyboard handling, manual screenshot selection and
+placement after a monitor disappears. The walkthrough saves client images and
+corresponding JSON snapshots in its temporary folder. It compares the Customs
+exits with the map data it was given, so a change in the public data does not
+fail the test. It checks canceled drags, queued input, map and quest controls,
+squad markers, and the alert border over both full-height panels. It also
+verifies keyboard access to all four settings tabs, zoom while a panel is open,
+whole-map fitting and the size of the player at two zoom levels in a 240 × 240
+window.
+
+Both scripts turn on **Zoom in at raid start**. By default the app shows the
+whole map outside, where Follow and Rotate are unavailable. The 240 × 240
+window keeps the default.
 
 From the repository root, `cargo test --locked --manifest-path desktop/Cargo.toml`
 runs the portable tests plus platform tests on Windows. Two of them compare the

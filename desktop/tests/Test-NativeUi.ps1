@@ -11,7 +11,8 @@ if ((Split-Path -Parent $root) -ne $env:TEMP.TrimEnd('\') -or
 $dir=Join-Path $root 'ui'
 New-Item -ItemType Directory -Path "$dir\data" | Out-Null
 Copy-Item -Recurse -LiteralPath "$root\data\mapdata" -Destination "$dir\data"
-[IO.File]::WriteAllText("$dir\data\settings.json",'{"language":"en","exitRead":false}')
+# Follow, rotation and dragging need the close raid view.
+[IO.File]::WriteAllText("$dir\data\settings.json",'{"language":"en","exitRead":false,"zoomOnStart":true}')
 $steps=@'
 [
   {"type":"capture","name":"opening"},
@@ -114,7 +115,15 @@ foreach ($name in @(($steps|ConvertFrom-Json)|Where-Object type -EQ 'capture'|Fo
     if (!$s.ready -or $s.errors.Count -or !$s.bundle.svg -or (Get-Item "$dir\$name.png").Length -lt 1000) {throw "Invalid capture $name"}
     $states[$name]=$s
 }
-if ($states.opening.items -ne 56 -or $states.opening.exits.Count -ne 13 -or $states.opening.map.detectedKey -ne 'customs') {throw 'Unexpected Customs scene'}
+# The public data changes, so take the expected PMC exits from the same copy.
+$data=[IO.File]::ReadAllText("$dir\data\mapdata\dataset_regular.json")|ConvertFrom-Json
+$customs=$data.maps.PSObject.Properties.Value|Where-Object normalizedName -EQ 'customs'
+$exits=@($customs.extracts|Where-Object faction -NE 'scav'|ForEach-Object name|Sort-Object)
+$shown=@($states.opening.exits|Sort-Object)
+$missing=@('place','transit','boss'|Where-Object {$states.opening.markers.kind -notcontains $_})
+if ($states.opening.map.detectedKey -ne 'customs' -or !$exits.Count -or ($shown -join '|') -cne ($exits -join '|') -or $missing.Count) {
+    throw "Unexpected Customs scene. Exits: $($shown -join ', '). Expected: $($exits -join ', '). Missing markers: $missing"
+}
 if ($states.menu.panel -ne 'Map' -or $states.menu.panelHits.title -notcontains 'Factory') {throw 'Missing map menu'}
 if ($states.preferences.panelHits.title -notcontains 'Auto zoom' -or $states.overview.panelHits.title -notcontains 'Fit map now') {throw 'Missing automatic zoom controls'}
 if (!$states.overview.hud.overview -or $states.overview.following -or $states.overview.camera.theta -ne 0) {throw 'Auto zoom off did not switch to a stationary map'}
@@ -151,7 +160,8 @@ $small=Join-Path $dir 'small'
 New-Item -ItemType Directory -Path $small | Out-Null
 Copy-Item -Recurse -LiteralPath "$root\data\mapdata" -Destination $small
 [IO.File]::WriteAllText("$small\settings.json",'{"language":"en","exitRead":false,"indoorZoom":false}')
-$zoom=@(@{type='capture';name='smallFar'}) + @(1..6 | ForEach-Object {@{type='key';vk=187}})
+# Enough steps to reach the closest zoom from the whole map.
+$zoom=@(@{type='capture';name='smallFar'}) + @(1..16 | ForEach-Object {@{type='key';vk=187}})
 [IO.File]::WriteAllText("$small\steps.json",($zoom|ConvertTo-Json))
 $options=@('--offline','--test-mouse','--test-size=240x240',"--test-shot=$dir\smallNear.png","--test-steps=$small\steps.json",
     "--user-data=$small","--controls-dir=$small\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")
