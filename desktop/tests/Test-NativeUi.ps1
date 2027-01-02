@@ -54,15 +54,19 @@ $steps=@'
   {"type":"click","x":72,"y":99},
   {"type":"capture","name":"another"},
   {"type":"command","name":"selectMap","args":[null]},
-  {"type":"click","x":126,"y":18},
+  {"type":"click","x":122,"y":19},
   {"type":"capture","name":"all"},
   {"type":"key","vk":70,"ctrl":true},
   {"type":"text","value":"Chumming"},
   {"type":"capture","name":"search"},
   {"type":"key","vk":27},
-  {"type":"click","x":190,"y":18},
+  {"type":"click","x":185,"y":19},
   {"type":"capture","name":"route"},
-  {"type":"click","x":240,"y":18},
+  {"type":"click","x":70,"y":84},
+  {"type":"capture","name":"routeQuests"},
+  {"type":"click","x":172,"y":84},
+  {"type":"capture","name":"routeBring"},
+  {"type":"click","x":233,"y":19},
   {"type":"capture","name":"exits"},
   {"type":"key","vk":27},
   {"type":"command","name":"setFloor","args":[0,false]},
@@ -137,6 +141,8 @@ if ($states.active.items -le $states.opening.items -or $states.quests.panelHits.
 if ($states.chooser.panelHits.title -notcontains 'Factory' -or $states.another.panel -ne 'Quests' -or $states.another.map.key -ne 'factory') {throw 'Map change closed Quests'}
 if ($states.all.panelHits.title -notcontains 'Search quests or traders' -or $states.search.panelHits.title -notcontains 'Chumming' -or
     $states.search.panelHits.Count -ge $states.all.panelHits.Count) {throw 'Quest search failed'}
+if (!($states.routeQuests.panelHits.title -match '^Remove from route') -or
+    $states.routeBring.panelHits.title -notcontains 'Show stops') {throw 'Tabs of the route failed'}
 if ($states.route.panelHits.title -notcontains 'Stops' -or $states.exits.panelHits.title -notcontains 'Character this raid') {throw 'Quest tabs failed'}
 if ($states.floor.floor -ne 0 -or [Math]::Abs($states.rotated.camera.theta) -lt 0.1) {throw 'Floor or rotation failed'}
 if (@($states.squad.markers|Where-Object kind -EQ 'friend').Count -ne 2) {throw 'Squad markers missing'}
