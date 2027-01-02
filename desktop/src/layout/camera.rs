@@ -301,7 +301,7 @@ impl MapView {
         self.size
     }
 
-    /// The part of the view above a hint, which the map shines through.
+    /// The part of the view above a hint and the keys.
     pub(super) fn viewport(&self) -> Point {
         Point::new(
             self.size.x.max(1.),

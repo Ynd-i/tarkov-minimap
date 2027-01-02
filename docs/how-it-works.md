@@ -303,8 +303,9 @@ You are the cyan dot with the view cone. Choose an arrow under **Settings > UI >
 When a raid starts the window opens and locks itself, so that your clicks go to the game. It unlocks
 after the raid, even if the minimap was closed before the end. A lock you set outside a raid stays. You
 can turn the automatic lock off under **Settings > Preferences > Startup**.
-While locked in a raid the window shows only the map. For exits near the edge or out of view,
-green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
+While locked in a raid the window shows only the map and, below it, a line with the most useful keys.
+It shows as many as fit and only those that work. Turn it off with **Settings > UI > Hotkeys > Show keys
+while locked**. For exits near the edge or out of view, green arrows show the game's exit number and distance in metres ("EX2 242"). Farther inside the
 window, "EX2" appears beside the dot. To see the exit's name in both places instead, choose it under
 **Settings > UI > Labels > Show exits by**. Arrows shorten long names, and an exit whose name finds no
 room shows its number. A hollow arrow means you need something, such as money

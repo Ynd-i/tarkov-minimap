@@ -1373,6 +1373,7 @@ fn unnumbered_exit_strip_prefers_unconditional_nearest_and_adapts_to_space() {
 fn clock_and_position_fix_obey_boundary_times_and_compact_lock() {
     let mut s = state();
     s["settings"]["locked"] = json!(true);
+    s["settings"]["show"]["keys"] = json!(false);
     let mut v = view(&s, 340., 372.);
     for (sec, age, color, fix) in [
         (0, "0s ago", PMC, ""),
@@ -1437,6 +1438,7 @@ fn hint_priority_loading_unknown_map_manual_browse_and_shot_failure() {
     s["map"]["detectedKey"] = Value::Null;
     s["bundle"]["extracts"] = json!([exit("a", "Gate", 30., 20.)]);
     s["settings"]["locked"] = json!(true);
+    s["settings"]["show"]["keys"] = json!(false);
     let mut v = view(&s, 240., 240.);
     let f = frame(&mut v, NOW);
     assert!(f.hud.waiting_for_map);
@@ -1680,6 +1682,7 @@ const CROWDED_EXITS: usize = 22;
 fn crowded() -> Value {
     let mut s = state();
     s["settings"]["locked"] = json!(true);
+    s["settings"]["show"]["keys"] = json!(false);
     s["settings"]["compact"] = json!(false);
     s["player"]["r"] = json!(45);
     s["player"]["t"] = json!(NOW - 100000);
@@ -1763,6 +1766,7 @@ fn crowded_tags_use_free_interior_slots_and_clear_controls_even_while_panning() 
 fn hidden_by_floor_or_lock_controls_migrates_to_an_arrow_until_controls_hide() {
     let mut s = state();
     s["settings"]["locked"] = json!(true);
+    s["settings"]["show"]["keys"] = json!(false);
     s["settings"]["compact"] = json!(false);
     s["bundle"]["extracts"] = json!([exit("a", "A", -80., -80.), exit("b", "B", 80., -83.)]);
     s["raid"]["numbers"] = json!({"a":1,"b":2});
@@ -2691,4 +2695,109 @@ fn the_look_leaves_out_a_stop_where_the_player_has_been() {
         v.show_next(PRESS + 1000);
         assert_eq!(v.pin(), Some(next));
     }
+}
+
+fn key_state() -> Value {
+    let mut s = state();
+    s["settings"]["locked"] = true.into();
+    s["settings"]["hotkeys"] = crate::profile::defaults()["hotkeys"].clone();
+    for (action, _) in s["settings"]["hotkeys"].clone().as_object().unwrap() {
+        s["status"]["hotkeys"][action] = "ok".into();
+    }
+    s
+}
+
+/// The texts of the line with the keys, and where they are.
+fn key_line(f: &Frame, size: Point) -> Vec<(String, Rect)> {
+    let line = Rect::new(0., size.y - 16., size.x, size.y);
+    f.paint
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text { rect, text, .. } if line.contains(rect.center()) => {
+                Some((text.clone(), *rect))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn keys_shown(s: &Value, w: f64) -> String {
+    let size = Point::new(w, 372.);
+    let mut v = view(s, size.x, size.y);
+    let line = key_line(&frame(&mut v, NOW), size);
+    for (_, r) in &line {
+        assert!(r.x0 >= 0. && r.x1 <= w, "{line:?}");
+    }
+    for pair in line.windows(2) {
+        assert!(pair[0].1.x1 <= pair[1].1.x0, "{line:?}");
+    }
+    let texts: Vec<_> = line.into_iter().map(|(text, _)| text).collect();
+    texts.join(" ")
+}
+
+#[test]
+fn the_locked_map_names_its_most_useful_keys_as_far_as_they_fit() {
+    let mut s = key_state();
+    for compact in [true, false] {
+        s["settings"]["compact"] = compact.into();
+        let most = "Alt+J next stop Ctrl+Alt+↑/↓ zoom";
+        assert_eq!(keys_shown(&s, 200.), most);
+        let most = format!("{most} Ctrl+Alt+L unlock");
+        assert_eq!(keys_shown(&s, 340.), most);
+        let all = format!("{most} Ctrl+Alt+K done Ctrl+Alt+M hide");
+        assert_eq!(keys_shown(&s, 700.), all);
+    }
+    // Only keys that work, as the player set them.
+    s["status"]["hotkeys"]["nextTarget"] = "failed".into();
+    s["settings"]["hotkeys"]["lock"] = "F8".into();
+    s["settings"]["hotkeys"]["zoomIn"] = "numadd".into();
+    assert_eq!(
+        keys_shown(&s, 340.),
+        "Ctrl+Alt+↓ zoom out numadd zoom in F8 unlock Ctrl+Alt+K done"
+    );
+    s["settings"]["hotkeys"]["zoomIn"] = "".into();
+    assert_eq!(keys_shown(&s, 200.), "Ctrl+Alt+↓ zoom out F8 unlock");
+}
+
+#[test]
+fn a_lock_without_a_key_still_says_how_to_unlock() {
+    let mut s = key_state();
+    s["settings"]["compact"] = false.into();
+    let tray = |s: &Value| text_shown(&frame(&mut view(s, 340., 372.), NOW), "tray icon");
+    assert!(!tray(&s));
+    s["status"]["hotkeys"]["lock"] = "failed".into();
+    assert!(tray(&s));
+}
+
+#[test]
+fn the_keys_take_no_room_when_they_are_not_needed() {
+    let height = |s: &Value| {
+        let mut v = view(s, 340., 372.);
+        frame(&mut v, NOW).camera.unwrap().height
+    };
+    let mut s = key_state();
+    assert_eq!(height(&s), 372. - 16.);
+    s["settings"]["show"]["keys"] = false.into();
+    assert_eq!(height(&s), 372.);
+    s["settings"]["show"]["keys"] = true.into();
+    s["settings"]["locked"] = false.into();
+    assert_eq!(height(&s), 372.);
+    s["settings"]["locked"] = true.into();
+    s["status"]["hotkeys"] = json!({});
+    assert_eq!(height(&s), 372.);
+}
+
+#[test]
+fn a_hint_stays_above_the_keys_and_the_map_above_both() {
+    let mut s = key_state();
+    s["player"] = Value::Null;
+    s["bundle"]["extracts"] = json!([exit("a", "Bridge", -50., 20.)]);
+    let size = Point::new(340., 372.);
+    let mut v = view(&s, size.x, size.y);
+    let f = frame(&mut v, NOW);
+    assert!(!f.hud.hint.is_empty());
+    let hint = f.hud.panels[0];
+    assert_eq!(hint.y1, size.y - 16.);
+    assert_eq!(hint.y0, f.camera.unwrap().height);
+    assert!(!key_line(&f, size).is_empty());
 }

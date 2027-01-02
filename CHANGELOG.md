@@ -86,6 +86,12 @@
   building. Press again during that time for the one after. Route stops come first, in order.
 - The key was `Ctrl+Alt+N` before. A key you chose yourself stays.
 
+**The keys at the bottom of the locked map**
+
+- A small line below the locked map shows the most useful keys: next stop, zoom and unlock. A wider window also
+  shows the ones to tick off a step and to hide the map. If you change a key, the line changes too.
+- Turn it off with **Settings > UI > Hotkeys > Show keys while locked**.
+
 ## 0.3.0
 
 **A map that stays sharp**

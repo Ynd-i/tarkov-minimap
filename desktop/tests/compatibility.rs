@@ -374,7 +374,7 @@ fn log_to_session_to_saved_profile() {
             }
         }
         for (key, value) in &want {
-            // The recording covers the settings and hotkeys that existed at the time.
+            // The recording covers the settings, switches and hotkeys that existed at the time.
             if let ("settings", Some(settings)) = (key.as_str(), value.as_object()) {
                 for (id, value) in settings {
                     let now = &state[key][id];
@@ -387,6 +387,10 @@ fn log_to_session_to_saved_profile() {
                                 value
                             };
                             assert_eq!(&now[action], value, "{name}: hotkeys.{action}");
+                        }
+                    } else if let ("show", Some(switches)) = (id.as_str(), value.as_object()) {
+                        for (switch, value) in switches {
+                            assert_eq!(&now[switch], value, "{name}: show.{switch}");
                         }
                     } else {
                         assert_eq!(now, value, "{name}: settings.{id}");
