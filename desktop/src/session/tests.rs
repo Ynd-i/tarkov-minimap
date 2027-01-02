@@ -734,3 +734,63 @@ fn beacon_entry_is_diagnostic_only_during_the_current_raid() {
         );
     });
 }
+
+/// A quest with a place to visit and an item to find.
+fn with_quest(s: &mut Session) {
+    let dir = s.profile.root.join("mapdata");
+    let mut data = profile::read_json(&dir.join("dataset_regular.json")).unwrap();
+    data["tasks"][0]["objectives"] = json!([
+        {"id":"v","type":"visit","text":"Visit","zones":[{"map":"m","x":20,"z":-40}]},
+        {"id":"i","type":"findQuestItem","text":"Item","locs":[{"map":"m","pts":[[90,4,-40]]}]}
+    ]);
+    profile::write_json(&dir.join("dataset_regular.json"), &data).unwrap();
+    s.data = DataStore::load(dir, "en");
+}
+
+#[test]
+fn only_a_pmc_raid_ticks_quests() {
+    exercise("scav-quests", |s| {
+        with_quest(s);
+        for (raid, last, side, ticked) in [(1, 'd', "scav", false), (2, 'c', "pmc", true)] {
+            let t = raid * 100_000;
+            let base = "990022bb00ff11223344aac";
+            for ev in [
+                json!({"kind":"selected","profile":format!("{base}c"),"t":t}),
+                json!({"kind":"quest","type":"started","id":"t","t":t}),
+                json!({"kind":"scene","scene":"maps/customs_preset.bundle","t":t}),
+                json!({"kind":"location","nameId":"bigmap","profile":format!("{base}{last}"),"t":t}),
+                json!({"kind":"start","t":t}),
+            ] {
+                s.event(ev, t);
+            }
+            assert_eq!(s.raid.side(), side);
+            s.photo(photo(t + 20_000, 20.), false, t + 20_000);
+            assert_eq!(s.profile.quests["auto"]["Regular"]["v"].is_object(), ticked);
+            s.event(json!({"kind":"end","t":t + 30_000}), t + 30_000);
+        }
+    });
+}
+
+#[test]
+fn guessed_places_last_for_one_raid_also_across_a_restart() {
+    exercise("guesses", |s| {
+        with_quest(s);
+        let guess = |t: i64| json!({"Regular":{"i":{"keys":["90:-40"],"t":t}}});
+        let saved = |s: &Session| {
+            profile::read_json(&s.profile.root.join("quests.json")).unwrap()["checked"].clone()
+        };
+        // The raid starts while the minimap runs.
+        let (start, before) = (history().pop().unwrap(), &history()[..3]);
+        s.replay(before.to_vec(), 9500);
+        s.profile.quests["checked"] = guess(4000);
+        s.event(start, 10_000);
+        assert_eq!(saved(s), json!({"Regular":{}}));
+        // The minimap starts during the raid, which may be a later one.
+        for (t, kept) in [(4000, json!({"Regular":{}})), (11_000, guess(11_000))] {
+            s.profile.quests["checked"] = guess(t);
+            s.save_quests();
+            s.replay(history(), 14_500);
+            assert_eq!(saved(s), kept);
+        }
+    });
+}

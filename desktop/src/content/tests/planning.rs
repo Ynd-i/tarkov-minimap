@@ -362,7 +362,16 @@ fn parts_can_be_counted_and_a_finished_step_reopened_in_a_new_raid() {
     assert_eq!(p["tally"], json!({"mark":1}));
     assert_eq!(p["elsewhere"]["a"][0]["id"], "give");
     assert_eq!(p["elsewhere"]["a"][0]["count"], 2);
-    edit(&mut q, &mut user, "objective-step", "mark", Value::Null);
+    // Another click on a place that already counts changes nothing.
+    for counts in [true, false] {
+        let place = json!("100:0");
+        assert_eq!(
+            edit(&mut q, &mut user, "objective-step", "mark", place),
+            counts
+        );
+        let p = q.payload(&data, &mut user, "Regular", "customs");
+        assert_eq!(p["tally"], json!({"mark":2}));
+    }
     edit(&mut q, &mut user, "objective-step", "mark", Value::Null);
     assert!(!edit(
         &mut q,

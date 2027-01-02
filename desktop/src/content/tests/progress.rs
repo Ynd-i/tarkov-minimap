@@ -53,7 +53,7 @@ fn visits_use_depth_height_and_trusted_samples() {
 }
 
 #[test]
-fn unknown_plant_duration_checks_only_and_verified_duration_spans_multiple_legs() {
+fn standing_as_long_as_planting_takes_only_checks_the_place() {
     for kind in ["plantItem", "plantQuestItem"] {
         let objs = json!([
             {"id":"known","type":kind,"points":[zone(0,0,1.5,0.0)],"plantTime":30},
@@ -66,7 +66,7 @@ fn unknown_plant_duration_checks_only_and_verified_duration_spans_multiple_legs(
         assert_eq!(
             evidence(&mut p, &objs, &still(0.5, 0.0, 20_000, 30_000)),
             [
-                ("known".into(), Evidence::Planted, 30_000),
+                ("known".into(), Evidence::Checked("0:0".into()), 30_000),
                 ("missing".into(), Evidence::Checked("0:0".into()), 30_000)
             ]
         );
@@ -94,7 +94,7 @@ fn movement_unwatched_keys_and_large_errors_break_standing_time() {
     assert!(evidence(&mut p, &objs, &still(0.5, 0.0, 30_000, 40_000)).is_empty());
     assert_eq!(
         evidence(&mut p, &objs, &still(0.5, 0.0, 40_000, 51_000)),
-        [("p".into(), Evidence::Planted, 51_000)]
+        [("p".into(), Evidence::Checked("0:0".into()), 51_000)]
     );
     for (field, val) in [("watched", json!(false)), ("err", json!(2.0))] {
         let mut input = still(0.0, 0.0, 51_000, 111_000);

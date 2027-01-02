@@ -187,7 +187,8 @@ impl Paint {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Action {
-    Pin(String),
+    /// The objective, and its place if a right-click ticks off only that.
+    Pin(String, Option<String>),
     /// Tick off this objective, or one part of it at the given place.
     Done(String, Option<String>),
     Exit(String),

@@ -295,7 +295,8 @@ impl Ui<'_> {
     fn objective(&mut self, obj: &Value, done: bool, player: Option<Point>) {
         let id = text(&obj["id"]);
         let how = text(&self.state["quests"]["auto"][id]);
-        let maybe = !done && !array(&self.state["quests"]["checked"][id]).is_empty();
+        let [checked, own] = ["checked", "own"].map(|k| array(&self.state["quests"][k][id]));
+        let maybe = !done && checked.iter().any(|place| !own.contains(place));
         let points = array(&obj["points"]);
         let maps = array(&obj["maps"]);
         let mut meta = if !maps.is_empty() {
@@ -426,7 +427,7 @@ impl Ui<'_> {
             );
             self.tip(
                 field,
-                "Time to place this item in seconds (1–600). Leave blank to confirm by hand.",
+                "How many seconds it takes to stash this item (1–600). Then it says probably, and you tick it.",
             );
         }
         let m = if wrap_meta {
@@ -486,21 +487,22 @@ impl Ui<'_> {
     /// One chip for each place, to cross off those already searched.
     fn places(&mut self, id: &str, title: &str, points: &[Value], player: Option<Point>) {
         const SHOWN: usize = 12;
-        let checked = ids(&self.state["quests"]["checked"][id]);
+        let [checked, own] = ["checked", "own"].map(|k| ids(&self.state["quests"][k][id]));
         let mut x = self.x;
         let mut line = self.row(24.);
         for (i, point) in points.iter().take(SHOWN).enumerate() {
             let Some(key) = place_key(point) else {
                 continue;
             };
-            let on = checked.contains(key.as_str());
+            let on = own.contains(key.as_str());
+            let maybe = !on && checked.contains(key.as_str());
             let mut name = if player.is_some() {
                 meters(distance(std::slice::from_ref(point), player))
             } else {
                 format!("#{}", i + 1)
             };
-            if on {
-                name.insert_str(0, "✓ ");
+            if on || maybe {
+                name.insert_str(0, if on { "✓ " } else { "? " });
             }
             let w = (self.measure(&name, META) + 16.).min(self.width());
             if x + w > self.right && x > self.x {
@@ -517,6 +519,8 @@ impl Ui<'_> {
                 r,
                 if on {
                     "Already checked. Click to bring this place back."
+                } else if maybe {
+                    "You were here, but that does not prove it. Click to cross off this place."
                 } else {
                     "Nothing here or already done? Click to cross off this place only."
                 },

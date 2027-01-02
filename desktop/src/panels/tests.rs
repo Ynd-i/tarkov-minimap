@@ -1805,7 +1805,19 @@ fn every_step_can_be_ticked_counted_and_reopened_from_the_lists() {
     s["quests"]["elsewhere"] =
         json!({"near":[{"id":"hand","text":"Hand it over","count":1,"maps":["Village"]}]});
     let mut m = panel(Panel::Quests);
+    // A guess is confirmed with one click, and a place crossed off comes back.
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("? 5 m"));
+    assert_eq!(
+        click(&mut m, &s, "Place 1 · Plant the marker"),
+        command(
+            "placeChecked",
+            json!(["near-leg", {"place":"3:4","on":true}])
+        )
+    );
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("probably"));
+    s["quests"]["own"] = json!({"near-leg":["3:4"]});
     let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(!body.contains("probably"));
     for word in ["1 / 3", "✓ 5 m", "50 m", "Hand it over", "Village"] {
         assert!(body.contains(word), "{word} missing from {body}");
     }

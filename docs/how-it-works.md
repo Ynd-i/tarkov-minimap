@@ -49,7 +49,9 @@ your position is estimated between screenshots and where that goes wrong.
   All of them are in `accuracy.jsonl`.
 - **Current map, PvP / PvE / season, PMC or Scav raid, raid start and end, your quests**: read from the
   game's own text logs (`<game folder>\Logs`). Quests you accept or finish in game appear and
-  disappear by themselves; no account or tracker website is needed.
+  disappear by themselves; no account or tracker website is needed. The log doesn't mention a wipe. The minimap
+  assumes one when you accept a quest again that you had finished. It then clears your quest progress in that
+  mode (PvP, PvE or season). Until then, switch off quests you no longer have under **Quests**.
 - **Exits for your character and spawn.** The minimap uses game logs to identify your PMC or
   Scav. If it cannot tell, both sets stay visible. You can correct the character for this raid
   under **Quests > Exits > Character this raid**. The next raid starts on Auto.
@@ -82,13 +84,14 @@ your position is estimated between screenshots and where that goes wrong.
   exits such as co-op and secret exits or turn off reading the list in **Settings > Map > Exits**.
 - **Quest requirements done during the raid**: the game logs when a whole quest is finished, not
   when one requirement is. The minimap ticks a requirement itself when a screenshot shows you
-  inside a "go there" zone, when the corrected path between two screenshots clearly crossed it, or
-  when you stood still inside a "plant / stash" zone for as long as the planting takes
-  (`data\plant-times.json`). Waiting beside a spot that needs an MS2000 marker or a signal jammer does not
-  tick it, because the minimap can't see whether you used one. After you place the marker,
-  right-click its place on the map or tick the requirement under Quests. Until then the requirement
-  stays open. Stopping at the place of a quest item only fades that place on the map ("probably"),
-  because picking it up cannot be seen. Kills, hand-overs and found-in-raid items are never guessed.
+  inside a "go there" zone, or when the corrected path between two screenshots clearly crossed it.
+  Otherwise it only says "probably": where you may have been inside such a zone, where you stopped at a quest
+  item, and where you stood still inside a "plant / stash" zone for as long as the planting takes
+  (`data\plant-times.json`). It can't see whether you picked up or stashed anything, so the requirement stays
+  open until you tick it. These guesses end when your next raid starts. Waiting beside a spot that needs an
+  MS2000 marker or a signal jammer does nothing. After you place the marker, right-click its place on the map
+  or tick the requirement under Quests. Kills, hand-overs and found-in-raid items are never guessed, and
+  nothing is ticked or guessed while you play as a Scav.
   A wrong tick is undone by clicking it under Quests. You can count these yourself:
   `Ctrl+Alt+K` adds one to the objective you are at, and the lists have − and +.
 - **The quest route** (`desktop/src/content/route`): every open requirement with a place becomes a stop; places within

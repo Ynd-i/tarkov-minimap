@@ -35,6 +35,14 @@
 
 **Fixes**
 
+- Waiting where you have to stash something no longer ticks it off, because the minimap can't see whether you did
+  it. The step says **probably**, and you tick it yourself, for example with `Ctrl+Alt+K`. Steps that were ticked
+  this way before stay ticked and are marked **auto**. Untick any that are wrong.
+- If the game reports an active quest as accepted once more, only this quest starts over. Before, you lost the
+  progress of all your quests in that mode.
+- Scav raids no longer tick off steps of your PMC quests.
+- A place that the minimap marked as **probably** searched is open again in your next raid. The places you crossed
+  off yourself stay crossed off. Under **Quests**, a **?** now marks a place that is only a guess.
 - New quests no longer stay hidden in PvE and PvP while tarkov.dev lists them only for the season, such as
   No One Walks Away from This Business.
 - The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and

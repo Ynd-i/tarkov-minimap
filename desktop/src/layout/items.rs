@@ -261,7 +261,7 @@ impl Item {
             } else {
                 "Click: set as destination · Right-click: done"
             };
-            action = Action::Pin(q.objective.clone());
+            action = Action::Pin(q.objective.clone(), self.part());
         } else if let Some(exit) = self.exit.as_ref().filter(|e| e.can_hide) {
             tip = "Right-click to hide this exit for the raid";
             action = Action::Exit(exit.id.clone());
@@ -617,13 +617,12 @@ impl Contents {
                 if done.contains(id) {
                     continue;
                 }
-                let checked = array(&quests["checked"][id]);
+                // Someone who has just stashed an item still has to tick it, so a
+                // guess must not take its place off the card and the hotkey.
+                let stash = matches!(text(&obj["type"]), "plantItem" | "plantQuestItem");
+                let checked = array(&quests[if stash { "own" } else { "checked" }][id]);
                 let points = array(&obj["points"]);
-                let what = if on_route {
-                    Rc::new(brief(task, obj, quests, route))
-                } else {
-                    Rc::default()
-                };
+                let what = Rc::new(brief(task, obj, quests, route));
                 for (i, point) in points.iter().enumerate() {
                     let Some(place) = Place::read(point) else {
                         continue;
