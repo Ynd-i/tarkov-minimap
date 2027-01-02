@@ -324,7 +324,7 @@ impl Quests {
         self.progress.reset();
     }
 
-    // The shell passes only legs from a live raid with automatic quests enabled.
+    // The shell passes only legs from a live PMC raid with automatic quests enabled.
     // None means no persisted change. An empty note is a newly checked place.
     pub fn on_leg(
         &mut self,

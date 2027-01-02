@@ -438,7 +438,8 @@ impl Session {
             }
             pack["pending"] = false.into();
         }
-        if self.profile.settings["autoQuests"] != false {
+        // The quests belong to the PMC. A Scav can't do anything for them.
+        if self.profile.settings["autoQuests"] != false && self.raid.side() != "scav" {
             let mode = self.mode().to_owned();
             if let Some(note) = self.quests.on_leg(
                 &self.data,
