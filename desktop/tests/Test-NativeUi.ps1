@@ -16,24 +16,24 @@ Copy-Item -Recurse -LiteralPath "$root\data\mapdata" -Destination "$dir\data"
 $steps=@'
 [
   {"type":"capture","name":"opening"},
-  {"type":"click","x":31,"y":15},
+  {"type":"click","x":40,"y":22},
   {"type":"capture","name":"menu"},
   {"type":"key","vk":27},
-  {"type":"click","x":272,"y":15},
+  {"type":"click","x":318,"y":87},
   {"type":"capture","name":"preferences"},
-  {"type":"click","x":310,"y":116},
+  {"type":"click","x":310,"y":93},
   {"type":"capture","name":"overview"},
   {"type":"key","vk":187},
   {"type":"capture","name":"panelZoom"},
   {"type":"key","vk":189},
-  {"type":"click","x":43,"y":186},
+  {"type":"click","x":70,"y":123},
   {"type":"key","vk":187},
   {"type":"capture","name":"manual"},
-  {"type":"click","x":272,"y":15},
-  {"type":"click","x":43,"y":186},
+  {"type":"click","x":318,"y":87},
+  {"type":"click","x":70,"y":123},
   {"type":"capture","name":"fitted"},
-  {"type":"key","vk":13},
-  {"type":"click","x":310,"y":116},
+  {"type":"click","x":318,"y":87},
+  {"type":"click","x":310,"y":93},
   {"type":"key","vk":27},
   {"type":"key","vk":13},
   {"type":"key","vk":39},
@@ -41,34 +41,34 @@ $steps=@'
   {"type":"key","vk":39},
   {"type":"capture","name":"settings"},
   {"type":"key","vk":9,"ctrl":true},
-  {"type":"click","x":120,"y":152},
-  {"type":"wheel","x":200,"y":158,"delta":300},
+  {"type":"click","x":120,"y":145},
+  {"type":"wheel","x":200,"y":158,"delta":450},
   {"type":"capture","name":"facing"},
   {"type":"key","vk":27},
   {"type":"command","name":"questActive","args":["5b4795fb86f7745876267770",true]},
   {"type":"capture","name":"active"},
-  {"type":"click","x":172,"y":15},
+  {"type":"click","x":318,"y":58},
   {"type":"capture","name":"quests"},
-  {"type":"click","x":31,"y":15},
+  {"type":"click","x":100,"y":57},
   {"type":"capture","name":"chooser"},
-  {"type":"click","x":72,"y":151},
+  {"type":"click","x":72,"y":168},
   {"type":"capture","name":"another"},
   {"type":"command","name":"selectMap","args":[null]},
-  {"type":"click","x":109,"y":44},
+  {"type":"click","x":126,"y":18},
   {"type":"capture","name":"all"},
   {"type":"key","vk":70,"ctrl":true},
   {"type":"text","value":"Chumming"},
   {"type":"capture","name":"search"},
   {"type":"key","vk":27},
-  {"type":"click","x":176,"y":44},
+  {"type":"click","x":190,"y":18},
   {"type":"capture","name":"route"},
-  {"type":"click","x":226,"y":44},
+  {"type":"click","x":240,"y":18},
   {"type":"capture","name":"exits"},
   {"type":"key","vk":27},
   {"type":"command","name":"setFloor","args":[0,false]},
   {"type":"capture","name":"floor"},
   {"type":"command","name":"setFloor","args":[-1,true]},
-  {"type":"click","x":222,"y":15},
+  {"type":"click","x":318,"y":321},
   {"type":"capture","name":"rotated"},
   {"type":"friends","value":[
     {"id":"A","name":"Anna","x":198,"y":4,"z":-35,"r":3,"map":"customs","yaw":140,"inRaid":true},
@@ -92,9 +92,10 @@ $steps=@'
   {"type":"command","name":"routeHere","args":[]},
   {"type":"photo","file":"2026-12-30[10-19]_170.8, 4, 172_0, 0, 0, 1_0.png"},
   {"type":"capture","name":"near"},
-  {"type":"click","x":272,"y":15},
+  {"type":"click","x":318,"y":87},
   {"type":"capture","name":"nearSettings"},
-  {"type":"click","x":172,"y":15},
+  {"type":"key","vk":27},
+  {"type":"click","x":318,"y":58},
   {"type":"capture","name":"nearQuests"},
   {"type":"key","vk":27,"wait":12050}
 ]
@@ -154,8 +155,8 @@ foreach ($name in 'near','nearSettings','nearQuests','final') {
     } finally { $image.Dispose() }
 }
 
-# A 240 px window leaves 190 px for the map. Render both ends of the
-# compact marker scale with the normal drawing and keyboard zoom paths.
+# Render both ends of the marker scale in the smallest window with the normal
+# drawing and keyboard zoom paths.
 $small=Join-Path $dir 'small'
 New-Item -ItemType Directory -Path $small | Out-Null
 Copy-Item -Recurse -LiteralPath "$root\data\mapdata" -Destination $small
@@ -171,8 +172,8 @@ if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) {throw 'Compact-wi
 foreach ($name in 'smallFar','smallNear') {
     $s=[IO.File]::ReadAllText("$dir\$name.json")|ConvertFrom-Json
     $icon=($s.markers|Where-Object id -EQ 'player').icon
-    $expected=if ($name -eq 'smallFar') {15.4*0.6} else {15.4}
-    if (!$s.ready -or $s.errors.Count -or $s.camera.width -ne 240 -or $s.camera.height -ne 190 -or
+    $expected=if ($name -eq 'smallFar') {15.4*0.68} else {15.4}
+    if (!$s.ready -or $s.errors.Count -or $s.camera.width -ne 240 -or $s.camera.height -ne 240 -or
         [math]::Abs($icon.x1-$icon.x0-$expected) -gt 0.0001 -or
         (Get-Item "$dir\$name.png").Length -lt 1000) {throw "Unexpected player size in $name"}
     $states[$name]=$s
