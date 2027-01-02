@@ -25,7 +25,7 @@ pub use exits::route_exits;
 #[cfg(test)]
 pub use floorplan::save_drawn;
 pub use floorplan::{compose, has_ways, update_plan};
-pub use guide::{hazards, Answer, Errand, Paths};
+pub use guide::{conditions, Answer, Errand, Paths};
 pub use quests::{forget_guesses, route_here, unpack_used, Quests, RouteContext};
 pub(crate) use storeys::{Building, Buildings};
 

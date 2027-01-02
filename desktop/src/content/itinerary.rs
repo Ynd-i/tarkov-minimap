@@ -7,7 +7,7 @@ use super::{
     dataset::item_ids,
     entries, fields,
     floorplan::has_ways,
-    guide::{hazards, ids, Errand, Trip},
+    guide::{conditions, ids, Errand, Trip},
     maps::labels,
     quests::{done_ids, passed, route_trader, tally},
     route::{bring_list, open, plan_route, set_exit, Wish},
@@ -73,7 +73,7 @@ impl Quests {
             return None;
         }
         let def = data.def(key)?;
-        let avoid = hazards(rules, &user["packed"]);
+        let conditions = conditions(rules, &user["packed"]);
         let s = self.selection(data, user, mode);
         let tasks = data.map_quests(mode, key, &Value::Null, Some(&s.active));
         let mut start = ctx.raid["from"].clone();
@@ -91,7 +91,7 @@ impl Quests {
         Some(Errand::new(
             data.cache_dir.clone(),
             def.clone(),
-            avoid,
+            conditions,
             trip,
         ))
     }

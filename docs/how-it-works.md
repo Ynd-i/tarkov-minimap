@@ -102,8 +102,8 @@ your position is estimated between screenshots and where that goes wrong.
 - **The quest route** (`desktop/src/content/route`): every open requirement with a place becomes a stop. The order is
   the shortest way from the first position of the raid (take a screenshot right after you spawn) through all stops
   to one of your exits. The way is measured [on foot](#the-way-on-foot) where the walls of the map are known:
-  places within a 20 m walk share a stop, and the order is exact up to twelve stops. Otherwise it is measured in
-  straight lines: places within 75 m share a stop, and the order is exact up to ten. Beyond that it is a close
+  places within a 20 m walk share a stop, and the order is exact up to twelve stops. A quest can then need a longer
+  detour than it seems, and be left out. Otherwise it is measured in straight lines: places within 75 m share a stop, and the order is exact up to ten. Beyond that it is a close
   approximation. Quests of tier S
   (0.75 standing or more) and A (0.25, or 65 000 experience) always make the route; B joins when it adds at
   most 200 m, C at most 100 m. With a trader chosen, all quests that belong to them or raise their standing
@@ -179,20 +179,27 @@ respects the selected minimum interval. See the warning under Automatic screensh
 ### The way on foot
 
 When the minimap draws a map from your [local walls](local-walls.md), it also notes every place one can walk to
-from open ground, on all floors, in cells of 0.5 to 0.75 m. The route is a shortest way through these cells
+from open ground, on all floors, in cells of 0.5 to 0.9 m. The route is a shortest way through these cells
 (`desktop/src/tracking/floorplan/ways.rs`), planned in the background. Until it is found, usually a few seconds
 after your first screenshot, you see straight lines.
 
-- **Walls** are the ones that hold your marker, and gaps narrower than 0.5 m are closed. Obstacles below 1.7 m can
-  be climbed, and steps of up to 1 m, but each counts as 10 m. So the way only goes over them if that saves more.
+- **Walls** are everything in the game's files that is in the way 1.7 m above the place where you stand, also on a
+  bridge or a landing. Gaps narrower than 0.5 m are closed. What is only in the way 0.9 m above it can be climbed,
+  and so can steps of up to 1 m, but each counts as 10 m. So the way only goes over them if that saves more.
 - **Minefields, sniper zones and other dangers** come from tarkov.dev. Each cell in them counts as 60 m more, so the
   way only enters to reach a quest or an exit that lies inside.
 - **Locked doors** also come from tarkov.dev. They count as several hundred metres, unless you ticked off the key
   under **Quests > Route > To bring**. All other doors count as open, as the game's files don't tell which are not.
+  Large gates that are shut in these files count as walls.
 - **If you leave the way** by more than 12 m, plus how uncertain your position is, the minimap looks for a new one
   from where you are. The order of the stops stays. **Plan again from here** also chooses a new order.
 - **Another choice of exits,** for example after the game's list was read, plans the route again.
-- A place without a way, such as one behind a wall that is open in the game, gets a straight line.
+- **If nobody gets to a place,** such as the middle of an exit beyond the border or the top of a truck, the way ends
+  at the nearest place up to 40 m away, and a straight line leads on. Only without one is all of it a straight line.
+
+On the 14 maps of game 1.4.0.1.49629, all PMC starts, all 772 quest places and all but one of 150 exits have a way. The
+exception is Pinewood Basement on Ground Zero. 360 km of these ways were compared with the walls that hold your
+marker. They cross 30 tall ones that are no doors, by 0.8 m at most.
 
 The minutes at the top of a locked map assume your measured normal speed without a break.
 

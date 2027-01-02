@@ -180,7 +180,7 @@ enum Job {
 pub struct Errand {
     cache: PathBuf,
     def: Value,
-    avoid: Value,
+    conditions: Value,
     job: Job,
 }
 
@@ -196,7 +196,7 @@ pub struct Paths(Mutex<Option<(Value, Arc<Ways>)>>);
 
 impl Paths {
     fn open(&self, errand: &Errand) -> Option<Arc<Ways>> {
-        let id = json!([errand.cache, errand.def["key"], errand.avoid]);
+        let id = json!([errand.cache, errand.def["key"], errand.conditions]);
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, ways)) = kept.as_ref().filter(|(known, _)| *known == id) {
             return Some(ways.clone());
@@ -204,7 +204,7 @@ impl Paths {
         // Not both at once. Each takes some 30 MB.
         *kept = None;
         let mut ways = load_ways(&errand.cache, &errand.def)?;
-        avoid(&mut ways, &errand.avoid);
+        prepare(&mut ways, &errand.conditions);
         let ways = Arc::new(ways);
         *kept = Some((id, ways.clone()));
         Some(ways)
@@ -219,12 +219,12 @@ impl Paths {
 }
 
 impl Errand {
-    pub(super) fn new(cache: PathBuf, def: Value, avoid: Value, trip: Trip) -> Self {
+    pub(super) fn new(cache: PathBuf, def: Value, conditions: Value, trip: Trip) -> Self {
         let job = Job::Route(Box::new(trip));
         Self {
             cache,
             def,
-            avoid,
+            conditions,
             job,
         }
     }
@@ -248,7 +248,7 @@ impl Errand {
     pub fn leg(
         cache: &Path,
         def: &Value,
-        avoid: impl FnOnce() -> Value,
+        conditions: impl FnOnce() -> Value,
         [route, player, known]: [&Value; 3],
     ) -> Option<Self> {
         let goal = goal(route)?;
@@ -268,7 +268,7 @@ impl Errand {
         Some(Self {
             cache: cache.to_owned(),
             def: def.clone(),
-            avoid: avoid(),
+            conditions: conditions(),
             job: Job::Leg {
                 from: spot(at, player),
                 to: spot(to, goal),
@@ -300,19 +300,25 @@ fn beside(way: &[Xz], p: Xz) -> f64 {
     parts.fold(p.distance(way[0]), f64::min)
 }
 
-/// What to keep away from: danger zones, and locked doors without the key.
-pub fn hazards(rules: &Value, packed: &Value) -> Value {
+/// What a search has to know of a map besides its walls: where players start,
+/// danger zones, and locked doors without the key.
+pub fn conditions(rules: &Value, packed: &Value) -> Value {
     let keys: Vec<_> = super::entries(packed)
         .filter_map(|(key, _)| key.strip_prefix("k:"))
         .flat_map(|ids| ids.split(','))
         .collect();
     let locks = array(&rules["locks"]).iter();
     let locks: Vec<_> = locks.filter(|l| !keys.contains(&text(&l["key"]))).collect();
-    json!({"hazards":rules["hazards"],"locks":locks})
+    json!({"spawns":rules["spawns"],"hazards":rules["hazards"],"locks":locks})
 }
 
-fn avoid(ways: &mut Ways, avoid: &Value) {
-    for zone in array(&avoid["hazards"]) {
+fn prepare(ways: &mut Ways, conditions: &Value) {
+    let spawns = array(&conditions["spawns"]).iter();
+    let spawns: Vec<_> = spawns
+        .filter_map(|s| Some(spot(Xz::point(s)?, s)))
+        .collect();
+    ways.settle(&spawns);
+    for zone in array(&conditions["hazards"]) {
         let area: Vec<_> = array(&zone["outline"])
             .iter()
             .filter_map(Xz::pair)
@@ -344,7 +350,7 @@ fn avoid(ways: &mut Ways, avoid: &Value) {
             y + 1.0 >= low && y <= high && inside(&area, Xz { x, z })
         });
     }
-    for lock in array(&avoid["locks"]) {
+    for lock in array(&conditions["locks"]) {
         if let Some(p) = Xz::point(lock) {
             ways.lock(spot(p, lock));
         }
@@ -476,7 +482,7 @@ mod tests {
             "locks":[{"x":30.5,"y":1,"z":10.5,"key":"k1"},{"x":31.5,"y":1,"z":10.5,"key":"k2"}]
         });
         let packed = json!({"k:k1,k9":1,"i:x":1});
-        let found = hazards(&rules, &packed);
+        let found = conditions(&rules, &packed);
         assert_eq!(array(&found["locks"]).len(), 1, "{found}");
         assert_eq!(found["locks"][0]["key"], "k2");
 
@@ -487,7 +493,7 @@ mod tests {
             way.iter().map(|p| p[1]).fold(0.0, f64::max)
         };
         assert!(highest(&ways) < 3.0);
-        avoid(&mut ways, &found);
+        prepare(&mut ways, &found);
         // Through the gap below the one that is higher up.
         assert!((15.0..18.0).contains(&highest(&ways)));
     }

@@ -1719,6 +1719,54 @@ fn a_way_leads_over_a_low_wall_only_if_that_is_shorter() {
 }
 
 #[test]
+fn a_way_goes_around_a_wall_on_a_deck_between_two_floors() {
+    // The deck is too low for the floor above and too high for the walls that are
+    // drawn for the ground.
+    let meshes = [
+        floor(0.0, -40.0, 40.0, -40.0, 40.0),
+        house([30.0, 39.0, 0.0, 3.0, 30.0, 39.0]),
+        steps([-18.0, -10.0, -4.0, 4.0], 0.0, 2.2),
+        cuboid([-10.0, 10.0, 2.0, 2.2, -4.0, 4.0]),
+        cuboid([0.0, 0.3, 2.2, 5.0, -4.0, 2.0]),
+    ];
+    let ways = ways(&meshes, &def());
+    let (from, to) = (spot(-8.0, 3.8, -3.0), spot(8.0, 3.8, -3.0));
+    let (_, line) = walk(&ways, from, to).unwrap();
+    assert!(crosses(&line, 0.15)[0] > 2.0, "{line:?}");
+}
+
+#[test]
+fn a_way_ends_as_near_as_the_players_get() {
+    // More land lies beyond the border than inside, and a truck is in the yard.
+    let rows = [
+        "..........#.....................",
+        "..........#.....................",
+        "....###...#.....................",
+        "....#.#...#.....................",
+        "....###...#.....................",
+        "..........#.....................",
+    ];
+    let mut ways = Ways::drawn(&rows, 1.0);
+    let (truck, border) = (spot(5.5, 1.0, 3.5), spot(13.5, 1.0, 1.5));
+    let at = |ways: &Ways, goal: Spot| {
+        let way = walk(ways, spot(1.5, 1.0, 1.5), goal);
+        way.map(|(_, line)| line.last().unwrap().to_owned())
+    };
+    assert_eq!(at(&ways, truck), None);
+    ways.settle(&[
+        spot(0.5, 1.0, 0.5),
+        spot(8.5, 1.0, 4.5),
+        spot(20.5, 1.0, 2.5),
+    ]);
+    assert!(at(&ways, truck).is_some_and(|[x, z]| (x - 5.5).hypot(z - 3.5) <= 2.0));
+    assert_eq!(at(&ways, border), Some([9.5, 1.5]));
+
+    let mut ways = Ways::drawn(&rows, 1.0);
+    ways.settle(&[]);
+    assert_eq!(at(&ways, border), Some([13.5, 1.5]), "the larger part");
+}
+
+#[test]
 fn a_way_keeps_out_of_danger_unless_it_ends_there() {
     let mut ways = Ways::drawn(&["........................................"; 40], 0.5);
     let [from, to] = [[1.0, 10.0], [19.0, 10.0]].map(|[x, z]| spot(x, 1.0, z));
