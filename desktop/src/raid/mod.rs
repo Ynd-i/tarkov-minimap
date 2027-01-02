@@ -187,6 +187,7 @@ impl Raid {
             return false;
         }
         r["from"] = json!({"x":tenth(&pos["x"]),"z":tenth(&pos["z"]),"secs":(dt.max(0)+500)/1000});
+        r["fromY"] = pos["y"].clone();
         true
     }
 

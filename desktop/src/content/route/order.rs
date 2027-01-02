@@ -1,12 +1,14 @@
 //! Order a set of stops between the spawn and any eligible exit. For ten
-//! stops or fewer the optimum is exact. Larger routes use nearest-neighbour
+//! stops or fewer, or twelve on foot, the optimum is exact. Larger routes use nearest-neighbour
 //! starts followed by reversals and individual stop moves.
 
-use super::{Course, Pick, EXACT_MAX};
+use super::{Course, Pick};
 use crate::content::{text, Xz};
 use std::collections::HashMap;
 
 const STOP_SPAN: f64 = 75.0;
+/// On foot one has to get to each place, so only a room or a yard is one stop.
+const WALK_SPAN: f64 = 20.0;
 const WRONG_ORDER: f64 = 1_000_000.0;
 
 pub(super) struct Stop<'a> {
@@ -21,7 +23,8 @@ pub(super) struct Solution<'a> {
 
 // Complete-link clustering keeps even the furthest two points within the
 // stop span. The closest eligible pair of groups merges first.
-fn cluster<'a>(picks: &[Pick<'a>]) -> Vec<Stop<'a>> {
+fn cluster<'a>(picks: &[Pick<'a>], course: &Course<'_>) -> Vec<Stop<'a>> {
+    let most = course.walk.map_or(STOP_SPAN, |_| WALK_SPAN);
     let mut groups: Vec<_> = picks.iter().map(|&p| vec![p]).collect();
     loop {
         let mut closest = None;
@@ -31,10 +34,10 @@ fn cluster<'a>(picks: &[Pick<'a>]) -> Vec<Stop<'a>> {
                 let mut span: f64 = 0.0;
                 for pa in a {
                     for pb in b {
-                        span = span.max(pa.point.at.distance(pb.point.at));
+                        span = span.max(course.far(pa.point.at, pb.point.at));
                     }
                 }
-                if span <= STOP_SPAN && span < best {
+                if span <= most && span < best {
                     best = span;
                     closest = Some((i, j));
                 }
@@ -50,10 +53,14 @@ fn cluster<'a>(picks: &[Pick<'a>]) -> Vec<Stop<'a>> {
             let n = picks.len() as f64;
             let x = picks.iter().map(|p| p.point.at.x).sum::<f64>() / n;
             let z = picks.iter().map(|p| p.point.at.z).sum::<f64>() / n;
-            Stop {
-                at: Xz { x, z },
-                picks,
+            let mut at = Xz { x, z };
+            if course.walk.is_some() {
+                // The middle can be inside a wall. Go to the place nearest to it.
+                let all = picks.iter().map(|p| p.point.at);
+                let near = all.min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)));
+                at = near.unwrap_or(at);
             }
+            Stop { at, picks }
         })
         .collect()
 }
@@ -93,11 +100,11 @@ impl Costs {
         Self {
             start: stops
                 .iter()
-                .map(|s| course.start.map_or(0.0, |p| p.distance(s.at)))
+                .map(|s| course.start.map_or(0.0, |p| course.far(p, s.at)))
                 .collect(),
             between: stops
                 .iter()
-                .map(|a| stops.iter().map(|b| a.at.distance(b.at)).collect())
+                .map(|a| stops.iter().map(|b| course.far(a.at, b.at)).collect())
                 .collect(),
             end: stops.iter().map(|s| course.exit_cost(s.at)).collect(),
             before: constraints(stops),
@@ -243,12 +250,12 @@ impl Costs {
 }
 
 pub(super) fn solve<'a>(course: &Course<'_>, picks: &[Pick<'a>]) -> Solution<'a> {
-    let stops = cluster(picks);
+    let stops = cluster(picks, course);
     if stops.is_empty() {
         return Solution { stops, cost: 0.0 };
     }
     let costs = Costs::new(&stops, course);
-    let exact = if stops.len() <= EXACT_MAX {
+    let exact = if stops.len() <= course.exact_max() {
         costs.exact()
     } else {
         None

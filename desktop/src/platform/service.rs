@@ -334,6 +334,15 @@ impl App<'_> {
         self.session.ui["status"]["floorPlan"] = "drawing".into();
     }
 
+    /// Look for the way on foot, again after the player has left it.
+    fn find_way(&mut self) {
+        if let Some(errand) = self.session.errand() {
+            background::way(errand, self.paths.clone(), self.jobs.post.clone());
+        } else if !self.session.in_raid() {
+            self.paths.clear();
+        }
+    }
+
     fn plan_result(&mut self, result: std::io::Result<bool>) {
         let Some(key) = self.planning.take() else {
             return;
@@ -553,6 +562,16 @@ impl App<'_> {
                     self.attach_drawings(t);
                 }
                 Background::Plan(result) => self.plan_result(result),
+                // After a panic there is no other search.
+                Background::Way(None) => {}
+                Background::Way(Some(answer)) => {
+                    if self.session.answer(answer) {
+                        self.sync();
+                    } else {
+                        self.session.sync_view(&mut self.view, t);
+                        self.redraw = true;
+                    }
+                }
                 Background::Update(result) => self.update_result(result),
                 Background::Offline { tiles, done } => {
                     self.prefetching = false;
@@ -818,6 +837,7 @@ impl App<'_> {
             }
             self.redraw |= self.session.update_walls(&mut self.view);
             self.floor_plan();
+            self.find_way();
             self.want_walls();
         }
         if t >= self.timers.clock {

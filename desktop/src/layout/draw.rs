@@ -79,13 +79,9 @@ pub(super) fn map(
             });
         }
     }
-    if view.contents.route.len() > 1 {
-        let points: Vec<_> = view
-            .contents
-            .route
-            .iter()
-            .map(|p| camera.game(*p))
-            .collect();
+    let way = view.way();
+    if way.len() > 1 {
+        let points: Vec<_> = way.iter().map(|p| camera.game(*p)).collect();
         let dim = view.contents.dim;
         cmd.push(Paint::line(
             points.clone(),
@@ -123,7 +119,7 @@ pub(super) fn map(
                 stroke: Some(Stroke::dashed(fade(WHITE, 0.55), 1.2, 4., 4.)),
             });
         }
-        if let Some(i) = view.tracked {
+        if let Some(i) = view.tracked.filter(|&i| !view.led(&items[i])) {
             cmd.push(Paint::line(
                 vec![me, markers[i].center],
                 Stroke::dashed(fade(QUEST, 0.9), 1.6, 7., 5.),

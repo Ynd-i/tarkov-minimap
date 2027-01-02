@@ -2,7 +2,7 @@
 //! object, and the window consumes snapshots on logical changes. Movement
 //! updates use the existing view's lightweight position and heading methods.
 use crate::{
-    content::{self, DataStore, Quests, RouteContext},
+    content::{self, Answer, DataStore, Errand, Quests, RouteContext},
     ingest::Photo,
     profile::{self, Profile},
     raid::Raid,
@@ -70,6 +70,8 @@ pub struct Session {
     quests_dirty: bool,
     saved_raid: Option<Value>,
     bundle_id: Option<(String, String, String)>,
+    /// A way is being looked for in the background.
+    searching: bool,
 }
 
 impl Session {
@@ -114,6 +116,7 @@ impl Session {
             quests_dirty: false,
             saved_raid: None,
             bundle_id: None,
+            searching: false,
         }
     }
 
@@ -446,6 +449,64 @@ impl Session {
         self.ui["planRoute"] =
             self.quests
                 .route(&self.data, &mut self.profile.quests, &mode, map, &mut ctx);
+    }
+
+    /// The next way to look for in the background, one at a time: the whole
+    /// route, then from the player to the next stop.
+    pub fn errand(&mut self) -> Option<Errand> {
+        let route = &self.ui["route"];
+        if self.searching
+            || !self.in_raid()
+            || route["live"] != true
+            || self.profile.settings["show"]["route"] == false
+        {
+            return None;
+        }
+        let map = key(route).to_owned();
+        let errand = if route["walk"] == true {
+            let user = &self.profile.quests;
+            Errand::leg(
+                &self.data.cache_dir,
+                self.data.def(&map)?,
+                || content::hazards(&self.raid.rules, &user["packed"]),
+                [route, &self.ui["player"], &self.ui["leg"]],
+            )
+        } else {
+            let mode = self.mode().to_owned();
+            let show = &self.profile.settings["show"];
+            let rules = &self.raid.rules;
+            let exits = content::route_exits(&rules["extracts"], &self.ui["raid"], show);
+            let ctx = RouteContext {
+                raid: &mut self.raid.data,
+                info: &self.ui["raid"],
+                player: &self.ui["player"],
+                exits: &exits,
+            };
+            let user = &mut self.profile.quests;
+            self.quests
+                .errand(&self.data, user, &mode, &map, &ctx, rules)
+        };
+        self.searching = errand.is_some();
+        errand
+    }
+
+    /// Take over a way that was found. Returns whether the route is another one.
+    pub fn answer(&mut self, answer: Answer) -> bool {
+        self.searching = false;
+        let raid = &mut self.raid.data;
+        match answer {
+            Answer::Leg(leg) => self.ui["leg"] = leg,
+            // Quests or exits can change during the search. Then it starts over.
+            Answer::Route(base, found) if raid["route"] == base => {
+                if let Some(route) = found {
+                    raid["route"] = route;
+                    return true;
+                }
+                raid["route"]["walk"] = false.into();
+            }
+            Answer::Route(..) => {}
+        }
+        false
     }
 
     pub fn edit(&mut self, action: &str, id: &str, value: &Value, now: i64) -> Value {

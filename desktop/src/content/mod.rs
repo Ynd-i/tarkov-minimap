@@ -7,6 +7,7 @@ mod catalog;
 mod dataset;
 pub mod exits;
 mod floorplan;
+mod guide;
 mod itinerary;
 mod maps;
 mod objectives;
@@ -21,7 +22,10 @@ mod tests;
 pub use cache::DataStore;
 pub use catalog::Dataset;
 pub use exits::route_exits;
-pub use floorplan::{compose, update_plan};
+#[cfg(test)]
+pub use floorplan::save_drawn;
+pub use floorplan::{compose, has_ways, update_plan};
+pub use guide::{hazards, Answer, Errand, Paths};
 pub use quests::{forget_guesses, route_here, unpack_used, Quests, RouteContext};
 pub(crate) use storeys::{Building, Buildings};
 

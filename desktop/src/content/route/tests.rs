@@ -28,6 +28,25 @@ fn build(tasks: &[Value], start: &Value, exits: &Value, labels: &[Value]) -> Val
     Course::new(start, exits, labels).build(&tasks.iter().collect::<Vec<_>>(), &IndexSet::new())
 }
 
+fn plan(
+    tasks: &[Value],
+    done: &IndexSet<String>,
+    start: &Value,
+    exits: &Value,
+    picks: &Value,
+) -> Value {
+    let wish = Wish {
+        tasks,
+        done,
+        start,
+        exits,
+        labels: &[],
+        picks,
+        trader: "",
+    };
+    plan_route(wish, None)
+}
+
 #[test]
 fn spawn_direction_and_nearest_exit_determine_the_order() {
     let tasks = [
@@ -204,14 +223,12 @@ fn completed_and_optional_requirements_leave_no_route_or_exit() {
     let mut optional = obj("y", 200.0, 1.0);
     optional["optional"] = true.into();
     let tasks = [task("a", vec![obj("x", 1.0, 1.0), optional], 0.0, 0)];
-    let route = plan_route(
+    let route = plan(
         &tasks,
         &IndexSet::from(["x".to_owned()]),
         &Value::Null,
         &json!([{"id":"e","x":0,"z":0}]),
-        &[],
         &Value::Null,
-        "",
     );
     assert_eq!(
         route,
@@ -228,14 +245,12 @@ fn lower_tiers_join_only_within_their_budget_and_manual_picks_win() {
         task("kill", vec![json!({"id":"k","points":[]})], 0.01, 0),
     ];
     let go = |picks: &Value| {
-        plan_route(
+        plan(
             &tasks,
             &IndexSet::new(),
             &json!({"x":0,"z":0}),
             &Value::Null,
-            &[],
             picks,
-            "",
         )
     };
     let route = go(&Value::Null);
@@ -285,14 +300,12 @@ fn fixed_tiers_and_map_work_without_coordinates() {
         task("kill", vec![json!({"id":"k","points":[]})], 0.1, 0),
         task("low", vec![obj("l", 900.0, 0.0)], 0.01, 0),
     ];
-    let route = plan_route(
+    let route = plan(
         &tasks,
         &IndexSet::new(),
         &json!({"x":0,"z":0}),
         &Value::Null,
-        &[],
         &Value::Null,
-        "",
     );
     assert_eq!(names(&route), ["l"]);
 }

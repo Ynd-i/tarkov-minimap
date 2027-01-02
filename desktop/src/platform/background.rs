@@ -6,7 +6,7 @@ use super::{
     update::{self, Update},
 };
 use crate::{
-    content::{update_plan, DataStore},
+    content::{update_plan, Answer, DataStore, Errand, Paths},
     crash::spawn,
     extract,
     imagery::{
@@ -303,6 +303,8 @@ pub(super) enum Background {
     Retry(Recycle),
     Drawing(String),
     Plan(io::Result<bool>),
+    /// A way on foot, or None if the search panicked.
+    Way(Option<Answer>),
     Update(Result<Option<Update>, String>),
 }
 
@@ -386,6 +388,14 @@ pub(super) fn plan(root: PathBuf, cache: PathBuf, def: Value, post: Post<Backgro
     job("floor plan", post, lost, move |post| {
         yield_to_game();
         post.send(Background::Plan(update_plan(&root, &cache, &def)));
+    });
+}
+
+/// Look for a way on foot. The first search of a map reads its file.
+pub(super) fn way(errand: Errand, paths: Arc<Paths>, post: Post<Background>) {
+    job("way", post, Background::Way(None), move |post| {
+        yield_to_game();
+        post.send(Background::Way(Some(errand.run(&paths))));
     });
 }
 

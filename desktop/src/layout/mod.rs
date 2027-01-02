@@ -113,6 +113,8 @@ struct Options {
     compact: bool,
     party_on: bool,
     near_meters: f64,
+    /// Metres in a minute.
+    pace: f64,
     mini: bool,
 }
 
@@ -146,6 +148,7 @@ impl Options {
             compact: s["locked"] == true && s["compact"] != false,
             party_on: state["status"]["party"]["on"] == true,
             near_meters: if near > 0. { near } else { 40. },
+            pace: 60. * number(&state["status"]["motion"]["using"]["walk"]),
             mini: false,
         }
     }
