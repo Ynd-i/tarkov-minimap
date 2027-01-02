@@ -630,7 +630,7 @@ fn draw_edges(
             Kind::Friend => -4,
             Kind::Pack => -3,
             Kind::Extract if items[i].number() > 0 => -2,
-            Kind::Quest if !m.faded => {
+            Kind::Quest if m.tracked || !m.faded => {
                 if m.tracked {
                     -1
                 } else {

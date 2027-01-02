@@ -973,6 +973,7 @@ fn missing_fix_hints_show_only_usable_keys_and_explain_absent_squad_markers() {
 fn quest_filters_checked_places_and_negative_ties_use_saved_keys() {
     let mut s = quest_state();
     s["quests"]["checked"] = json!({"c":["-12:-12"]});
+    s["quests"]["own"] = s["quests"]["checked"].clone();
     let mut v = view(&s, 400., 300.);
     let f = frame(&mut v, NOW);
     assert_eq!(f.hud.quest_count, 2);
@@ -1052,6 +1053,163 @@ fn route_prioritizes_its_remaining_stop_then_ends_on_a_non_scav_exit() {
     v.sync(&s, NOW);
     assert_eq!(v.target().unwrap().id, "q:v:c:0");
     assert!(v.contents.route.is_empty());
+}
+
+/// A stash with two places as the first stop, and a note to find as the second.
+fn stash_state() -> Value {
+    let mut s = quest_state();
+    s["bundle"]["extracts"] = json!([exit("a", "Bridge", -50., 20.)]);
+    s["quests"]["mapTasks"][0]["objectives"][0] = json!({
+        "id":"a","type":"plantItem","text":"Stash the present","count":1,
+        "points":[{"x":25,"z":0,"y":1},{"x":35,"z":0,"y":1}]});
+    s["route"] = json!({
+        "key":"customs","live":true,"quests":[{"id":"t","in":true},{"id":"v","in":false}],
+        "stops":[{"x":25,"z":0,"n":1,"objs":[{"id":"a","x":25,"z":0}]},
+                 {"x":60,"z":0,"n":2,"objs":[{"id":"b","x":60,"z":0}]}],
+        "exit":{"id":"a","x":-50,"z":20}
+    });
+    s
+}
+
+fn stashed(s: &mut Value) {
+    s["quests"]["checked"] = json!({"a":["25:0"]});
+    s["quests"]["passed"] = json!(["a"]);
+    if s["route"].is_object() {
+        s["route"]["stops"][0]["passed"] = json!(true);
+    }
+}
+
+#[test]
+fn the_arrow_goes_on_from_a_place_the_player_has_been_to() {
+    const GREY: Color = 0xff9aa39f;
+    let circle = |f: &Frame, id: &str| {
+        let at = marker(f, id).center;
+        f.paint.iter().find_map(|p| match p {
+            Paint::Circle { center, fill, .. } if *center == at => *fill,
+            _ => None,
+        })
+    };
+    let mut s = stash_state();
+    let mut v = view(&s, 400., 300.);
+    v.set_pin(Some("a".into()));
+    assert_eq!(v.target().unwrap().id, "q:t:a:0");
+    assert_eq!(circle(&frame(&mut v, NOW), "q:t:a:0"), Some(QUEST));
+    stashed(&mut s);
+    s["player"]["x"] = json!(25);
+    for route in [true, false] {
+        // The other place of the stash is not the next one to go to.
+        s["settings"]["show"]["route"] = route.into();
+        v.sync(&s, NOW);
+        assert_eq!(v.pin(), None);
+        assert_eq!(v.target().unwrap().id, "q:t:b:0");
+    }
+    s["settings"]["show"]["route"] = true.into();
+    v.sync(&s, NOW);
+    let f = frame(&mut v, NOW);
+    assert!(text_shown(&f, "1") && !text_shown(&f, "✓"));
+    assert!(marker(&f, "q:t:a:1").faded);
+    assert_eq!(circle(&f, "q:t:a:0").unwrap() & 0xffffff, GREY & 0xffffff);
+    for _ in 0..3 {
+        v.cycle_target();
+        assert_ne!(v.pin(), Some("a"));
+    }
+    // The player can still go back there, also from far away.
+    s["player"]["x"] = json!(-300);
+    v.set_pin(Some("a".into()));
+    v.sync(&s, NOW);
+    assert_eq!(v.target().unwrap().id, "q:t:a:0");
+    assert!(text_shown(&frame(&mut v, NOW), "325"));
+    v.set_pin(None);
+    s["route"]["stops"][1]["passed"] = json!(true);
+    v.sync(&s, NOW);
+    assert_eq!(v.target().unwrap().id, "ex:a");
+    // After the raid it is a stop like any other.
+    s["raid"]["endT"] = json!(NOW);
+    s["route"]["live"] = false.into();
+    v.sync(&s, NOW);
+    let f = frame(&mut v, NOW);
+    assert!(!marker(&f, "q:t:a:0").faded && !marker(&f, "q:t:a:1").faded);
+}
+
+#[test]
+fn a_searched_place_leads_to_the_next_one_of_the_same_item() {
+    let mut s = stash_state();
+    let item = json!({"id":"a","type":"findQuestItem","text":"Find it","count":1,"anyOf":true,
+        "points":[{"x":2,"z":0,"y":1},{"x":30,"z":0,"y":9}]});
+    s["quests"]["mapTasks"][0]["objectives"][0] = item;
+    s["quests"]["checked"] = json!({"a":["2:0"]});
+    let mut v = view(&s, 400., 400.);
+    v.set_pin(Some("a".into()));
+    assert_eq!(v.target().unwrap().id, "q:t:a:1");
+    let card = frame(&mut v, NOW).hud.card.join(" | ");
+    assert!(card.contains("30 m · above"), "{card}");
+    // Only a place that the player crossed off is struck through.
+    let lines = |v: &mut MapView| {
+        let paint = frame(v, NOW).paint;
+        let line = |p: &&Paint| matches!(p, Paint::Path { points, .. } if points.len() == 2);
+        paint.iter().filter(line).count()
+    };
+    let before = lines(&mut v);
+    s["quests"]["own"] = s["quests"]["checked"].clone();
+    v.sync(&s, NOW);
+    assert_eq!(lines(&mut v), before + 1);
+}
+
+#[test]
+fn the_hotkey_ticks_the_step_the_player_stands_at() {
+    let hand = |v: &MapView| v.at_hand().map(|(id, _)| id);
+    // Also with the alert off, or for a quest that is not on the route.
+    for case in ["plain", "alert", "route", "live"] {
+        for pin in [Some("a".to_owned()), None] {
+            let mut s = stash_state();
+            match case {
+                "alert" => s["settings"]["nearAlert"] = false.into(),
+                "route" => s["route"]["quests"][0]["in"] = false.into(),
+                "live" => s["route"] = Value::Null,
+                _ => {}
+            }
+            s["player"]["x"] = json!(25);
+            let mut v = view(&s, 400., 400.);
+            v.set_pin(pin);
+            stashed(&mut s);
+            for (x, expected) in [(25, Some("a")), (15, Some("a")), (-300, None)] {
+                s["player"]["x"] = x.into();
+                v.sync(&s, NOW);
+                assert_eq!(
+                    (v.pin(), hand(&v).as_deref()),
+                    (None, expected),
+                    "{case} {x}"
+                );
+            }
+        }
+    }
+    // The card, the border and the key are for the same step: first the stash at
+    // the player's feet, then the next one, and never one that lies behind.
+    let mut s = stash_state();
+    stashed(&mut s);
+    let mut v = view(&s, 400., 400.);
+    for (x, step, alert) in [(25, "a", false), (55, "b", true)] {
+        s["player"]["x"] = x.into();
+        v.sync(&s, NOW);
+        let f = frame(&mut v, NOW);
+        assert_eq!(hand(&v).as_deref(), Some(step));
+        assert_eq!(
+            (f.hud.near, f.hud.blink, f.alert.is_some()),
+            (alert, alert, alert)
+        );
+        let what = if step == "a" {
+            "Stash the present"
+        } else {
+            "Find the note"
+        };
+        assert!(f.hud.card.contains(&what.to_owned()), "{:?}", f.hud.card);
+    }
+    s["player"] = json!({"x":5,"z":0,"y":1});
+    v.sync(&s, NOW);
+    assert_eq!(hand(&v), None);
+    v.set_pin(Some("c".into()));
+    v.sync(&s, NOW);
+    assert_eq!(hand(&v).as_deref(), Some("c"));
 }
 
 #[test]
@@ -2206,17 +2364,20 @@ fn arrival_card_says_what_to_do_and_ticks_the_nearest_objective() {
     kills["quests"]["mapTasks"][0]["objectives"][0]["type"] = json!("shoot");
     v.sync(&kills, NOW);
     assert_eq!(v.at_hand(), Some(("a".into(), None)));
-    // A place already checked leaves the other one as the next.
+    // A place crossed off leaves the other one as the next.
     s["quests"]["checked"] = json!({"a":["25:0"]});
+    s["quests"]["own"] = s["quests"]["checked"].clone();
     v.sync(&s, NOW);
     assert_eq!(v.at_hand(), Some(("a".into(), Some("30:0".into()))));
-    // For a stash it is only a guess until the player ticks or crosses it off.
+    // Standing there proves nothing, so the card and the hotkey still offer it.
     let mut stash = s.clone();
     stash["quests"]["mapTasks"][0]["objectives"][0]["type"] = json!("plantItem");
+    stash["quests"]["own"] = Value::Null;
+    stash["player"]["x"] = json!(25);
     v.sync(&stash, NOW);
     assert_eq!(v.at_hand(), Some(("a".into(), place.clone())));
     let f = frame(&mut v, NOW);
-    assert!(!f.hud.card.is_empty() && !marker(&f, "q:t:a:0").faded);
+    assert!(!f.hud.card.is_empty() && !text_shown(&f, "✓"));
     assert!(f
         .hits
         .iter()
