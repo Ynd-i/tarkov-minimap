@@ -292,6 +292,19 @@ fn settle_numbers(rows: &mut [Row], kind: Kind) {
     }
 }
 
+/// The right edge, middle and height of each tag, in picture pixels.
+#[cfg(any(windows, test))]
+pub(super) fn tags(lines: &Value) -> Vec<[f64; 3]> {
+    visual_rows(lines)
+        .iter()
+        .filter(|v| v.boxed)
+        .filter_map(|v| {
+            let (_, end, _) = find_tag(&v.words)?;
+            Some([v.words[end - 1].right, v.middle, v.height])
+        })
+        .collect()
+}
+
 /// A single tagged row is insufficient evidence of an exit list.
 pub fn looks_like_panel(lines: &Value) -> bool {
     visual_rows(lines)

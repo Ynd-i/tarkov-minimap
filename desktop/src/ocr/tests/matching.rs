@@ -91,6 +91,24 @@ fn matches_full_and_damaged_pmc_lists_including_key_and_confidence() {
 }
 
 #[test]
+fn tells_exits_with_question_marks_from_the_open_ones() {
+    let m = scan(
+        &[
+            "EXFIL01 Police Cordon V-Ex ??:??:??",
+            "EXFIL02 Emercom Checkpoint",
+            "EXFIL03 Nakatani Basement Stairs 00:12:34",
+        ],
+        &ground_zero(),
+        &Value::Null,
+        "",
+    );
+    let uncertain = m["exits"].as_array().unwrap().iter();
+    let uncertain: Vec<_> = uncertain.map(|e| e["uncertain"] == true).collect();
+    assert_eq!(uncertain, [true, false, false]);
+    assert_eq!(m["sure"], true);
+}
+
+#[test]
 fn normalizes_qualifiers_and_attached_status_words() {
     let m = scan(
         &[

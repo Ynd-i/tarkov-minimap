@@ -92,6 +92,41 @@ fn confirmed_exit_list_beats_guess_but_cannot_teach_conflicting_numbers() {
 }
 
 #[test]
+fn listed_exits_with_question_marks_are_left_out_until_they_open() {
+    let mut r = raid();
+    r.data["zone"] = "West".into();
+    let mut user = json!({});
+    let mut exits = json!([
+        {"id":"b","key":"Bridge","n":1},
+        {"id":"c","key":"Car","n":2,"uncertain":true},
+        {"id":"h","key":"Hatch","n":3}
+    ]);
+    assert!(r.apply_list(&mut user, "pmc", array(&exits), 900));
+    assert_eq!(names(&r, &user), ["Bridge", "Hatch"]);
+    let info = r.info(&"test".into(), &user);
+    assert_eq!(info["numbers"], json!({"b":1,"h":3}));
+    assert_eq!(info["listed"], true);
+    assert_eq!(user["exitOrder"]["test"]["West"]["car"], 2);
+    let all = json!({"exitsUnlisted":true});
+    assert!(visible(&r.rules["extracts"][5], &info, &all));
+
+    let mut restored = raid();
+    restored.restore(&r.snapshot().unwrap());
+    assert_eq!(names(&restored, &user), ["Bridge", "Hatch"]);
+
+    for e in exits.as_array_mut().unwrap() {
+        e["uncertain"] = true.into();
+    }
+    assert!(r.apply_list(&mut user, "pmc", array(&exits), 1000));
+    assert!(names(&r, &user).is_empty());
+    for e in exits.as_array_mut().unwrap() {
+        e["uncertain"] = false.into();
+    }
+    assert!(r.apply_list(&mut user, "pmc", array(&exits), 1100));
+    assert_eq!(names(&r, &user), ["Bridge", "Hatch", "Car"]);
+}
+
+#[test]
 fn scans_are_scoped_and_hand_edits_replace_duplicate_numbers() {
     let mut r = raid();
     r.data["zone"] = "West".into();

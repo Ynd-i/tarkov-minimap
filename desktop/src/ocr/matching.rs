@@ -150,6 +150,10 @@ impl Pair<'_> {
         item["n"] = self.row["n"].clone();
         if exit {
             item["name"] = self.candidate["name"].clone();
+            // The game lists it, but not as open in this raid.
+            if self.row["status"].as_str().is_some_and(|s| s.contains('?')) {
+                item["uncertain"] = true.into();
+            }
         }
         item["score"] = score;
         item

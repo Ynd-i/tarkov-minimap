@@ -10,7 +10,7 @@ pub(super) struct Picture {
     pub height: usize,
     pub grey: Vec<u8>,
     left: u32,
-    scale: f64,
+    pub scale: f64,
 }
 
 impl Picture {
@@ -37,7 +37,7 @@ impl Picture {
         Self::prepare(image, max_dimension)
     }
 
-    fn prepare(image: DynamicImage, max_dimension: u32) -> Result<Self, String> {
+    pub fn prepare(image: DynamicImage, max_dimension: u32) -> Result<Self, String> {
         let left = image.width() / 2;
         let w = image.width() - left;
         let h = (0.62 * f64::from(image.height())).ceil() as u32;
@@ -72,6 +72,11 @@ impl Picture {
             left,
             scale,
         })
+    }
+
+    /// Convert a point of the original picture to the enlarged crop.
+    pub fn place(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        [(x - f64::from(self.left)) * self.scale, y * self.scale]
     }
 
     /// Convert a word or line from the enlarged crop to original picture pixels.

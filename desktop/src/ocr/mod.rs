@@ -2,6 +2,8 @@
 //! lines and word boxes in original picture pixels. Parsing and matching also
 //! accept plain text lines so the same rules can run without Windows.
 
+#[cfg(any(windows, test))]
+mod marks;
 mod matching;
 #[cfg(windows)]
 mod native;
