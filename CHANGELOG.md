@@ -14,6 +14,12 @@
   the map.
 - The settings have more room. Long explanations wait behind a **?** next to the heading.
 - While the Quests are open in a small window, choose another map at the top of **This map**.
+- All tabs look and work the same, also those of a planned route. The small bar beside them moves the window.
+- **This map** shows more quests at once, with the distance beside each step. **All quests** has headings for
+  the active ones, the others and the completed ones.
+- A planned route starts with its list. Click a quest to see on the map where it leads. Under **To bring** each
+  thing has a row of its own.
+- **Exits** has dots in the colours of the map, and its explanations wait behind a **?** too.
 
 **A route for one trader**
 
