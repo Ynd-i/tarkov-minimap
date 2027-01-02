@@ -50,7 +50,7 @@ fn localized_names_match_the_reference_order() {
 }
 
 const MODES: [&str; 3] = ["regular", "pve", "pvp-season"];
-const DATASET_VERSION: u64 = 8;
+const DATASET_VERSION: u64 = 9;
 const DATASET_OLDEST: u64 = 4;
 
 pub fn data_mode(mode: &str) -> &'static str {

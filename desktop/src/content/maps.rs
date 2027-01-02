@@ -358,7 +358,8 @@ impl DataStore {
             .collect();
         Some(json!({
             "rules": rules, "sides": sides, "nameId": name_id,
-            "extracts": array(&map["extracts"]), "transits": array(&map["transits"])
+            "extracts": array(&map["extracts"]), "transits": array(&map["transits"]),
+            "hazards": array(&map["hazards"]), "locks": array(&map["locks"])
         }))
     }
 

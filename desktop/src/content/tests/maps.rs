@@ -221,6 +221,23 @@ fn dataset_keeps_rewards_story_prerequisites_and_bring_requirements() {
 }
 
 #[test]
+fn dataset_keeps_what_a_way_has_to_avoid() {
+    let at = json!({"x":1,"y":2,"z":3});
+    let corner = |x: i32, z: i32| json!({"x":x,"y":0,"z":z});
+    let raw = json!({"maps":{"maps":{"m":{"id":"m","normalizedName":"customs","hazards":[
+        {"hazardType":"minefield","position":at,"outline":[corner(0,0),corner(9,0),corner(9,9)],"top":5,"bottom":-5},
+        {"hazardType":"spike_pit","position":at},{"hazardType":"lost"}],
+        "locks":[{"lockType":"door","key":"k","position":at},{"lockType":"trunk","key":"k","position":at}]}}}});
+    let map = build_dataset(&raw)["maps"]["m"].clone();
+    assert_eq!(
+        map["hazards"],
+        json!([{"top":5,"bottom":-5,"x":1,"y":2,"z":3,"outline":[[0,0],[9,0],[9,9]]},
+            {"x":1,"y":2,"z":3}])
+    );
+    assert_eq!(map["locks"], json!([{"x":1,"y":2,"z":3,"key":"k"}]));
+}
+
+#[test]
 fn boss_rolls_keep_floors_and_prefer_untriggered_encounters() {
     let points = json!([{"x":14,"z":22,"y":1},{"x":14,"z":22,"y":6},null,{"x":0,"z":0}]);
     let boss = |mob: &str, chance: f64| {
