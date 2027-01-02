@@ -34,11 +34,10 @@ use levels::{Floors, Levels, ROOM};
 use moved::Moved;
 use rooms::{Reach, Rooms};
 use walls::{Barriers, Owner, Piece, Walls, TALL, WAIST};
-use ways::Fences;
 pub use ways::{Search, Spot, Ways};
 
 /// Change this when the output changes, so that saved plans are drawn again.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// Trees up to this far away count, less the farther they are.
 const FOREST: f64 = 10.0;
@@ -157,7 +156,6 @@ pub fn floorplan(root: &Path, preset: &str, def: &Value) -> io::Result<Plan> {
 
     let mut out = Plan::default();
     let mut stairs = HashSet::new();
-    let mut fences = vec![];
     for (n, (height, pieces)) in heights.iter().zip(pieces).enumerate() {
         let tall = pieces.iter().filter(|p| p.tall).copied().collect();
         // The post in the corner of a hall is no way in, but too small to draw. A
@@ -167,10 +165,6 @@ pub fn floorplan(root: &Path, preset: &str, def: &Value) -> io::Result<Plan> {
         let mut walls = Walls::join(pieces);
         walls.leave_small();
         let barriers = Barriers::new(&grid, &walls);
-        fences.push(Fences {
-            tall: Barriers::new(&grid, &walls.part(true)),
-            low: Barriers::new(&grid, &walls.part(false)),
-        });
         let tracer = Tracer {
             grid: &grid,
             walls: &walls,
@@ -273,9 +267,9 @@ pub fn floorplan(root: &Path, preset: &str, def: &Value) -> io::Result<Plan> {
             out.floors.push(floor);
         }
     }
-    out.ways = Some(Ways::build(
-        &grid, &levels, &heights, &near, &fences, &start,
-    ));
+    let index = &mut open()?;
+    let ways = Ways::build(index, &colliders, &grid, &levels, &heights, &start)?;
+    out.ways = Some(ways);
     Ok(out)
 }
 

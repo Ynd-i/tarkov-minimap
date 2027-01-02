@@ -1,16 +1,20 @@
 //! Every place one can walk to from open ground, and the shortest way between
 //! two of them. The places are the cells of the floor plan, once for each storey.
+use super::super::geometry::Surface;
+use super::super::tgeo::Index;
 use super::super::Xz;
+use super::colliders::{Colliders, Kind};
 use super::grid::{Grid, SIDES};
-use super::levels::{self, Levels, ROOF};
-use super::walls::{simplify, Barriers};
+use super::levels::{self, Levels};
+use super::walls::{simplify, TALL, WAIST};
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 
 /// A player needs this much room between two walls.
 const BODY: f64 = 0.5;
-/// How far a place can be from where one can walk.
-const REACH: f64 = 15.0;
+/// How far a place can be from where one can walk. The middle of an exit can lie
+/// beyond the border of the map, and a quest can be on top of a truck.
+const REACH: f64 = 40.0;
 /// Climbing over something takes as long as walking this far.
 const CLIMB: f64 = 10.0;
 /// Each cell of a danger zone counts as this much of a detour.
@@ -34,15 +38,11 @@ const ASLANT: u32 = 7;
 /// Keeps a way off the walls where there is room.
 const BESIDE: u32 = 2;
 
-/// The walls of a floor: those that hold everyone, and those one can climb.
-pub(super) struct Fences {
-    pub tall: Barriers,
-    pub low: Barriers,
-}
-
 /// What makes a way longer than it is, by place.
 const DANGEROUS: u8 = 1;
 const SHUT: u8 = 2;
+/// Nobody gets here: the land beyond the border, or the top of a truck.
+const OUTSIDE: u8 = 3;
 
 /// A position in the game. The height is that of the feet, the camera or the
 /// middle of a zone.
@@ -80,44 +80,33 @@ impl Ways {
     /// Follow every surface from the open parts of the ground floor, as far as
     /// walls and steps allow.
     pub(super) fn build(
+        index: &mut Index,
+        colliders: &Colliders,
         grid: &Grid,
         levels: &Levels,
         floors: &[Vec<f32>],
-        near: &[Vec<f32>],
-        fences: &[Fences],
         start: &[bool],
-    ) -> Self {
-        let stands = |i: usize, k: usize| {
-            levels.free(i, k) || floors.iter().any(|floor| floor[i] == levels.height[k])
-        };
-        let narrow: Vec<Vec<bool>> = fences
-            .iter()
-            .map(|f| (0..grid.len()).map(|i| slit(grid, &f.tall, i)).collect())
-            .collect();
-        // The walls are cut above each floor. Between two of them the nearer counts.
-        let walls = |i: usize, y: f32, to: usize, next: f32| {
-            let far = |floor: &Vec<f32>| (floor[i] - y).abs().max((floor[to] - next).abs());
-            let all = near.iter().enumerate().map(|(n, floor)| (far(floor), n));
-            all.filter(|(far, _)| *far < ROOF)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, n)| n)
-        };
-        let step = |i: usize, k: usize, to: usize| -> Option<(usize, bool)> {
+    ) -> io::Result<Self> {
+        // A floor goes on through low doorways.
+        let mut stands = vec![false; levels.height.len()];
+        for i in 0..grid.len() {
+            for k in levels.of(i) {
+                let drawn = |floor: &Vec<f32>| floor[i] == levels.height[k];
+                stands[k] = levels.free(i, k) || floors.iter().any(drawn);
+            }
+        }
+        let walls = Around::read(index, colliders, grid, levels, &stands)?;
+        let step = |i: usize, k: usize, side: usize| -> Option<(usize, usize, bool)> {
+            let (x, z) = SIDES[side];
+            let to = grid.step(i, x, z)?;
             let y = levels.height[k];
             let rise = |n: &usize| (levels.height[*n] - y).abs();
             let n = levels
                 .of(to)
-                .filter(|&n| levels::climbs(y, levels.height[n]) && stands(to, n))
+                .filter(|&n| levels::climbs(y, levels.height[n]) && stands[n])
                 .min_by(|a, b| rise(a).total_cmp(&rise(b)))?;
-            let mut over = rise(&n) > levels::stride(grid);
-            if let Some(floor) = walls(i, y, to, levels.height[n]) {
-                let fences = &fences[floor];
-                if !fences.tall.wide(i, to) || narrow[floor][to] {
-                    return None;
-                }
-                over |= !fences.low.wide(i, to);
-            }
-            Some((n, over))
+            let low = walls.open(k, n, side)?;
+            Some((to, n, low || rise(&n) > levels::stride(grid)))
         };
         let mut seen = vec![false; levels.height.len()];
         let mut queue: Vec<_> = (0..grid.len())
@@ -126,8 +115,8 @@ impl Ways {
             .collect();
         queue.iter().for_each(|&(_, k)| seen[k] = true);
         while let Some((i, k)) = queue.pop() {
-            for to in grid.sides(i) {
-                if let Some((n, _)) = step(i, k, to).filter(|&(n, _)| !seen[n]) {
+            for side in 0..4 {
+                if let Some((to, n, _)) = step(i, k, side).filter(|s| !seen[s.1]) {
                     seen[n] = true;
                     queue.push((to, n));
                 }
@@ -142,19 +131,19 @@ impl Ways {
                 let y = f64::from(levels.height[k]) * 100.0;
                 out.height.push(y.round() as i16);
                 // Only what leads back as well. Two surfaces can share a neighbour.
-                let link = |(x, z): (isize, isize)| {
-                    let to = grid.step(i, x, z)?;
-                    let (n, over) = step(i, k, to)?;
-                    step(to, n, i).filter(|back| back.0 == k)?;
+                let link = |side: usize| {
+                    let (to, n, over) = step(i, k, side)?;
+                    step(to, n, (side + 2) % 4).filter(|back| back.1 == k)?;
                     let at = places(to).position(|p| p == n)? as u8;
                     Some(if over { at | OVER } else { at })
                 };
-                out.links.push(SIDES.map(|side| link(side).unwrap_or(NONE)));
+                out.links
+                    .push([0, 1, 2, 3].map(|side| link(side).unwrap_or(NONE)));
             }
         }
         out.first.push(out.height.len() as u32);
         out.toll = vec![0; out.height.len()];
-        out
+        Ok(out)
     }
 
     fn empty(grid: Grid) -> Self {
@@ -214,9 +203,50 @@ impl Ways {
         }
     }
 
+    /// Whether there is something in the way on a side.
+    fn beside(&self, place: usize) -> bool {
+        self.links[place].iter().any(|&link| link & OVER != 0)
+    }
+
     /// Metres in fifths of a cell.
     fn units(&self, metres: f64) -> u32 {
         (metres / self.grid.cell * f64::from(STRAIGHT)).round() as u32
+    }
+
+    /// Only keep the part of the map that the players are in, which most of their
+    /// starts lie in. Without starts it is the largest one.
+    pub fn settle(&mut self, starts: &[Spot]) {
+        let mut part = vec![NOWHERE; self.height.len()];
+        let mut sizes: Vec<usize> = vec![];
+        for first in 0..part.len() {
+            if part[first] != NOWHERE {
+                continue;
+            }
+            let id = sizes.len() as u32;
+            let mut size = 0;
+            let mut queue = vec![(self.cell(first), first)];
+            part[first] = id;
+            while let Some((cell, place)) = queue.pop() {
+                size += 1;
+                for (to, next, _) in (0..4).filter_map(|side| self.next(cell, place, side)) {
+                    if part[next] == NOWHERE {
+                        part[next] = id;
+                        queue.push((to, next));
+                    }
+                }
+            }
+            sizes.push(size);
+        }
+        let mut votes = vec![0; sizes.len()];
+        for place in starts.iter().filter_map(|&start| self.near(start)) {
+            votes[part[place] as usize] += 1;
+        }
+        let most = (0..sizes.len()).max_by_key(|&id| (votes[id], sizes[id]));
+        for (toll, part) in self.toll.iter_mut().zip(part) {
+            if Some(part as usize) != most {
+                *toll = OUTSIDE;
+            }
+        }
     }
 
     /// Keep away from an area. The caller tells for a position and its height
@@ -244,7 +274,7 @@ impl Ways {
             door = near(0.5 * LEAF);
         }
         for place in door {
-            self.toll[place] = SHUT;
+            self.toll[place] = self.toll[place].max(SHUT);
         }
     }
 
@@ -295,7 +325,7 @@ impl Ways {
                 if far > REACH {
                     continue;
                 }
-                for place in self.over(cell) {
+                for place in self.over(cell).filter(|&p| self.toll[p] != OUTSIDE) {
                     // Another storey is farther than anything beside the spot.
                     let above = spot.y.map(|y| y - f64::from(self.height[place]) * 0.01);
                     let off = above.map_or(0.0, |y| ((y - 1.0).abs() - 1.5).max(0.0));
@@ -313,7 +343,7 @@ impl Ways {
     /// Walk from a place in all directions until all of these are reached.
     pub fn search(&self, from: usize, to: &[usize]) -> Search {
         let climb = self.units(CLIMB);
-        let tolls = [0, self.units(DANGER), self.units(LOCKED)];
+        let tolls = [0, self.units(DANGER), self.units(LOCKED), 0];
         let mut rest: HashSet<_> = to.iter().copied().collect();
         let mut far = vec![NOWHERE; self.height.len()];
         let mut back = vec![NOWHERE; self.height.len()];
@@ -338,7 +368,7 @@ impl Ways {
                     if over {
                         next += climb;
                     }
-                    if self.links[to].contains(&NONE) {
+                    if self.beside(to) {
                         next += BESIDE;
                     }
                     if next < far[to] {
@@ -374,24 +404,35 @@ impl Ways {
         let points: Vec<_> = places.iter().map(|&p| self.at(p)).collect();
         // Corners first, as trying every pair of places takes long.
         let mut next = places.iter().zip(&points);
-        let corners: Vec<_> = simplify(&points, 0.5 * self.grid.cell)
+        let corners: Vec<_> = simplify(&points, 0.01 * self.grid.cell)
             .into_iter()
             .filter_map(|c| next.find(|(_, p)| **p == c).map(|(&place, &p)| (place, p)))
             .collect();
         let mut out = vec![corners[0].1.point()];
         let mut n = 0;
         while n + 1 < corners.len() {
-            let straight = |&to: &usize| self.clear(corners[n].0, corners[to].0);
-            n = (n + 2..corners.len()).rev().find(straight).unwrap_or(n + 1);
+            let (mut best, mut failed) = (n + 1, 0);
+            for to in n + 2..corners.len() {
+                if self.clear(corners[n].0, corners[to].0) {
+                    (best, failed) = (to, 0);
+                } else {
+                    failed += 1;
+                }
+                if failed > 24 {
+                    break;
+                }
+            }
+            n = best;
             out.push(corners[n].1.point());
         }
         Some(out)
     }
 
-    /// Whether one can walk from one place to another in a straight line.
+    /// Whether one can walk from one place to another in a straight line. Beside
+    /// a wall it could cut a corner, so there the way keeps to the cells.
     fn clear(&self, from: usize, to: usize) -> bool {
         let (mut cell, mut place) = (self.cell(from), from);
-        let end = self.cell(to);
+        let (end, end_place) = (self.cell(to), to);
         let w = self.grid.w;
         let delta = |a: usize, b: usize| b as i64 - a as i64;
         let (dx, dz) = (delta(cell % w, end % w), delta(cell / w, end / w));
@@ -404,7 +445,7 @@ impl Ways {
             let Some((to, next, false)) = self.next(cell, place, sides[usize::from(!along)]) else {
                 return false;
             };
-            if self.toll[next] != 0 {
+            if self.toll[next] != 0 || (next != end_place && self.beside(next)) {
                 return false;
             }
             (cell, place) = (to, next);
@@ -514,19 +555,162 @@ impl Ways {
     }
 }
 
-/// Whether the walls on two sides of a cell leave no room for a player.
-fn slit(grid: &Grid, walls: &Barriers, cell: usize) -> bool {
-    [(1, 0), (0, 1)].into_iter().any(|(x, z)| {
-        let [before, after] = [grid.step(cell, -x, -z), grid.step(cell, x, z)];
-        let (Some(before), Some(after)) = (before, after) else {
-            return false;
+/// What is in the way around each surface, as far as half a cell to each side.
+/// The walls of the floor plan are cut above the drawn floors. Here they have to
+/// be right on a bridge or a landing between two of them as well.
+struct Around {
+    /// Three lines lead to each side: one from the middle, and one to the left
+    /// and to the right of it by a third of a cell. A bit for each line that
+    /// ends at something one can climb, and at a wall.
+    low: Vec<u16>,
+    tall: Vec<u16>,
+    /// Centimetres from the middle to a wall on each side.
+    room: Vec<[u8; 4]>,
+}
+
+impl Around {
+    fn read(
+        index: &mut Index,
+        colliders: &Colliders,
+        grid: &Grid,
+        levels: &Levels,
+        stands: &[bool],
+    ) -> io::Result<Self> {
+        let mut out = Self {
+            low: vec![0; stands.len()],
+            tall: vec![0; stands.len()],
+            room: vec![[u8::MAX; 4]; stands.len()],
         };
-        if !walls.wall(before, cell) || !walls.wall(cell, after) {
-            return false;
+        for block in grid.blocks() {
+            let [x0, x1, z0, z1] = block;
+            grid.query(index, block, |face| {
+                let surface = Surface::new(face.points);
+                let area = surface.area_squared();
+                let flat = surface.normal.y * surface.normal.y > 0.25 * area;
+                let kind = colliders.kinds.get(face.id as usize);
+                // A door may open.
+                if area == 0.0 || flat || matches!(kind, Some(Kind::Backdrop | Kind::Door)) {
+                    return;
+                }
+                for axis in 0..2 {
+                    // Along the lines, across them and the height. The middle of
+                    // each cell is a whole number.
+                    let corners = face.points.map(|p| {
+                        let x = (p.pos.x - grid.x) / grid.cell - 0.5;
+                        let z = (p.pos.z - grid.z) / grid.cell - 0.5;
+                        if axis == 0 {
+                            [x, z, p.y]
+                        } else {
+                            [z, x, p.y]
+                        }
+                    });
+                    let (along, across) = if axis == 0 {
+                        (x0..x1, z0..z1)
+                    } else {
+                        (z0..z1, x0..x1)
+                    };
+                    let [a, b, c] = corners.map(|p| p[1]);
+                    let from = a.min(b).min(c).max(across.start as f64 - 0.4);
+                    let to = a.max(b).max(c).min(across.end as f64 - 0.6);
+                    let mut line = (from * 3.0).ceil();
+                    while line <= to * 3.0 {
+                        let (at, row) = (line / 3.0, (line / 3.0).round());
+                        let part = (line - row * 3.0 + 1.0) as usize;
+                        line += 1.0;
+                        let Some([p, q]) = cut(corners, at) else {
+                            continue;
+                        };
+                        let first = p[0].min(q[0]).round().max(along.start as f64) as usize;
+                        let last = p[0].max(q[0]).round().min(along.end as f64 - 1.0);
+                        if last < 0.0 {
+                            continue;
+                        }
+                        for col in first..=last as usize {
+                            let cell = if axis == 0 {
+                                row as usize * grid.w + col
+                            } else {
+                                col * grid.w + row as usize
+                            };
+                            for k in levels.of(cell).filter(|&k| stands[k]) {
+                                out.mark(
+                                    [p, q],
+                                    col as f64,
+                                    levels.height[k],
+                                    [k, axis, part],
+                                    grid,
+                                );
+                            }
+                        }
+                    }
+                }
+            })?;
         }
-        let before = walls.crossings(before, cell).iter().map(|c| c.at);
-        let after = walls.crossings(cell, after).iter().map(|c| c.at);
-        let room = before.reduce(f32::max).zip(after.reduce(f32::min));
-        room.is_some_and(|(a, b)| f64::from(1.0 - a + b) * grid.cell < BODY)
-    })
+        Ok(out)
+    }
+
+    /// Note where a face is in the way of someone on a surface.
+    fn mark(
+        &mut self,
+        [p, q]: [[f64; 2]; 2],
+        middle: f64,
+        feet: f32,
+        [k, axis, part]: [usize; 3],
+        grid: &Grid,
+    ) {
+        for height in [WAIST, TALL] {
+            let y = f64::from(feet) + height;
+            if (p[1] > y) == (q[1] > y) {
+                continue;
+            }
+            let far = p[0] + (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]) - middle;
+            // A wall right between two cells counts for both.
+            if far.abs() > 0.5 + 1e-6 {
+                continue;
+            }
+            let side = if far >= 0.0 { axis } else { axis + 2 };
+            let bit = 1 << (3 * side + part);
+            if height == WAIST {
+                self.low[k] |= bit;
+            } else {
+                self.tall[k] |= bit;
+                if part == 1 {
+                    let room = &mut self.room[k][side];
+                    *room = (*room).min((far.abs() * grid.cell * 100.0) as u8);
+                }
+            }
+        }
+    }
+
+    /// Whether one gets from a surface to the next one on a side, and has to
+    /// climb. A third of a cell beside the middle is enough for a doorway.
+    fn open(&self, k: usize, n: usize, side: usize) -> Option<bool> {
+        let wide = |bits: &[u16]| {
+            let lines = bits[k] >> (3 * side) | bits[n] >> (3 * ((side + 2) % 4));
+            lines & 0b010 == 0 && lines & 0b101 != 0b101
+        };
+        let fits = !self.narrow(k) && !self.narrow(n) && wide(&self.tall);
+        fits.then(|| !wide(&self.low))
+    }
+
+    /// Whether the walls on two sides leave no room for a player.
+    fn narrow(&self, k: usize) -> bool {
+        let room = self.room[k];
+        [0, 1].into_iter().any(|side| {
+            let (a, b) = (room[side], room[side + 2]);
+            a.max(b) < u8::MAX && f64::from(a) + f64::from(b) < 100.0 * BODY
+        })
+    }
+}
+
+/// Where a face crosses a line, as the place along the line and the height.
+fn cut(corners: [[f64; 3]; 3], at: f64) -> Option<[[f64; 2]; 2]> {
+    let [a, b, c] = corners;
+    let mut ends = [(a, b), (b, c), (c, a)]
+        .into_iter()
+        .filter(|(p, q)| (p[1] > at) != (q[1] > at))
+        .map(|(p, q)| {
+            let t = (at - p[1]) / (q[1] - p[1]);
+            [p[0] + (q[0] - p[0]) * t, p[2] + (q[2] - p[2]) * t]
+        });
+    Some([ends.next()?, ends.next()?])
 }

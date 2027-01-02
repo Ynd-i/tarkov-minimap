@@ -468,7 +468,7 @@ impl Session {
             Errand::leg(
                 &self.data.cache_dir,
                 self.data.def(&map)?,
-                || content::hazards(&self.raid.rules, &user["packed"]),
+                || content::conditions(&self.raid.rules, &user["packed"]),
                 [route, &self.ui["player"], &self.ui["leg"]],
             )
         } else {
