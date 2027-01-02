@@ -99,10 +99,12 @@ your position is estimated between screenshots and where that goes wrong.
   as a Scav.
   A wrong tick is undone by clicking it under Quests. You can count these yourself:
   `Ctrl+Alt+K` adds one to the objective you are at, and the lists have − and +.
-- **The quest route** (`desktop/src/content/route`): every open requirement with a place becomes a stop; places within
-  75 m of each other share one. The order is the shortest way from the first position of the raid (take a
-  screenshot right after you spawn) through all stops to one of your exits: exact up to ten stops, a close
-  approximation beyond. It is measured in straight lines, without walls or locked doors. Quests of tier S
+- **The quest route** (`desktop/src/content/route`): every open requirement with a place becomes a stop. The order is
+  the shortest way from the first position of the raid (take a screenshot right after you spawn) through all stops
+  to one of your exits. The way is measured [on foot](#the-way-on-foot) where the walls of the map are known:
+  places within a 20 m walk share a stop, and the order is exact up to twelve stops. Otherwise it is measured in
+  straight lines: places within 75 m share a stop, and the order is exact up to ten. Beyond that it is a close
+  approximation. Quests of tier S
   (0.75 standing or more) and A (0.25, or 65 000 experience) always make the route; B joins when it adds at
   most 200 m, C at most 100 m. With a trader chosen, all quests that belong to them or raise their standing
   make the route, and any other joins when it adds at most 100 m. Your own choice in the list overrides that. Before a raid the order is
@@ -173,6 +175,26 @@ control settings, which it reads for you.
 For closer tracking, aim for a fix about every 10 seconds during movement, especially after
 fast turns. A manual screenshot works at any time. Automatic capture stays optional and
 respects the selected minimum interval. See the warning under Automatic screenshots.
+
+### The way on foot
+
+When the minimap draws a map from your [local walls](local-walls.md), it also notes every place one can walk to
+from open ground, on all floors, in cells of 0.5 to 0.75 m. The route is a shortest way through these cells
+(`desktop/src/tracking/floorplan/ways.rs`), planned in the background. Until it is found, usually a few seconds
+after your first screenshot, you see straight lines.
+
+- **Walls** are the ones that hold your marker, and gaps narrower than 0.5 m are closed. Obstacles below 1.7 m can
+  be climbed, and steps of up to 1 m, but each counts as 10 m. So the way only goes over them if that saves more.
+- **Minefields, sniper zones and other dangers** come from tarkov.dev. Each cell in them counts as 60 m more, so the
+  way only enters to reach a quest or an exit that lies inside.
+- **Locked doors** also come from tarkov.dev. They count as several hundred metres, unless you ticked off the key
+  under **Quests > Route > To bring**. All other doors count as open, as the game's files don't tell which are not.
+- **If you leave the way** by more than 12 m, plus how uncertain your position is, the minimap looks for a new one
+  from where you are. The order of the stops stays. **Plan again from here** also chooses a new order.
+- **Another choice of exits,** for example after the game's list was read, plans the route again.
+- A place without a way, such as one behind a wall that is open in the game, gets a straight line.
+
+The minutes at the top of a locked map assume your measured normal speed without a break.
 
 ### Set the movement speed yourself
 
@@ -348,6 +370,8 @@ combination. You can also tick off quests by hand under **Quests > All quests**.
 
 ## Limits
 
+- The way on foot is the shortest one, not the safest. It knows nothing about other players, bosses or cover, and
+  not about one-way drops, ladders, mines that a player placed or doors that only open with power.
 - The spawn filter keeps new or renamed exits it does not recognise. The exit list and display
   settings can still hide them.
 - While you pan the map, visible friends and numbered exits keep their labels near the edge.

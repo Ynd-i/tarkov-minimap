@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.2
+
+**A route you can walk**
+
+- The route now leads from you to your quests and then to an exit on foot: around walls and buildings, through
+  doorways and up stairs. Before, it was a straight line from stop to stop.
+- The order of the stops and the exit at the end are the ones with the shortest way on foot, among the exits you
+  have in this raid.
+- It keeps out of minefields and sniper zones, and goes around locked doors unless you ticked off their key under
+  **To bring**. It only enters if there is no other way to a quest or an exit.
+- The line starts at you and gets shorter as you walk. If you leave it by more than about 12 m, you get a new one
+  from where you are.
+- The top of a locked map shows how far it is to the next stop and to the exit, and how many minutes that takes at
+  your normal speed.
+- This needs the walls from your game files. Each map is prepared once more after this update. Until then, and on
+  maps without walls, the route has straight lines as before.
+
 ## 0.3.1
 
 **A new look**
