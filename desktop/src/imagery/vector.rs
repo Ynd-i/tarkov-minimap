@@ -1,14 +1,21 @@
 //! Parse a downloaded drawing without scripting or file / network references.
 //! Its triangles are for the picture, its indoor shapes for the zoom in buildings.
 use super::mesh::{shapes, Mesh};
-use crate::layout::{Point, Rect};
+use crate::layout::{drawing_rect, Point, Projection, Rect, BUILDING_EDGE};
 use roxmltree::{Document, Node};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use tiny_skia as sk;
 
+/// The thickest wall between two rooms of one building, in metres.
+const WALL: f32 = 1.0;
+/// Places on an outline that tell which building it stands on.
+const PROBES: usize = 16;
+
 pub struct Drawing {
     xml: String,
+    /// How many metres the drawing is wide, if the map tells.
+    metres: Option<f64>,
     pub groups: Vec<(String, Option<String>)>,
     /// The floor of each shape of a building, with no name for the ground.
     rooms: HashMap<String, String>,
@@ -84,7 +91,13 @@ impl Drawing {
             start = offset;
         }
         xml.push_str(&svg[start..]);
-        Some(Self { xml, groups, rooms })
+        let metres = drawing_rect(def).map(|r| r.width() / Projection::new(def).units_per_meter());
+        Some(Self {
+            xml,
+            metres,
+            groups,
+            rooms,
+        })
     }
 
     /// The resolved shapes of every floor.
@@ -127,6 +140,9 @@ impl Drawing {
             shapes: Vec::new(),
         };
         hit.walk(tree.root(), &self.rooms);
+        if let Some(metres) = self.metres.filter(|m| *m > 0.) {
+            hit.join(hit.size.width() / metres as f32);
+        }
         hit
     }
 }
@@ -135,10 +151,62 @@ struct Shape {
     floor: String,
     path: sk::Path,
     winding: sk::FillRule,
+    /// One path can hold several buildings, each with its yards as holes.
+    outlines: Vec<Outline>,
+}
+
+struct Outline {
+    points: Vec<sk::Point>,
+    bounds: sk::Rect,
+    /// The bounds of the building it belongs to, often its own.
+    building: sk::Rect,
+}
+
+fn outlines(path: &sk::Path) -> Vec<Outline> {
+    let mut lines: Vec<Vec<sk::Point>> = vec![];
+    for segment in path.segments() {
+        if let sk::PathSegment::MoveTo(_) = segment {
+            lines.push(vec![]);
+        }
+        let Some(line) = lines.last_mut() else {
+            continue;
+        };
+        match segment {
+            sk::PathSegment::MoveTo(p) | sk::PathSegment::LineTo(p) => line.push(p),
+            // The control points are close enough for a view.
+            sk::PathSegment::QuadTo(a, p) => line.extend([a, p]),
+            sk::PathSegment::CubicTo(a, b, p) => line.extend([a, b, p]),
+            sk::PathSegment::Close => {}
+        }
+    }
+    let outline = |points: Vec<_>| {
+        let bounds = sk::Rect::from_points(&points)?;
+        Some(Outline {
+            points,
+            bounds,
+            building: bounds,
+        })
+    };
+    lines.into_iter().filter_map(outline).collect()
+}
+
+fn area(r: &sk::Rect) -> f32 {
+    r.width() * r.height()
+}
+
+impl Outline {
+    fn encloses(&self, x: f32, y: f32) -> bool {
+        let b = self.bounds;
+        x >= b.left()
+            && x <= b.right()
+            && y >= b.top()
+            && y <= b.bottom()
+            && encloses(&self.points, x, y)
+    }
 }
 
 impl Shape {
-    /// The bounds of the outline around a point in the filled part.
+    /// The bounds of the building around a point in the filled part.
     fn around(&self, x: f32, y: f32) -> Option<sk::Rect> {
         let b = self.path.bounds();
         if x < b.left() || x > b.right() || y < b.top() || y > b.bottom() {
@@ -155,28 +223,11 @@ impl Shape {
         if px[3] == 0 {
             return None;
         }
-        // One path can hold several buildings, each with its yards as holes.
-        let mut outlines: Vec<Vec<sk::Point>> = vec![];
-        for segment in self.path.segments() {
-            if let sk::PathSegment::MoveTo(_) = segment {
-                outlines.push(vec![]);
-            }
-            let Some(outline) = outlines.last_mut() else {
-                continue;
-            };
-            match segment {
-                sk::PathSegment::MoveTo(p) | sk::PathSegment::LineTo(p) => outline.push(p),
-                // The control points are close enough for a view.
-                sk::PathSegment::QuadTo(a, p) => outline.extend([a, p]),
-                sk::PathSegment::CubicTo(a, b, p) => outline.extend([a, b, p]),
-                sk::PathSegment::Close => {}
-            }
-        }
-        outlines
+        self.outlines
             .iter()
-            .filter(|outline| encloses(outline, x, y))
-            .filter_map(|outline| sk::Rect::from_points(outline))
-            .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+            .filter(|o| o.encloses(x, y))
+            .map(|o| o.building)
+            .max_by(|a, b| area(a).total_cmp(&area(b)))
             .or(Some(b))
     }
 }
@@ -194,6 +245,74 @@ pub(super) fn winding(fill: &usvg::Fill) -> sk::FillRule {
     match fill.rule() {
         usvg::FillRule::NonZero => sk::FillRule::Winding,
         usvg::FillRule::EvenOdd => sk::FillRule::EvenOdd,
+    }
+}
+
+/// Sets of outlines, each known by one of its members.
+struct Groups(Vec<usize>);
+
+impl Groups {
+    fn find(&mut self, mut i: usize) -> usize {
+        while self.0[i] != i {
+            self.0[i] = self.0[self.0[i]];
+            i = self.0[i];
+        }
+        i
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.find(a), self.find(b));
+        self.0[a] = b;
+    }
+}
+
+/// A square as wide as a wall, on one floor.
+type Cell<'a> = (&'a str, [i32; 2]);
+
+/// Walk along every outline and join it with those that pass within a wall.
+fn join_walls(all: &[(&str, &mut Outline)], wall: f32, groups: &mut Groups) {
+    let cell = |p: sk::Point| [p.x, p.y].map(|v| (v / wall).floor() as i32);
+    let mut passed: HashMap<Cell, Vec<(usize, sk::Point)>> = HashMap::new();
+    for (i, (floor, o)) in all.iter().enumerate() {
+        let ends = o.points.iter().cycle().skip(1);
+        for (&a, &b) in o.points.iter().zip(ends) {
+            let steps = (a.distance(b) / wall * 2.).ceil().max(1.);
+            for n in 0..steps as usize {
+                let part = n as f32 / steps;
+                let p = sk::Point::from_xy(a.x + (b.x - a.x) * part, a.y + (b.y - a.y) * part);
+                let [x, y] = cell(p);
+                for near in (x - 1..=x + 1).flat_map(|x| (y - 1..=y + 1).map(move |y| [x, y])) {
+                    for &(j, q) in passed.get(&(*floor, near)).into_iter().flatten() {
+                        if p.distance(q) <= wall {
+                            groups.join(i, j);
+                        }
+                    }
+                }
+                passed.entry((*floor, [x, y])).or_default().push((i, p));
+            }
+        }
+    }
+}
+
+/// Join the outlines of an upper or lower floor that share a building on the ground.
+fn join_storeys(all: &[(&str, &mut Outline)], groups: &mut Groups) {
+    let mut first: HashMap<(&str, usize), usize> = HashMap::new();
+    for (i, (floor, o)) in all.iter().enumerate().filter(|(_, (f, _))| !f.is_empty()) {
+        let mut under: HashMap<usize, usize> = HashMap::new();
+        for n in 0..PROBES {
+            let p = o.points[n * o.points.len() / PROBES];
+            let ground = all.iter().enumerate();
+            let house = ground
+                .filter(|(_, (f, g))| f.is_empty() && g.encloses(p.x, p.y))
+                .max_by(|(_, (_, a)), (_, (_, b))| area(&a.bounds).total_cmp(&area(&b.bounds)));
+            if let Some((g, _)) = house {
+                *under.entry(groups.find(g)).or_default() += 1;
+            }
+        }
+        // Most of it has to stand there. A tunnel can pass below many houses.
+        if let Some((&house, _)) = under.iter().find(|(_, &n)| n * 2 > PROBES) {
+            groups.join(i, *first.entry((floor, house)).or_insert(i));
+        }
     }
 }
 
@@ -219,6 +338,7 @@ impl Indoors {
                     };
                     self.shapes.push(Shape {
                         floor: floor.clone(),
+                        outlines: outlines(&path),
                         path,
                         winding: winding(fill),
                     });
@@ -228,7 +348,36 @@ impl Indoors {
         }
     }
 
-    /// The outline around a point on a floor, or on the ground below it. All
+    /// A room that is shut off has an outline of its own, like a tiny house. Find
+    /// the building it belongs to: the largest one that shows all of it, with only
+    /// walls and rooms between them, or on the same building on the ground.
+    fn join(&mut self, metre: f32) {
+        let (wall, edge) = (WALL * metre, BUILDING_EDGE as f32 * metre);
+        let mut all: Vec<(&str, &mut Outline)> = vec![];
+        for shape in &mut self.shapes {
+            let floor = shape.floor.as_str();
+            all.extend(shape.outlines.iter_mut().map(|o| (floor, o)));
+        }
+        let mut groups = Groups((0..all.len()).collect());
+        join_walls(&all, wall, &mut groups);
+        join_storeys(&all, &mut groups);
+        let mut parts: HashMap<usize, Vec<sk::Rect>> = HashMap::new();
+        for (i, (_, o)) in all.iter().enumerate() {
+            parts.entry(groups.find(i)).or_default().push(o.bounds);
+        }
+        for (i, (_, o)) in all.iter_mut().enumerate() {
+            let r = o.bounds;
+            let shown = parts[&groups.find(i)].iter().filter(|b| {
+                r.left() >= b.left() - edge
+                    && r.top() >= b.top() - edge
+                    && r.right() <= b.right() + edge
+                    && r.bottom() <= b.bottom() + edge
+            });
+            o.building = *shown.max_by(|a, b| area(a).total_cmp(&area(b))).unwrap();
+        }
+    }
+
+    /// The building around a point on a floor, or on the ground below it. All
     /// coordinates are parts of svgBounds. Test the original vector fills at the
     /// player, independent of resolution or cached zoom levels.
     pub fn around(&self, p: Point, floor: &str) -> Option<Rect> {
@@ -238,7 +387,7 @@ impl Indoors {
             let shapes = self.shapes.iter().filter(|s| s.floor == floor);
             shapes
                 .filter_map(|s| s.around(x, y))
-                .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+                .max_by(|a, b| area(a).total_cmp(&area(b)))
         };
         let r = on(floor).or_else(|| on(""))?;
         let part = |v: f32, size: f32| f64::from(v / size);

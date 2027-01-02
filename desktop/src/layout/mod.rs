@@ -14,7 +14,7 @@ mod zoom;
 #[cfg(test)]
 mod tests;
 
-pub use camera::Camera;
+pub use camera::{Camera, BUILDING_EDGE};
 pub use geo::{drawing_rect, Layers, Point, Projection, Rect};
 pub use hud::Hud;
 pub(crate) use hud::{screenshot_action, shot_error};

@@ -43,6 +43,9 @@
 - Scav raids no longer tick off steps of your PMC quests.
 - A place that the minimap marked as **probably** searched is open again in your next raid. The places you crossed
   off yourself stay crossed off. Under **Quests**, a **?** now marks a place that is only a guess.
+- The map no longer zooms in and out when you walk through small rooms of a large building, such as the mall on
+  Interchange. A room behind a wall now keeps the view of its building, and a zoom you set by hand stays too.
+  A floor that is smaller than the building still gets its own view.
 - New quests no longer stay hidden in PvE and PvP while tarkov.dev lists them only for the season, such as
   No One Walks Away from This Business.
 - The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and
