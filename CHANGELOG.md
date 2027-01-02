@@ -35,6 +35,8 @@
 
 **Fixes**
 
+- If the game reports an active quest as accepted once more, only this quest starts over. Before, you lost the
+  progress of all your quests in that mode.
 - New quests no longer stay hidden in PvE and PvP while tarkov.dev lists them only for the season, such as
   No One Walks Away from This Business.
 - The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and

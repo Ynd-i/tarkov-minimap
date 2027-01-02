@@ -49,7 +49,9 @@ your position is estimated between screenshots and where that goes wrong.
   All of them are in `accuracy.jsonl`.
 - **Current map, PvP / PvE / season, PMC or Scav raid, raid start and end, your quests**: read from the
   game's own text logs (`<game folder>\Logs`). Quests you accept or finish in game appear and
-  disappear by themselves; no account or tracker website is needed.
+  disappear by themselves; no account or tracker website is needed. The log doesn't mention a wipe. The minimap
+  assumes one when you accept a quest again that you had finished. It then clears your quest progress in that
+  mode (PvP, PvE or season). Until then, switch off quests you no longer have under **Quests**.
 - **Exits for your character and spawn.** The minimap uses game logs to identify your PMC or
   Scav. If it cannot tell, both sets stay visible. You can correct the character for this raid
   under **Quests > Exits > Character this raid**. The next raid starts on Auto.

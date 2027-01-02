@@ -151,11 +151,18 @@ impl Quests {
                 return false;
             }
         }
-        let p = self.profiles.entry(mode.to_owned()).or_default();
-        if status == Status::Active
+        // Only a wipe lets a player take a finished permanent quest again. One that
+        // is still running starts over by itself.
+        let wiped = status == Status::Active
             && self.permanent.contains(id)
-            && p.status.get(id).is_some_and(|(s, _)| *s != Status::Failed)
-        {
+            && self.profiles.get(mode).is_some_and(|p| {
+                p.status
+                    .get(id)
+                    .is_some_and(|(s, _)| *s == Status::Completed)
+                    || self.implied_done(p).contains(id)
+            });
+        let p = self.profiles.entry(mode.to_owned()).or_default();
+        if wiped {
             p.status.clear();
             p.wipe_at = t;
         }

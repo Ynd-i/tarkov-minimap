@@ -88,6 +88,39 @@ fn duplicate_messages_dailies_and_restarts_do_not_wipe_other_quests() {
 }
 
 #[test]
+fn a_repeated_start_is_a_wipe_only_if_the_quest_was_finished() {
+    let store = store();
+    let mut q = Quests::default();
+    let again = |t: i64| {
+        let mut ev = event("a", "started", t);
+        ev["msgId"] = format!("m{t}").into();
+        ev
+    };
+    q.rebuild(
+        &store,
+        &[
+            event("d", "finished", 1),
+            again(2),
+            event("r", "started", 3),
+        ],
+    );
+    let mut user = json!({"done":{"Regular":{"v":4,"other":4}}});
+    // Taken again while it still runs. Only this quest starts over.
+    assert!(q.apply(&again(5), "Regular"));
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["active"], json!(["a", "r"]));
+    assert_eq!(p["completed"], json!(["d"]));
+    assert_eq!(p["done"], json!(["other"]));
+    // Quest c needs a, so a was finished even if the log does not say so.
+    assert!(q.apply(&event("c", "started", 6), "Regular"));
+    assert!(q.apply(&again(7), "Regular"));
+    let p = q.payload(&store, &mut user, "Regular", "customs");
+    assert_eq!(p["active"], json!(["a"]));
+    assert_eq!(p["completed"], json!([]));
+    assert_eq!(p["done"], json!([]));
+}
+
+#[test]
 fn fractional_screenshot_marks_are_compared_to_the_wipe_time() {
     let store = store();
     let mut q = Quests::default();
