@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 **A new look**
 
@@ -20,6 +20,8 @@
 - A planned route starts with its list. Click a quest to see on the map where it leads. Under **To bring** each
   thing has a row of its own.
 - **Exits** has dots in the colours of the map, and its explanations wait behind a **?** too.
+- **Settings > UI > Window > Hide bars when locked** is now called **Hide status when locked**. PvP or PvE shows
+  when you point at your spawn side, or always in a large window.
 
 **A route for one trader**
 
