@@ -483,8 +483,15 @@ impl App<'_> {
                 } else {
                     let actions = self.panels.blur();
                     self.actions(actions);
-                    self.pointer.map_down = true;
-                    self.view.pan_start(p);
+                    // The space between the buttons does nothing.
+                    let covered = self
+                        .display
+                        .as_ref()
+                        .is_some_and(|d| d.frame.hud.controls.cover(p));
+                    if !covered {
+                        self.pointer.map_down = true;
+                        self.view.pan_start(p);
+                    }
                 }
             }
             Event::Up(p) => {

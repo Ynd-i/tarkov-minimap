@@ -115,6 +115,15 @@ pub struct Controls {
 }
 
 impl Controls {
+    /// Whether they keep the pointer from the map at this point.
+    pub fn cover(&self, p: Point) -> bool {
+        self.groups.iter().any(|g| g.contains(p))
+            || self
+                .parts
+                .iter()
+                .any(|part| part.control == Control::Handle && part.rect.contains(p))
+    }
+
     fn part(&mut self, control: Control, rect: Rect, text: impl Into<String>) {
         self.parts.push(Part {
             control,

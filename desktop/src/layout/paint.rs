@@ -285,7 +285,11 @@ impl Frame {
         })
     }
 
+    /// A marker under the controls can't be reached.
     pub fn hit(&self, p: Point) -> Option<&Hit> {
+        if self.hud.controls.cover(p) {
+            return None;
+        }
         self.hits.iter().rev().find(|h| h.rect.contains(p))
     }
 }

@@ -2984,3 +2984,27 @@ fn a_panel_hides_the_controls_under_it_and_leaves_the_rest() {
         }
     }
 }
+
+#[test]
+fn a_marker_under_the_controls_neither_answers_nor_explains_itself() {
+    let mut s = state();
+    s["settings"]["follow"] = json!(false);
+    s["bundle"]["bosses"] = json!([{"x":0,"z":0,"boss":"Boss","who":[{"chance":30}]}]);
+    let mut v = view(&s, 340., 372.);
+    let f = frame(&mut v, NOW);
+    let boss = marker(&f, "boss:0").center;
+    assert!(f.hit(boss).is_some());
+    let button = control(&f, Control::Settings).unwrap().rect.center();
+    let handle = control(&f, Control::Handle).unwrap().rect.center();
+    for target in [button, handle] {
+        let at = marker(&frame(&mut v, NOW), "boss:0").center;
+        v.pan_start(at);
+        v.pan_to(target, NOW);
+        v.pan_end();
+        let f = v.frame(NOW, false, Some(target), measure);
+        let boss = marker(&f, "boss:0").center;
+        assert!(boss.distance(target) < 1., "{boss:?} {target:?}");
+        assert!(f.hits.iter().any(|h| h.rect.contains(target)));
+        assert!(f.hit(target).is_none() && f.tooltip.is_empty());
+    }
+}
