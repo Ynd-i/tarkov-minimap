@@ -4,7 +4,7 @@
 use super::{
     array,
     catalog::Objective,
-    entries, object,
+    entries, num, object,
     progress::{Evidence, Progress},
     text, DataStore, Xz,
 };
@@ -59,6 +59,29 @@ pub fn unpack_used(user: &mut Value) {
     if let Some(packed) = user.get_mut("packed").and_then(Value::as_object_mut) {
         packed.retain(|key, _| key.starts_with("k:"));
     }
+}
+
+/// What the minimap guessed in an earlier raid says nothing about this one. A
+/// place that the player crossed off stays. Returns whether anything changed.
+pub fn forget_guesses(user: &mut Value, raid: i64) -> bool {
+    let mut changed = false;
+    let modes = user.get_mut("checked").and_then(Value::as_object_mut);
+    for places in modes
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, v)| v.as_object_mut())
+    {
+        places.retain(|_, v| {
+            let own = array(&v["own"]).to_vec();
+            if num(&v["t"]) >= raid as f64 || array(&v["keys"]) == own {
+                return true;
+            }
+            changed = true;
+            v["keys"] = own.into();
+            !array(&v["keys"]).is_empty()
+        });
+    }
+    changed
 }
 
 fn bucket<'a>(user: &'a mut Value, name: &str, mode: &str) -> &'a mut Map<String, Value> {
@@ -310,6 +333,7 @@ impl Quests {
         });
         for (name, extra) in [
             ("tally", part("tally", "n")),
+            ("own", part("checked", "own")),
             ("elsewhere", data.elsewhere(mode, key, &active)),
         ] {
             if entries(&extra).next().is_some() {
@@ -366,17 +390,12 @@ impl Quests {
                     checked["keys"].as_array_mut().unwrap().push(place.into());
                     checked["t"] = event.t.into();
                 }
-                how => {
-                    let (code, label) = if how == Evidence::Visited {
-                        ("visited", "Visited")
-                    } else {
-                        ("planted", "Placed")
-                    };
+                Evidence::Visited => {
                     bucket(user, "auto", mode)
-                        .insert(id.to_owned(), json!({"t": event.t, "how": code}));
+                        .insert(id.to_owned(), json!({"t": event.t, "how": "visited"}));
                     bucket(user, "checked", mode).shift_remove(id);
                     notes.push(format!(
-                        "{label}: {} – {}",
+                        "Visited: {} – {}",
                         text(&task["name"]),
                         text(&obj["text"])
                     ));
@@ -469,7 +488,9 @@ impl Quests {
             }
             // One more part, such as the second of three markers.
             "objective-step" => {
-                if done_ids(user, mode).contains(id) {
+                // A place that the player crossed off already counts.
+                let own = array(&user["checked"][mode][id]["own"]);
+                if done_ids(user, mode).contains(id) || own.contains(value) {
                     return false;
                 }
                 let n = tally(user, mode, id) + 1;
@@ -499,17 +520,22 @@ impl Quests {
                     return false;
                 }
                 let checked = bucket(user, "checked", mode);
-                let mut keys = array(&checked.get(id).unwrap_or(&Value::Null)["keys"]).to_vec();
-                keys.retain(|k| k != place);
-                if value["on"] == true {
-                    keys.push(place.into());
-                } else {
+                let entry = checked.get(id).unwrap_or(&Value::Null);
+                // "own" holds those of the keys that the player crossed off.
+                let [mut keys, mut own] = ["keys", "own"].map(|k| array(&entry[k]).to_vec());
+                for list in [&mut keys, &mut own] {
+                    list.retain(|k| k != place);
+                    if value["on"] == true {
+                        list.push(place.into());
+                    }
+                }
+                if value["on"] != true {
                     self.progress.forget(id, now);
                 }
                 if keys.is_empty() {
                     checked.shift_remove(id);
                 } else {
-                    checked.insert(id.to_owned(), json!({"keys": keys, "t": now}));
+                    checked.insert(id.to_owned(), json!({"keys": keys, "own": own, "t": now}));
                 }
             }
             "route-trader" => {

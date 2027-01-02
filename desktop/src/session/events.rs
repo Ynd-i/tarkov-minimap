@@ -174,8 +174,16 @@ impl Session {
         }
         self.history = events;
         self.raid = raid;
+        self.begin_quests();
         self.detected = found;
         self.refresh_rules();
+    }
+
+    fn begin_quests(&mut self) {
+        let start = stamp(&self.raid.data["startT"]);
+        if self.raid.started() && content::forget_guesses(&mut self.profile.quests, start) {
+            self.save_quests();
+        }
     }
 
     /// End a raid whose end the game never logged. Returns true if there was one.
@@ -215,6 +223,7 @@ impl Session {
             "sens" => self.tracker.set_sensitivity(num(&ev["value"])),
             "start" => {
                 self.raid.data["startT"] = t.into();
+                self.begin_quests();
                 self.raid.settle(&self.profile.quests);
                 self.shots.begin();
                 self.effects.push(Effect::RaidWindow(true));

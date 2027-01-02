@@ -1,5 +1,5 @@
-//! Evidence from corrected path legs. Only provable visits and timed plants
-//! complete an objective. Weaker evidence marks the individual place as checked.
+//! Evidence from corrected path legs. Only a provable visit completes an
+//! objective. Weaker evidence marks the individual place as checked.
 
 use super::{array, exits::inside_outline, num, objectives::plant_time, text, Xz};
 use serde_json::Value;
@@ -88,7 +88,6 @@ struct Stay {
 #[derive(Debug, PartialEq)]
 pub(super) enum Evidence {
     Visited,
-    Planted,
     Checked(String),
 }
 
@@ -210,13 +209,15 @@ impl Progress {
                         }
                     }
                 }
-                // Neither a long stay nor a beacon trigger proves a marker was placed.
+                // Standing there for long enough proves neither a planted item
+                // nor, for "mark", a placed marker.
                 "plantItem" | "plantQuestItem" => {
                     let seconds = obj["plantTime"]
                         .as_f64()
                         .filter(|n| *n > 0.0)
-                        .or_else(|| plant_time(id));
-                    let need = (seconds.unwrap_or(PLANT_DEFAULT_S) - PLANT_SLACK_S) * 1000.0;
+                        .or_else(|| plant_time(id))
+                        .unwrap_or(PLANT_DEFAULT_S);
+                    let need = (seconds - PLANT_SLACK_S) * 1000.0;
                     for s in &stays {
                         if !fresh(s.start) || (s.end.saturating_sub(s.start) as f64) < need {
                             continue;
@@ -225,14 +226,6 @@ impl Progress {
                             height_ok(z, s.fix.y)
                                 && depth(z, s.fix.at) >= s.fix.slack - PLANT_EDGE_M
                         }) {
-                            if seconds.is_some() {
-                                done = Some(Event {
-                                    id,
-                                    t: s.end,
-                                    how: Evidence::Planted,
-                                });
-                                break;
-                            }
                             check(zone, s.end);
                         }
                     }

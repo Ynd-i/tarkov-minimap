@@ -356,7 +356,7 @@ fn legacy_versions_load_but_need_refresh() {
 }
 
 #[test]
-fn a_placement_time_is_asked_only_for_objectives_it_can_tick() {
+fn a_placement_time_is_asked_only_where_the_minimap_uses_it() {
     let cache = Cache::new();
     let zones = json!([{"map":"m","x":1,"y":0,"z":1}]);
     let data = cache.data(&json!({

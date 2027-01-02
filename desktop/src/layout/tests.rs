@@ -1663,7 +1663,11 @@ fn marker_actions_hover_and_spawn_expiry_are_in_map_coordinates() {
     let mut v = view(&s, 400., 300.);
     let f = frame(&mut v, NOW);
     for (id, action, detail) in [
-        ("q:t:a:0", Action::Pin("a".into()), "Visit the cache · 25 m"),
+        (
+            "q:t:a:0",
+            Action::Pin("a".into(), None),
+            "Visit the cache · 25 m",
+        ),
         ("pack", Action::Pack, "within about 7 m"),
         ("sp:0", Action::Info, "West side"),
         ("boss:0", Action::Info, "30% on this map after 2 min"),
@@ -2206,6 +2210,30 @@ fn arrival_card_says_what_to_do_and_ticks_the_nearest_objective() {
     s["quests"]["checked"] = json!({"a":["25:0"]});
     v.sync(&s, NOW);
     assert_eq!(v.at_hand(), Some(("a".into(), Some("30:0".into()))));
+    // For a stash it is only a guess until the player ticks or crosses it off.
+    let mut stash = s.clone();
+    stash["quests"]["mapTasks"][0]["objectives"][0]["type"] = json!("plantItem");
+    v.sync(&stash, NOW);
+    assert_eq!(v.at_hand(), Some(("a".into(), place.clone())));
+    let f = frame(&mut v, NOW);
+    assert!(!f.hud.card.is_empty() && !marker(&f, "q:t:a:0").faded);
+    assert!(f
+        .hits
+        .iter()
+        .any(|h| h.action == Action::Pin("a".into(), place.clone())));
+    // A right-click names the place also for a quest that is not on the route.
+    stash["route"]["quests"][0]["in"] = false.into();
+    v.sync(&stash, NOW);
+    let f = frame(&mut v, NOW);
+    assert!(f
+        .hits
+        .iter()
+        .any(|h| h.action == Action::Pin("a".into(), place.clone())));
+    stash["route"]["quests"][0]["in"] = true.into();
+    stash["quests"]["own"] = json!({"a":["25:0"]});
+    v.sync(&stash, NOW);
+    assert_eq!(v.at_hand(), Some(("a".into(), Some("30:0".into()))));
+    v.sync(&s, NOW);
     let panel = v.frame(NOW, true, None, measure);
     assert!(panel.hud.card.is_empty());
     v.resize(150., 120.);

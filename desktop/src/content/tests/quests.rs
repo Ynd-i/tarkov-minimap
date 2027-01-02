@@ -121,6 +121,62 @@ fn a_repeated_start_is_a_wipe_only_if_the_quest_was_finished() {
 }
 
 #[test]
+fn a_new_raid_forgets_guessed_places_but_not_those_of_the_player() {
+    let store = store();
+    let mut q = Quests::default();
+    q.rebuild(&store, &[event("a", "started", 10)]);
+    let mut user = json!({});
+    let seen = |x: i32, t: i64| {
+        json!({"watched":true,"trusted":true,"err":0,"points":[
+            {"x":x,"y":0,"z":x,"t":t,"slack":0,"real":true},
+            {"x":x,"y":0,"z":x,"t":t+3000,"slack":0,"real":true}]})
+    };
+    let place = |key: &str, on: bool| json!({"place":key,"on":on});
+    q.on_leg(&store, &mut user, "Regular", "customs", &seen(10, 1000));
+    for (id, key, on) in [
+        ("i", "70:70", true),
+        ("i", "80:80", true),
+        ("i", "80:80", false),
+    ] {
+        assert!(q.edit(
+            &store,
+            &mut user,
+            "Regular",
+            "place-checked",
+            id,
+            &place(key, on),
+            5000
+        ));
+    }
+    let shown = |q: &Quests, user: &mut Value| {
+        q.payload(&store, user, "Regular", "customs")["checked"].clone()
+    };
+    assert_eq!(shown(&q, &mut user), json!({"i":["10:10","70:70"]}));
+    // A restart during the same raid keeps them.
+    assert!(!forget_guesses(&mut user, 900));
+    assert!(forget_guesses(&mut user, 6000));
+    assert_eq!(shown(&q, &mut user), json!({"i":["70:70"]}));
+    assert!(!forget_guesses(&mut user, 7000));
+    // What the player confirms is no guess any more.
+    q.on_leg(&store, &mut user, "Regular", "customs", &seen(10, 8000));
+    assert!(q.edit(
+        &store,
+        &mut user,
+        "Regular",
+        "place-checked",
+        "i",
+        &place("10:10", true),
+        9000
+    ));
+    assert!(!forget_guesses(&mut user, 10000));
+    assert_eq!(shown(&q, &mut user), json!({"i":["70:70","10:10"]}));
+    // Version 0.3.0 saved only guesses.
+    let mut old = json!({"checked":{"Regular":{"i":{"keys":["10:10"],"t":1000}}}});
+    assert!(forget_guesses(&mut old, 2000));
+    assert_eq!(old["checked"]["Regular"], json!({}));
+}
+
+#[test]
 fn fractional_screenshot_marks_are_compared_to_the_wipe_time() {
     let store = store();
     let mut q = Quests::default();
@@ -279,14 +335,14 @@ fn auto_ticks_place_checks_manual_timers_and_retractions_round_trip() {
     ));
     q.reset_progress();
     assert_eq!(apply(&mut q, &mut user, leg(25, 6000, 17000)), None);
+    // The player may only have waited there.
     assert_eq!(
         apply(&mut q, &mut user, leg(25, 17000, 18000)).as_deref(),
-        Some("Placed: First – Plant")
+        Some("")
     );
     let p = q.payload(&store, &mut user, "Regular", "customs");
-    assert_eq!(p["done"], json!(["p"]));
-    assert_eq!(p["auto"], json!({"p":"planted"}));
-    assert_eq!(p["checked"], json!({}));
+    assert_eq!(p["done"], json!([]));
+    assert_eq!(p["checked"], json!({"p":["25:25"]}));
     assert!(q.edit(
         &store,
         &mut user,

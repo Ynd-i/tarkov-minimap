@@ -96,9 +96,9 @@ fn objective_for(obj: &Objective, ids: &HashSet<&str>, manual_times: &Value) -> 
             out["plantTime"] = number(seconds);
         }
     }
-    // A marker is ticked by hand, so its time is only information.
-    let by_time = timed && obj.kind.as_deref() != Some("mark");
-    out["editableTime"] = (by_time && known.is_none() && !points.is_empty()).into();
+    // Nothing is guessed at a marker, so its time is only information.
+    let guessed = timed && obj.kind.as_deref() != Some("mark");
+    out["editableTime"] = (guessed && known.is_none() && !points.is_empty()).into();
     out["anyOf"] = (zones.is_empty() && !locations.is_empty()).into();
     out["points"] = Value::Array(points);
     Some(out)

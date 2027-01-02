@@ -770,3 +770,27 @@ fn only_a_pmc_raid_ticks_quests() {
         }
     });
 }
+
+#[test]
+fn guessed_places_last_for_one_raid_also_across_a_restart() {
+    exercise("guesses", |s| {
+        with_quest(s);
+        let guess = |t: i64| json!({"Regular":{"i":{"keys":["90:-40"],"t":t}}});
+        let saved = |s: &Session| {
+            profile::read_json(&s.profile.root.join("quests.json")).unwrap()["checked"].clone()
+        };
+        // The raid starts while the minimap runs.
+        let (start, before) = (history().pop().unwrap(), &history()[..3]);
+        s.replay(before.to_vec(), 9500);
+        s.profile.quests["checked"] = guess(4000);
+        s.event(start, 10_000);
+        assert_eq!(saved(s), json!({"Regular":{}}));
+        // The minimap starts during the raid, which may be a later one.
+        for (t, kept) in [(4000, json!({"Regular":{}})), (11_000, guess(11_000))] {
+            s.profile.quests["checked"] = guess(t);
+            s.save_quests();
+            s.replay(history(), 14_500);
+            assert_eq!(saved(s), kept);
+        }
+    });
+}

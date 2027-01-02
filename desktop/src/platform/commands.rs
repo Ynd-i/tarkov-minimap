@@ -402,9 +402,9 @@ impl App<'_> {
             .and_then(|d| d.frame.hit(p))
             .map(|h| h.action.clone());
         match (action, right) {
-            (Some(MapAction::Pin(id)), true) => self.mark(&id, Value::Null),
+            (Some(MapAction::Pin(id, place)), true) => self.mark(&id, place.into()),
             (Some(MapAction::Done(id, place)), false) => self.mark(&id, place.into()),
-            (Some(MapAction::Pin(id)), false) => self.view.toggle_pin(&id),
+            (Some(MapAction::Pin(id, _)), false) => self.view.toggle_pin(&id),
             (Some(MapAction::Exit(id)), true) => self.command("exitNotMine", &json!([id])),
             (Some(MapAction::Pack), true) => self.command("packClear", &json!([])),
             (Some(MapAction::Floor), false) => self.panel(Panel::Floor),

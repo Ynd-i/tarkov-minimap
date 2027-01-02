@@ -22,7 +22,7 @@ pub use cache::DataStore;
 pub use catalog::Dataset;
 pub use exits::route_exits;
 pub use floorplan::{compose, update_plan};
-pub use quests::{route_here, unpack_used, Quests, RouteContext};
+pub use quests::{forget_guesses, route_here, unpack_used, Quests, RouteContext};
 pub(crate) use storeys::{Building, Buildings};
 
 use serde_json::{Map, Value};
