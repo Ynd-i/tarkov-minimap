@@ -9,6 +9,7 @@
   bottom right. Floor, spawn side and the age of your last screenshot are at the bottom left.
 - Drag the small handle at the top to move the window.
 - Buttons, lists and panels are now grey and white, so a colour always means something on the map.
+- Their corners are squircles: they bend gently into the curve instead of starting a circle at once.
 - In a large window, such as on a second screen, the buttons are bigger, and Quests and Settings open beside
   the map.
 - The settings have more room. Long explanations wait behind a **?** next to the heading.
