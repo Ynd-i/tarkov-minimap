@@ -410,6 +410,7 @@ impl Ui<'_> {
             self.toggle("Place names only when zoomed in", "placeZoom");
         }
         if self.group("Hotkeys", false) {
+            self.toggle("Show keys while locked", "show.keys");
             self.hotkeys();
         }
     }

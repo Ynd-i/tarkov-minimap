@@ -809,6 +809,7 @@ fn settings_cover_all_toggles_options_and_folders() {
         "show.trail",
         "show.edges",
         "show.route",
+        "show.keys",
         "nearAlert",
         "trashScreenshots",
     ]

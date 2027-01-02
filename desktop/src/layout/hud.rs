@@ -276,6 +276,43 @@ impl Hud {
         hotkey(state, "done").into()
     }
 
+    /// The keys to remind of while the map ignores the mouse, most useful first.
+    pub(super) fn keys(state: &Value) -> Vec<(String, &'static str)> {
+        let s = &state["settings"];
+        if s["locked"] != true || s["show"]["keys"] == false {
+            return Vec::new();
+        }
+        let split = |action| {
+            let key = hotkey(state, action);
+            let (held, last) = key.split_at(key.rfind('+').map_or(0, |i| i + 1));
+            let last = match last {
+                "Up" => "↑",
+                "Down" => "↓",
+                "Left" => "←",
+                "Right" => "→",
+                other => other,
+            };
+            (held, last)
+        };
+        let full = |action| {
+            let (held, last) = split(action);
+            format!("{held}{last}")
+        };
+        let mut keys = vec![(full("nextTarget"), "next stop")];
+        let ((held, closer), (other, wider)) = (split("zoomIn"), split("zoomOut"));
+        if held == other && !closer.is_empty() && !wider.is_empty() {
+            keys.push((format!("{held}{closer}/{wider}"), "zoom"));
+        } else {
+            keys.push((full("zoomOut"), "zoom out"));
+            keys.push((full("zoomIn"), "zoom in"));
+        }
+        keys.push((full("lock"), "unlock"));
+        keys.push((full("done"), "done"));
+        keys.push((full("toggle"), "hide"));
+        keys.retain(|(key, _)| !key.is_empty());
+        keys
+    }
+
     pub(super) fn refresh(&mut self, view: &MapView, now: i64) {
         self.follow = view.following();
         self.overview = view.overview();
@@ -406,15 +443,20 @@ fn ellipsize(text: &str, width: f64, font: Font, measure: &mut Measure<'_>) -> S
 const INFO: Font = Font::new(10.5, 600);
 const HINT: Font = Font::new(11., 400);
 const FLOOR: Font = Font::new(12., 600);
+/// The line with the keys, below the map and its hint.
+const KEYS: f64 = 16.;
 
 pub(super) fn prepare_hint(view: &mut MapView, measure: &mut Measure<'_>) -> Vec<String> {
     let inset = if view.opts.compact { 22. } else { 38. };
     let lines = wrap(&view.hud.hint, (view.size.x - inset).max(1.), HINT, measure);
-    let height = if !lines.is_empty() && view.opts.compact {
+    let mut height = if !lines.is_empty() && view.opts.compact {
         (lines.len() as f64 * 14.85 + 10.).ceil()
     } else {
         0.
     };
+    if !view.opts.keys.is_empty() {
+        height += KEYS;
+    }
     if height != view.hint_height {
         view.hint_height = height;
         view.rescale();
@@ -472,6 +514,7 @@ pub(super) fn controls(
             ));
         }
     }
+    key_line(view, cmd, measure);
     if !hud.clock.is_empty() || !hud.fix.is_empty() {
         let mut right = w;
         for (s, color, bg) in [
@@ -560,7 +603,8 @@ pub(super) fn controls(
                 tip: String::new(),
             });
         }
-        if view.opts.locked {
+        let named = view.opts.keys.iter().any(|(_, does)| *does == "unlock");
+        if view.opts.locked && !named {
             let font = Font::new(10., 400);
             let width = measure(&view.opts.lock_key, font) + 26.;
             let rect = Rect::new(w - 5. - width, h - 22.5, w - 5., h - 5.);
@@ -607,6 +651,42 @@ pub(super) fn controls(
             QUEST
         };
         frame.alert = Some(Stroke::new(color, if hud.blink { 6. } else { 3. }));
+    }
+}
+
+/// As many keys as fit, in full, because a letter alone does something else in
+/// the game.
+fn key_line(view: &MapView, cmd: &mut Vec<Paint>, measure: &mut Measure<'_>) {
+    const KEY: Font = Font::new(10., 600);
+    const DOES: Font = Font::new(10., 400);
+    const GAP: f64 = 12.;
+    let Point { x: w, y: h } = view.size;
+    if view.opts.keys.is_empty() {
+        return;
+    }
+    let mut shown = Vec::new();
+    let mut total = 0.;
+    for (key, does) in &view.opts.keys {
+        let (key_w, does_w) = (measure(key, KEY), measure(does, DOES));
+        let gap = if shown.is_empty() { 0. } else { GAP };
+        let next = total + gap + key_w + 4. + does_w;
+        if next > w - 12. {
+            break;
+        }
+        total = next;
+        shown.push((key, does, key_w, does_w));
+    }
+    cmd.push(Paint::block(Rect::new(0., h - KEYS, w, h), 0., 0xd90a1113));
+    let mut x = (w - total) / 2.;
+    for (key, does, key_w, does_w) in shown {
+        for (s, font, color, width, after) in [
+            (key.as_str(), KEY, TEXT, key_w, 4.),
+            (*does, DOES, MUTED, does_w, GAP),
+        ] {
+            let rect = Rect::new(x, h - KEYS, x + width, h);
+            cmd.push(Paint::label(rect, s, font, color, false));
+            x += width + after;
+        }
     }
 }
 

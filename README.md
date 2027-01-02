@@ -107,7 +107,8 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | Correct the narrow beam of your marker if it shows without aiming, or is missing while you aim | `Ctrl+Alt+A` |
 | Fix a marker that runs ahead or falls behind | **Settings > Preferences > Movement speed** |
 
-You can change the hotkeys under **Settings > UI > Hotkeys**.
+While the map is locked, a line at the bottom shows the most useful keys, as many as fit. You can change the
+hotkeys, or switch the line off, under **Settings > UI > Hotkeys**.
 
 ### Reading the map
 

@@ -17,7 +17,7 @@ pub fn defaults() -> Value {
         "show":{
             "pmc":true,"scav":true,"shared":true,"transits":true,"spawns":true,"bosses":true,
             "exitsExtra":true,"clock":true,"exitsUnlisted":false,"labels":true,"questLabels":true,
-            "extractLabels":true,"trail":true,"edges":true,"walls":false,"route":true
+            "extractLabels":true,"trail":true,"edges":true,"walls":false,"route":true,"keys":true
         },
         "nearAlert":true,"nearMeters":40,"placeZoom":true,"spawnSeconds":180,"marker":"dot","exitLabel":"number",
         "packMark":true,"autoQuests":true,"raidShow":true,"startWithWindows":false,"autoUpdate":true,
