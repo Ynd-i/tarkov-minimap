@@ -43,7 +43,7 @@ fn fresh(scene: i64) -> Value {
         "sceneT":scene,"startT":null,"endT":null,"firstPos":null,"profile":null,
         "side":null,"transit":false,"explicitSide":false,"sideOverride":null,
         "listedSide":null,"clockEnd":null,"zone":null,"zoneBy":null,"spawn":null,
-        "from":null,"route":null,"hidden":[],"listed":null
+        "from":null,"route":null,"hidden":[],"listed":null,"uncertain":[]
     })
 }
 
@@ -272,6 +272,9 @@ impl Raid {
         ] {
             saved[key] = self.data[key].clone();
         }
+        if !array(&self.data["uncertain"]).is_empty() {
+            saved["uncertain"] = self.data["uncertain"].clone();
+        }
         Some(saved)
     }
 
@@ -307,6 +310,7 @@ impl Raid {
         }
         if r["listed"].is_null() && saved["listed"].is_object() {
             r["listed"] = saved["listed"].clone();
+            r["uncertain"] = saved["uncertain"].clone();
             r["listedSide"] = if present(&saved["listedSide"]) {
                 &saved["listedSide"]
             } else {
