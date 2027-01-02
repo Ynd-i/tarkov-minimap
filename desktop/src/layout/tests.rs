@@ -2674,3 +2674,21 @@ fn the_arrival_card_makes_room_for_the_look() {
     assert!(frame(&mut v, PRESS + 450).hud.card.is_empty());
     assert!(!frame(&mut v, PRESS + 8000).hud.card.is_empty());
 }
+
+#[test]
+fn the_look_leaves_out_a_stop_where_the_player_has_been() {
+    let mut s = peek_state();
+    s["quests"]["checked"] = json!({"east":["250:0"]});
+    s["quests"]["passed"] = json!(["east"]);
+    s["route"]["stops"][0]["passed"] = json!(true);
+    let mut v = indoors(&s);
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    assert_eq!(v.target().unwrap().id, "q:t:west:0");
+    assert!(seen(&v, 0., 0.) && seen(&v, -300., 0.));
+    assert!(v.pin().is_none());
+    for next in ["side", "west", "side"] {
+        v.show_next(PRESS + 1000);
+        assert_eq!(v.pin(), Some(next));
+    }
+}
