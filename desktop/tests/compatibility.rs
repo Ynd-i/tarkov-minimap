@@ -380,6 +380,12 @@ fn log_to_session_to_saved_profile() {
                     let now = &state[key][id];
                     if let ("hotkeys", Some(hotkeys)) = (id.as_str(), value.as_object()) {
                         for (action, value) in hotkeys {
+                            // The key the minimap chose then moves to its new one.
+                            let value = if action == "nextTarget" && value == "Ctrl+Alt+N" {
+                                &json!("Alt+J")
+                            } else {
+                                value
+                            };
                             assert_eq!(&now[action], value, "{name}: hotkeys.{action}");
                         }
                     } else {

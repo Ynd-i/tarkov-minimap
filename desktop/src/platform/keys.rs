@@ -7,7 +7,7 @@ const ACTIONS: [(&str, &[&str]); 8] = [
     ("lock", &["Ctrl+Alt+K", "Ctrl+Shift+L", "Alt+Shift+L"]),
     ("zoomIn", &["Ctrl+Alt+PageUp", "Ctrl+Alt+Right"]),
     ("zoomOut", &["Ctrl+Alt+PageDown", "Ctrl+Alt+Left"]),
-    ("nextTarget", &["Ctrl+Alt+B", "Ctrl+Shift+N"]),
+    ("nextTarget", &["Alt+P", "Ctrl+Alt+N"]),
     ("done", &["Ctrl+Alt+J", "Ctrl+Shift+K"]),
     ("side", &["Ctrl+Alt+X", "Ctrl+Shift+E"]),
     ("aim", &["Ctrl+Alt+Z", "Ctrl+Shift+A"]),
