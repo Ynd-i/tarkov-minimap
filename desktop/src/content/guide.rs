@@ -6,7 +6,7 @@ use super::exits::inside;
 use super::floorplan::load_ways;
 use super::route::{open, plan_route, Wish};
 use super::{array, num, number, round, tenth, text, Xz};
-use crate::tracking::{Spot, Toll, Ways};
+use crate::tracking::{Spot, Ways};
 use indexmap::IndexSet;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -15,11 +15,8 @@ use std::sync::{Arc, Mutex};
 
 /// Each place is searched from once. The rest counts as straight lines.
 const MOST: usize = 60;
-/// Around traps without an outline, and around a door.
+/// Around traps without an outline, to each side and in height.
 const TRAP: f64 = 2.0;
-const DOOR: f64 = 0.8;
-/// How far the height of a door or a trap can be from the floor.
-const STOREY: f64 = 2.0;
 /// How far the player can be beside the way before there is a new one.
 const ASTRAY: f64 = 12.0;
 /// A position can be this uncertain and still be on the way.
@@ -315,13 +312,6 @@ pub fn hazards(rules: &Value, packed: &Value) -> Value {
 }
 
 fn avoid(ways: &mut Ways, avoid: &Value) {
-    let around = |p: Xz, r: f64| [p.x - r, p.x + r, p.z - r, p.z + r];
-    let close = |spot: &Value, p: Xz, r: f64| {
-        let height = spot["y"].as_f64();
-        move |x: f64, y: f64, z: f64| {
-            p.distance(Xz { x, z }) <= r && height.is_none_or(|h| (h - y).abs() <= STOREY)
-        }
-    };
     for zone in array(&avoid["hazards"]) {
         let area: Vec<_> = array(&zone["outline"])
             .iter()
@@ -329,7 +319,12 @@ fn avoid(ways: &mut Ways, avoid: &Value) {
             .collect();
         if area.len() < 3 {
             if let Some(p) = Xz::point(zone) {
-                ways.charge(Toll::Danger, around(p, TRAP), close(zone, p, TRAP));
+                let around = [p.x - TRAP, p.x + TRAP, p.z - TRAP, p.z + TRAP];
+                let height = zone["y"].as_f64();
+                ways.avoid(around, |x, y, z| {
+                    let level = height.is_none_or(|h| (h - y).abs() <= TRAP);
+                    level && p.distance(Xz { x, z }) <= TRAP
+                });
             }
             continue;
         }
@@ -345,13 +340,13 @@ fn avoid(ways: &mut Ways, avoid: &Value) {
         let low = zone["bottom"].as_f64().unwrap_or(f64::NEG_INFINITY);
         let high = zone["top"].as_f64().unwrap_or(f64::INFINITY);
         // The player reaches up into a zone that begins above the floor.
-        ways.charge(Toll::Danger, bounds, |x, y, z| {
+        ways.avoid(bounds, |x, y, z| {
             y + 1.0 >= low && y <= high && inside(&area, Xz { x, z })
         });
     }
     for lock in array(&avoid["locks"]) {
         if let Some(p) = Xz::point(lock) {
-            ways.charge(Toll::Locked, around(p, DOOR), close(lock, p, DOOR));
+            ways.lock(spot(p, lock));
         }
     }
 }

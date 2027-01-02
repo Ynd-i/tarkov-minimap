@@ -1725,7 +1725,7 @@ fn a_way_keeps_out_of_danger_unless_it_ends_there() {
     let (straight, _) = walk(&ways, from, to).unwrap();
     assert!((17.5..19.5).contains(&straight), "{straight}");
     let mined = |x: f64, _: f64, z: f64| (8.0..12.0).contains(&x) && z < 15.0;
-    ways.charge(Toll::Danger, [8.0, 12.0, 0.0, 15.0], mined);
+    ways.avoid([8.0, 12.0, 0.0, 15.0], mined);
     let (around, line) = walk(&ways, from, to).unwrap();
     assert!(around > straight + 2.0);
     let fine = |p: &[[f64; 2]]| {
@@ -1736,25 +1736,48 @@ fn a_way_keeps_out_of_danger_unless_it_ends_there() {
     };
     assert!(line.windows(2).all(fine), "{line:?}");
     assert!(walk(&ways, from, spot(10.0, 1.0, 5.0)).is_some());
+}
 
-    // A locked door is the only way in, or a short cut.
+#[test]
+fn a_locked_door_is_shut_from_its_hinge_to_the_other_side() {
+    // Two corridors with a door between them, and a longer way around.
+    let open = "........................";
+    let wall = "##########..########....";
+    let end = "####################....";
     let rows = [
-        "....#....",
-        "....#....",
-        ".........",
-        "....#....",
-        "....#....",
+        end, open, open, open, open, wall, open, open, open, open, end,
     ];
-    for (rows, through) in [
-        (&rows[..], true),
-        (&[&rows[..], &["........."]].concat(), false),
-    ] {
-        let mut ways = Ways::drawn(rows, 1.0);
-        ways.charge(Toll::Locked, [4.0, 5.0, 2.0, 3.0], |_, _, _| true);
-        let (_, line) = walk(&ways, spot(1.0, 1.0, 2.5), spot(8.0, 1.0, 2.5)).unwrap();
-        let z = crosses(&line, 4.5)[0];
-        assert_eq!((2.0..=3.0).contains(&z), through, "{line:?}");
+    let (from, to) = (spot(1.0, 1.0, 1.5), spot(1.0, 1.0, 4.0));
+    let hinges = [None, Some(5.0), Some(6.0), Some(5.5)];
+    for hinge in hinges {
+        let mut ways = Ways::drawn(&rows, 0.5);
+        if let Some(x) = hinge {
+            ways.lock(spot(x, 1.0, 2.75));
+            // Nobody has to turn back in front of a locked door.
+            let (past, _) = walk(&ways, from, spot(9.0, 1.0, 1.5)).unwrap();
+            assert!(past < 11.0, "{past}");
+        }
+        let (_, line) = walk(&ways, from, to).unwrap();
+        let right = line.iter().map(|p| p[0]).fold(0.0, f64::max);
+        assert_eq!(right < 7.0, hinge.is_none(), "{hinge:?} {line:?}");
     }
+    // It is the only way, or on another storey.
+    let shut = [
+        end,
+        open,
+        open,
+        open,
+        open,
+        "##########..############",
+        open,
+        open,
+    ];
+    let mut ways = Ways::drawn(&shut, 0.5);
+    ways.lock(spot(5.0, 1.0, 2.75));
+    assert!(walk(&ways, from, to).is_some_and(|(metres, _)| metres > 150.0));
+    let mut ways = Ways::drawn(&rows, 0.5);
+    ways.lock(spot(5.0, 4.0, 2.75));
+    assert!(walk(&ways, from, to).is_some_and(|(metres, _)| metres < 20.0));
 }
 
 #[test]

@@ -35,7 +35,7 @@ use moved::Moved;
 use rooms::{Reach, Rooms};
 use walls::{Barriers, Owner, Piece, Walls, TALL, WAIST};
 use ways::Fences;
-pub use ways::{Search, Spot, Toll, Ways};
+pub use ways::{Search, Spot, Ways};
 
 /// Change this when the output changes, so that saved plans are drawn again.
 pub const VERSION: u32 = 4;

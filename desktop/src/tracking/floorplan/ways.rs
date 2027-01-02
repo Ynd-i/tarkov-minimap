@@ -17,6 +17,12 @@ const CLIMB: f64 = 10.0;
 const DANGER: f64 = 60.0;
 /// The same for a door that the player has no key for.
 const LOCKED: f64 = 150.0;
+/// The position of a door is that of its hinge. Its opening reaches this far, and
+/// is narrower than a corridor, also aslant.
+const LEAF: f64 = 1.3;
+const OPENING: f64 = 1.5;
+/// How far the height of a door can be from the floor.
+const STOREY: f64 = 2.0;
 
 const NONE: u8 = u8::MAX;
 /// Set in a link that needs a jump or leads over something low.
@@ -34,13 +40,9 @@ pub(super) struct Fences {
     pub low: Barriers,
 }
 
-/// What makes a way longer than it is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Toll {
-    Danger = 1,
-    Locked = 2,
-}
+/// What makes a way longer than it is, by place.
+const DANGEROUS: u8 = 1;
+const SHUT: u8 = 2;
 
 /// A position in the game. The height is that of the feet, the camera or the
 /// middle of a zone.
@@ -217,10 +219,52 @@ impl Ways {
         (metres / self.grid.cell * f64::from(STRAIGHT)).round() as u32
     }
 
-    /// Give the places in an area a toll. The caller tells for a position and its
-    /// height whether it belongs to the area.
-    pub fn charge(&mut self, toll: Toll, area: [f64; 4], inside: impl Fn(f64, f64, f64) -> bool) {
-        let grid = self.grid;
+    /// Keep away from an area. The caller tells for a position and its height
+    /// whether it belongs to it.
+    pub fn avoid(&mut self, area: [f64; 4], inside: impl Fn(f64, f64, f64) -> bool) {
+        for place in self.inside(area, inside) {
+            self.toll[place] = self.toll[place].max(DANGEROUS);
+        }
+    }
+
+    /// Keep away from a door, but not from the corridor in front of it.
+    pub fn lock(&mut self, hinge: Spot) {
+        let p = Xz::new(hinge.x, hinge.z);
+        let near = |reach: f64| {
+            let area = [p.x - reach, p.x + reach, p.z - reach, p.z + reach];
+            self.inside(area, |x, y, z| {
+                let level = hinge.y.is_none_or(|h| (h - y).abs() <= STOREY);
+                level && (Xz::new(x, z) - p).length() <= reach
+            })
+        };
+        let mut door = near(LEAF);
+        door.retain(|&place| self.width(place) <= OPENING);
+        if door.is_empty() {
+            // A gate is wide.
+            door = near(0.5 * LEAF);
+        }
+        for place in door {
+            self.toll[place] = SHUT;
+        }
+    }
+
+    /// The room between the walls on two sides of a place, where it is less.
+    fn width(&self, place: usize) -> f64 {
+        let most = self.grid.cells(OPENING) + 1;
+        let free = |side: usize| {
+            let (mut cell, mut place, mut n) = (self.cell(place), place, 0);
+            while let Some((to, next, _)) = self.next(cell, place, side).filter(|_| n < most) {
+                (cell, place, n) = (to, next, n + 1);
+            }
+            n
+        };
+        let cells = (1 + free(0) + free(2)).min(1 + free(1) + free(3));
+        cells as f64 * self.grid.cell
+    }
+
+    fn inside(&self, area: [f64; 4], inside: impl Fn(f64, f64, f64) -> bool) -> Vec<usize> {
+        let grid = &self.grid;
+        let mut out = vec![];
         let [left, right, back, front] = area;
         let span = |low: f64, high: f64, start: f64, end: usize| {
             let at = |v: f64| ((v - start) / grid.cell).clamp(0.0, end as f64) as usize;
@@ -230,13 +274,11 @@ impl Ways {
             for x in span(left, right, grid.x, grid.w) {
                 let cell = z * grid.w + x;
                 let p = grid.center(cell);
-                for place in self.over(cell) {
-                    if inside(p.x, f64::from(self.height[place]) * 0.01, p.z) {
-                        self.toll[place] = self.toll[place].max(toll as u8);
-                    }
-                }
+                let here = |&place: &usize| inside(p.x, f64::from(self.height[place]) * 0.01, p.z);
+                out.extend(self.over(cell).filter(here));
             }
         }
+        out
     }
 
     /// The place to walk to for a position in the game.
