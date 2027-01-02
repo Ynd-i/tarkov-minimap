@@ -15,6 +15,8 @@ pub(super) const SMALL: Font = Font::new(11., 400);
 pub(super) const META: Font = Font::new(11., 650);
 pub(super) const TITLE: Font = Font::new(13., 700);
 pub(super) const LINE_H: f64 = 17.;
+/// Of buttons, fields and rows.
+pub(super) const CORNER: f64 = 7.;
 
 #[derive(Debug)]
 pub(super) struct Control {
@@ -129,7 +131,7 @@ impl<'a> Ui<'a> {
             Some(Panel::Settings | Panel::Quests) => {
                 if view.size().x > stage.x1 {
                     // Beside the map, with its own outline.
-                    ui.panel(stage, 10., BASE, LINE);
+                    ui.panel(stage, 14., BASE, LINE);
                 } else {
                     ui.block(stage, 0., BASE);
                 }
@@ -281,7 +283,7 @@ impl<'a> Ui<'a> {
         } else {
             (at.y - 7. - h).max(4.)
         };
-        self.panel(box_at(left, top, w, h), 6., CARD, 0xff4a4e51);
+        self.panel(box_at(left, top, w, h), 8., CARD, 0xff4a4e51);
         self.lines(left + 8., top + 5., w - 16., &lines, SMALL, TEXT);
     }
 
@@ -551,7 +553,7 @@ impl<'a> Ui<'a> {
             {
                 self.paint().push(Paint::Rect {
                     rect: rect.expand(-0.7),
-                    radius: 4.,
+                    radius: CORNER.min(rect.height() * 0.28),
                     fill: None,
                     stroke: Some(Stroke::new(ON, 1.3)),
                 });
@@ -568,7 +570,7 @@ impl<'a> Ui<'a> {
 
     pub fn button(&mut self, r: Rect, label: &str, op: Op) {
         let fill = if self.hovered(r) { HOVER } else { RAISE };
-        self.block(r, 6., fill);
+        self.block(r, CORNER, fill);
         self.center(r.expand(-4.), label, BOLD, TEXT);
         self.hit(r, label, op);
     }
@@ -626,7 +628,7 @@ impl<'a> Ui<'a> {
             .find(|c| c.on)
             .or_else(|| choices.first())
             .map_or("", |c| c.label.as_str());
-        self.block(r, 6., if self.hovered(r) { HOVER } else { RAISE });
+        self.block(r, CORNER, if self.hovered(r) { HOVER } else { RAISE });
         self.left(
             box_at(r.x0 + 7., r.y0, r.width() - 25., r.height()),
             s,
@@ -686,7 +688,7 @@ impl<'a> Ui<'a> {
         } else {
             LINE
         };
-        self.panel(r, 5., RAISE, stroke);
+        self.panel(r, CORNER, RAISE, stroke);
         let line = r.expand(-6.);
         let mut carets = vec![];
         if r.overlaps(self.clip) {
@@ -762,7 +764,7 @@ impl<'a> Ui<'a> {
             let r = box_at(x, self.y + 5., width, 27.);
             let selected = self.model.settings_tab == tab;
             let color = if selected {
-                self.block(r, 6., RAISE);
+                self.block(r, CORNER, RAISE);
                 TEXT
             } else if self.hovered(r) {
                 TEXT
@@ -821,7 +823,7 @@ impl<'a> Ui<'a> {
                 let r = box_at(x, 5., widths[i] * scale, 27.);
                 let selected = self.model.tab == tab;
                 if selected {
-                    self.block(r, 6., RAISE);
+                    self.block(r, CORNER, RAISE);
                 }
                 let font = if scale < 0.8 { META } else { BOLD };
                 self.center(
@@ -844,7 +846,7 @@ impl<'a> Ui<'a> {
             self.grip(x);
         }
         if self.hovered(close) {
-            self.block(close, 5., RAISE);
+            self.block(close, CORNER, RAISE);
         }
         let p = close.center();
         for sign in [1., -1.] {
@@ -966,7 +968,7 @@ impl<'a> Ui<'a> {
         if anchor.is_none() {
             self.page.bounds = menu;
         }
-        self.panel(menu, 8., CARD, 0xff4a4e51);
+        self.panel(menu, 10., CARD, 0xff4a4e51);
         let offset = if self.model.controls.is_empty() {
             (selected_top - height / 2. + 13.).clamp(0., (total - height).max(0.))
         } else {
@@ -979,7 +981,7 @@ impl<'a> Ui<'a> {
             let r = self
                 .row(lines[i].len().max(1) as f64 * LINE_H + 9. + if i == 0 { note_h } else { 0. });
             if self.hovered(r) {
-                self.block(r, 5., HOVER);
+                self.block(r, CORNER, HOVER);
             }
             if entry.on {
                 self.marker(Point::new(r.x0 + 8., r.y0 + 13.), 3., ON);

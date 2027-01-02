@@ -526,7 +526,7 @@ pub(super) fn controls(
         hud.panels.push(rect);
         cmd.push(Paint::Rect {
             rect,
-            radius: if view.opts.compact { 0. } else { 8. },
+            radius: if view.opts.compact { 0. } else { 9. },
             fill: Some(GLASS),
             stroke: Some(Stroke::new(
                 if hud.hint_bad { 0x80ff7b6b } else { EDGE },
@@ -589,7 +589,7 @@ pub(super) fn controls(
             let rect = Rect::new(w - MARGIN - width, h - 24., w - MARGIN, h - MARGIN);
             corner = rect.x0;
             hud.panels.push(rect);
-            cmd.push(Paint::block(rect, 8., GLASS));
+            cmd.push(Paint::block(rect, full_corner(rect.height()), GLASS));
             let center = Point::new(rect.x0 + 10., rect.center().y);
             let ink = Stroke::new(MUTED, 1.);
             cmd.push(Paint::Rect {
@@ -774,7 +774,7 @@ fn arrival(
     hud.panels.push(rect);
     cmd.push(Paint::Rect {
         rect,
-        radius: 8.,
+        radius: 9.,
         fill: Some(GLASS),
         stroke: Some(Stroke::new(fade(QUEST, 0.6), 1.)),
     });
@@ -867,7 +867,7 @@ fn exit_panel(
         let y = (h / 2. - rect.y1).max(rect.y0 - h / 2.).max(0.);
         if width * height / (w * h).max(1.) <= 0.12 && x.hypot(y) >= 90. {
             hud.panels.push(rect);
-            cmd.push(Paint::block(rect, 8., GLASS));
+            cmd.push(Paint::block(rect, 9., GLASS));
             let mut y = rect.y0 + 3.;
             hud.exit_list.push(hud.exits.clone());
             let left = rect.x0 + 6.;
@@ -1017,7 +1017,7 @@ pub(super) fn tooltip(frame: &mut Frame, p: Point, size: Point, measure: &mut Me
     }
     frame.tooltip.push(Paint::Rect {
         rect: Rect::new(x, y, x + width, y + height),
-        radius: 6.,
+        radius: 8.,
         fill: Some(super::theme::BASE),
         stroke: Some(Stroke::new(EDGE, 1.)),
     });

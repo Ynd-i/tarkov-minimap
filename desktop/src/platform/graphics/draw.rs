@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::Stroke;
+use crate::layout::{squircle, Stroke};
 
 impl Device {
     unsafe fn stroke(&mut self, line: Stroke) -> Result<Option<ID2D1StrokeStyle>> {
@@ -87,6 +87,10 @@ impl Device {
                 fill,
                 stroke,
             } => {
+                if let Some(points) = squircle(*bounds, *radius) {
+                    let outline = Paint::polygon(points, *fill, *stroke);
+                    return self.draw(target, &outline, origin);
+                }
                 let shape = D2D1_ROUNDED_RECT {
                     rect: rect(*bounds),
                     radiusX: *radius as f32,

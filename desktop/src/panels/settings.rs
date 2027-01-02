@@ -278,7 +278,7 @@ impl Ui<'_> {
 
     fn step_button(&mut self, r: Rect, sign: &str, title: &str, op: Op) {
         let hovered = self.hovered(r);
-        self.block(r, 6., if hovered { HOVER } else { RAISE });
+        self.block(r, CORNER, if hovered { HOVER } else { RAISE });
         self.center(r, sign, BOLD, TEXT);
         self.hit(r, title, op);
     }
@@ -503,7 +503,7 @@ impl Ui<'_> {
             let r = self.labeled_field(label, width);
             self.panel(
                 r,
-                6.,
+                CORNER,
                 RAISE,
                 if capture {
                     ON
@@ -777,7 +777,7 @@ impl Ui<'_> {
         let h = lines.len() as f64 * LINE_H;
         let r = self.row((h + 12.).max(31.));
         if active && self.hovered(r) {
-            self.block(r, 6., CARD);
+            self.block(r, CORNER, CARD);
         }
         if let Some(color) = dot {
             let p = Point::new(r.x0 + 6., r.center().y);
@@ -837,7 +837,7 @@ impl Ui<'_> {
         if let Some(op) = action {
             self.button(r, button, op);
         } else {
-            self.panel(r, 6., CARD, LINE);
+            self.panel(r, CORNER, CARD, LINE);
             self.center(r, button, BOLD, MUTED);
         }
     }
@@ -882,7 +882,7 @@ impl Ui<'_> {
             SMALL,
         );
         let r = self.row(lines.len() as f64 * LINE_H + 8.);
-        self.block(r, 5., RAISE);
+        self.block(r, CORNER, RAISE);
         self.lines(r.x0 + 7., r.y0 + 4., r.width() - 14., &lines, SMALL, MUTED);
         if !path.is_empty() {
             self.hit(r, "Copy path", Op::Run(Action::Copy(path.into())));

@@ -1,9 +1,9 @@
 //! Paints the controls that float over the map. The layout decides where they
 //! are. This finds the one under the pointer and says what it does.
-use crate::layout::{theme::*, Control, Controls, Font, Hud, Paint, Point, Rect, Sizes, Stroke};
+use crate::layout::{
+    full_corner, theme::*, Control, Controls, Font, Hud, Paint, Point, Rect, Sizes, Stroke,
+};
 use serde_json::Value;
-
-const RADIUS: f64 = 8.;
 
 #[derive(Default)]
 pub(super) struct Chrome {
@@ -142,15 +142,17 @@ impl Chrome {
         let s = &ui["settings"];
         let locked = s["locked"] == true;
         for &group in groups {
+            let rect = group.expand(-0.5);
             self.paint.push(Paint::Rect {
-                rect: group.expand(-0.5),
-                radius: RADIUS,
+                rect,
+                radius: full_corner(rect.width().min(rect.height())),
                 fill: Some(GLASS),
                 stroke: Some(Stroke::new(EDGE, 1.)),
             });
         }
         for part in parts {
             let (control, r) = (part.control, part.rect);
+            let corner = full_corner(r.height());
             let middle = r.center().y;
             let active = match control {
                 Control::Follow => s["follow"] == true,
@@ -172,7 +174,7 @@ impl Chrome {
                 Control::Floor | Control::Side | Control::Friends | Control::Age
             );
             if active && !idle {
-                self.paint.push(Paint::block(r, 6., ON));
+                self.paint.push(Paint::block(r, corner, ON));
             } else if over {
                 let color = if control == Control::Close {
                     0xffb3382c
@@ -180,7 +182,8 @@ impl Chrome {
                     RAISE
                 };
                 let inside = if status { r.expand(-2.) } else { r };
-                self.paint.push(Paint::block(inside, 6., color));
+                let corner = full_corner(inside.height());
+                self.paint.push(Paint::block(inside, corner, color));
             }
             let ink = if idle {
                 0xff5d6163
@@ -278,7 +281,7 @@ impl Chrome {
         {
             self.paint.push(Paint::Rect {
                 rect: area.expand(-0.5),
-                radius: 6.,
+                radius: full_corner(area.height() - 1.),
                 fill: None,
                 stroke: Some(Stroke::new(ON, 1.5)),
             });
@@ -381,7 +384,7 @@ fn bubble(
     let at = place(w, h);
     let mut list = vec![Paint::Rect {
         rect: Rect::new(at.x, at.y, at.x + w, at.y + h),
-        radius: 7.,
+        radius: 9.,
         fill: Some(BASE),
         stroke: Some(Stroke::new(EDGE, 1.)),
     }];

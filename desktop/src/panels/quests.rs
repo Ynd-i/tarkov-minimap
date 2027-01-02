@@ -228,7 +228,7 @@ impl Ui<'_> {
         let w = self.width() - if wiki.is_empty() { 61. } else { 98. };
         let lines = self.wrap(&starred(task), w, BOLD);
         let r = self.row(25. + (lines.len() as f64 * LINE_H).max(17.));
-        self.block(r, 5., RAISE);
+        self.block(r, CORNER, RAISE);
         let all = box_at(r.x0 + 1., r.y0 + 2., 24., 24.);
         self.checkbox(all.center(), whole, QUEST);
         self.hit(
@@ -453,11 +453,11 @@ impl Ui<'_> {
             if on {
                 let op = Op::command("objectiveCount", json!([id, n as i64]));
                 let fill = if self.hovered(b) { HOVER } else { RAISE };
-                self.panel(b, 5., fill, LINE);
+                self.panel(b, CORNER, fill, LINE);
                 self.center(b, sign, BOLD, TEXT);
                 self.hit(b, &format!("{sign}1 · {title}"), op);
             } else {
-                self.panel(b, 5., CARD, LINE);
+                self.panel(b, CORNER, CARD, LINE);
                 self.center(b, sign, BOLD, LINE);
             }
         }
@@ -524,7 +524,7 @@ impl Ui<'_> {
         let r = self.row(if self.width() < 310. { 39. } else { 26. });
         if r.overlaps(self.clip) {
             if self.hovered(r) {
-                self.block(r, 4., RAISE);
+                self.block(r, CORNER, RAISE);
             }
             self.checkbox(Point::new(r.x0 + 11., r.center().y), active, QUEST);
             let maps = array(&q["maps"]);

@@ -22,7 +22,9 @@ pub use geo::{drawing_rect, Layers, Point, Projection, Rect};
 pub use hud::Hud;
 pub(crate) use hud::{screenshot_action, shot_error};
 pub use items::{exit_label, needs_short, Target};
-pub use paint::{Action, Color, Font, Frame, Hit, Kind, Marker, Paint, Stroke};
+pub use paint::{
+    full_corner, squircle, Action, Color, Font, Frame, Hit, Kind, Marker, Paint, Stroke,
+};
 pub(crate) use squad::friend_status;
 
 use camera::{Navigation, Player};

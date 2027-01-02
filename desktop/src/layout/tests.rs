@@ -3008,3 +3008,52 @@ fn a_marker_under_the_controls_neither_answers_nor_explains_itself() {
         assert!(f.hit(target).is_none() && f.tooltip.is_empty());
     }
 }
+
+#[test]
+fn corners_bend_as_a_squircle_and_cut_off_as_much_as_a_circle() {
+    let rect = Rect::new(10., 20., 90., 52.);
+    let radius = 8.;
+    let points = squircle(rect, radius).unwrap();
+    // More would leave the cache of the renderer.
+    assert_eq!(points.len(), 40);
+    for p in &points {
+        assert!(rect.expand(1e-9).contains(*p));
+        for q in [
+            Point::new(rect.x0 + rect.x1 - p.x, p.y),
+            Point::new(p.x, rect.y0 + rect.y1 - p.y),
+        ] {
+            assert!(points.iter().any(|r| r.distance(q) < 1e-9), "{q:?}");
+        }
+    }
+    // It never turns back, so that the outline has no kinks.
+    for i in 0..points.len() {
+        let [a, b, c] = [0, 1, 2].map(|n| points[(i + n) % points.len()]);
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        assert!(cross > -1e-9, "{a:?} {b:?} {c:?}");
+    }
+    let corner = Point::new(rect.x1, rect.y0);
+    let nearest = |points: &[Point]| {
+        points
+            .windows(2)
+            .map(|w| Point::new((w[0].x + w[1].x) / 2., (w[0].y + w[1].y) / 2.))
+            .map(|p| p.distance(corner))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let circle = radius * (2_f64.sqrt() - 1.);
+    assert!((nearest(&points) - circle).abs() < 0.15);
+    // The bend starts sooner than that of the circle.
+    let start = points.iter().filter(|p| p.y == rect.y0).map(|p| p.x);
+    close(start.fold(0., f64::max), rect.x1 - 1.84 * radius);
+
+    // The sides of a full one meet in their middle.
+    let button = Rect::new(0., 0., 28., 28.);
+    let full = squircle(button, full_corner(28.)).unwrap();
+    assert!(full.iter().any(|p| p.distance(Point::new(14., 0.)) < 1e-9));
+    for (shape, radius) in [
+        (button, 0.),
+        (button, 14.),
+        (Rect::new(0., 0., 32., 18.), 9.),
+    ] {
+        assert!(squircle(shape, radius).is_none());
+    }
+}

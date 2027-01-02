@@ -114,6 +114,7 @@ pub enum Paint {
         fill: Option<Color>,
         stroke: Option<Stroke>,
     },
+    /// Drawn with the corners of a squircle.
     Rect {
         rect: Rect,
         radius: f64,
@@ -142,6 +143,45 @@ pub enum Paint {
         half_angle: f64,
         radius: f64,
     },
+}
+
+/// How far a squircle's corner reaches along the sides, in radii of a circle that
+/// cuts off as much of the corner.
+const REACH: f64 = 1.84;
+
+/// The radius with which the corners of a shape as high as this meet.
+pub fn full_corner(height: f64) -> f64 {
+    height / 2. / REACH
+}
+
+/// The outline of a rounded rectangle whose corners bend gently from the side
+/// into the curve, as |x|⁴ + |y|⁴ = 1 does, instead of starting a circle at once.
+/// None if it has sharp corners or is a pill or a circle, which stay as they are.
+pub fn squircle(rect: Rect, radius: f64) -> Option<Vec<Point>> {
+    // With four corners this still fits the cache of the renderer.
+    const STEPS: u32 = 9;
+    let short = rect.width().min(rect.height());
+    if radius <= 0. || radius > 0.45 * short {
+        return None;
+    }
+    let reach = (REACH * radius).min(short / 2.);
+    let mut points = Vec::with_capacity(4 * (STEPS as usize + 1));
+    for (x, y, dx, dy) in [
+        (rect.x1, rect.y0, -1., 1.),
+        (rect.x1, rect.y1, -1., -1.),
+        (rect.x0, rect.y1, 1., -1.),
+        (rect.x0, rect.y0, 1., 1.),
+    ] {
+        for i in 0..=STEPS {
+            // Every second corner runs from its upright side to the level one.
+            let i = if dx == dy { STEPS - i } else { i };
+            let turn = f64::from(i) * std::f64::consts::FRAC_PI_2 / f64::from(STEPS);
+            let (sin, cos) = turn.sin_cos();
+            let inset = |v: f64| reach * (1. - v.max(0.).sqrt());
+            points.push(Point::new(x + dx * inset(sin), y + dy * inset(cos)));
+        }
+    }
+    Some(points)
 }
 
 impl Paint {
