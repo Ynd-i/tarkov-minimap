@@ -2,7 +2,7 @@
 //! hot path works on these map objects without touching the map SVG or JSON.
 use super::geo::Place;
 use super::paint::*;
-use super::{array, distance, epoch, number, rounded, text, MapView, Point};
+use super::{array, distance, epoch, number, rounded, started, text, MapView, Point};
 use crate::content::exits::{short_name, visible};
 use chrono::{Local, TimeZone};
 use serde::Serialize;
@@ -154,7 +154,9 @@ pub(super) struct Item {
     pub glyph: String,
     pub quest: Option<Quest>,
     pub exit: Option<Exit>,
+    /// The route has gone on from here, or the player crossed it off.
     pub faded: bool,
+    pub crossed: bool,
     pub ring: f64,
     pub outline: Vec<Point>,
 }
@@ -174,6 +176,7 @@ impl Item {
             quest: None,
             exit: None,
             faded: false,
+            crossed: false,
             ring: 0.,
             outline: Vec::new(),
         }
@@ -203,7 +206,7 @@ impl Item {
         })
     }
     pub fn live_quest(&self) -> Option<&Quest> {
-        self.quest.as_ref().filter(|_| !self.faded)
+        self.quest.as_ref().filter(|_| !self.crossed)
     }
     pub fn level(&self, player_y: Option<f64>, off: bool, grid: bool) -> &'static str {
         let Some((height, reference)) = self.place.height.zip(player_y) else {
@@ -257,8 +260,10 @@ impl Item {
             if let Some(p) = player {
                 detail.push_str(&format!(" · {}", distance(self.pos().distance(p))));
             }
-            tip = if self.faded {
-                "Probably done already · Right-click: done"
+            tip = if self.crossed {
+                "You crossed this off · Right-click: done"
+            } else if self.faded {
+                "Not ticked yet · Right-click: done"
             } else {
                 "Click: set as destination · Right-click: done"
             };
@@ -461,7 +466,7 @@ impl Contents {
         } else {
             &Value::Null
         };
-        data.quests(&state["quests"], route, settings);
+        data.quests(&state["quests"], route, settings, started(raid).is_some());
         data
     }
 
@@ -556,7 +561,7 @@ impl Contents {
         }
     }
 
-    fn quests(&mut self, quests: &Value, route: &Value, settings: &Value) {
+    fn quests(&mut self, quests: &Value, route: &Value, settings: &Value, running: bool) {
         let active: HashSet<_> = array(&quests["active"]).iter().map(text).collect();
         let done: HashSet<_> = array(&quests["done"]).iter().map(text).collect();
         let filter = &settings["questFilter"];
@@ -574,7 +579,7 @@ impl Contents {
         let stops = array(&route["stops"]);
         if show_route {
             for stop in stops {
-                let pending = stop["done"] != true;
+                let pending = stop["done"] != true && stop["passed"] != true;
                 for o in array(&stop["objs"]).iter().filter(|o| o["done"] != true) {
                     let Some(pos) = Point::game(o) else {
                         continue;
@@ -618,10 +623,8 @@ impl Contents {
                 if done.contains(id) {
                     continue;
                 }
-                // Someone who has just stashed an item still has to tick it, so a
-                // guess must not take its place off the card and the hotkey.
-                let stash = matches!(text(&obj["type"]), "plantItem" | "plantQuestItem");
-                let checked = array(&quests[if stash { "own" } else { "checked" }][id]);
+                let [checked, own] = ["checked", "own"].map(|k| array(&quests[k][id]));
+                let passed = array(&quests["passed"]).iter().any(|p| p == id);
                 let points = array(&obj["points"]);
                 let what = Rc::new(brief(task, obj, quests, route));
                 for (i, point) in points.iter().enumerate() {
@@ -633,9 +636,12 @@ impl Contents {
                     let key = mark_key(id, place.pos);
                     if !checked.is_empty() {
                         let spot = format!("{}:{}", rounded(place.pos.x), rounded(place.pos.y));
-                        it.faded = checked.iter().any(|v| text(v) == spot);
+                        let among = |list: &[Value]| list.iter().any(|v| text(v) == spot);
+                        it.crossed = among(own);
+                        // For the next raid every open step is a stop again.
+                        it.faded = it.crossed || (running && (passed || among(checked)));
                     }
-                    let n = if it.faded {
+                    let n = if it.crossed {
                         0
                     } else {
                         marks.get(&key).copied().unwrap_or(0)
@@ -644,7 +650,7 @@ impl Contents {
                     it.label = text(&task["name"]).to_owned();
                     it.title = it.label.clone();
                     it.detail = text(&obj["text"]).to_owned();
-                    it.glyph = if it.faded {
+                    it.glyph = if it.crossed {
                         "✓".into()
                     } else if n > 0 {
                         n.to_string()
@@ -673,6 +679,9 @@ impl Contents {
         }
     }
 }
+/// How close a grey place must be to count as the one the player stands at.
+const HERE_M: f64 = 15.;
+
 #[derive(Default, Debug)]
 pub(super) struct Near {
     pub since: i64,
@@ -701,6 +710,14 @@ impl MapView {
         self.pin().map(|id| (id.to_owned(), None))
     }
 
+    /// Whether the picked objective has a place where the player hasn't been.
+    pub(super) fn pin_open(&self) -> bool {
+        self.contents.items.iter().any(|it| {
+            let q = it.quest.as_ref().filter(|_| !it.faded);
+            q.is_some_and(|q| self.pin() == Some(&q.objective))
+        })
+    }
+
     pub fn set_pin(&mut self, id: Option<String>) {
         self.pin = id.filter(|s| !s.is_empty());
         self.update_target();
@@ -724,7 +741,7 @@ impl MapView {
     pub fn cycle_target(&mut self) {
         let mut ids: Vec<(&str, Option<i64>, f64)> = Vec::new();
         for it in &self.contents.items {
-            let Some(q) = it.live_quest() else {
+            let Some(q) = it.quest.as_ref().filter(|_| !it.faded) else {
                 continue;
             };
             let d = self.player.map_or(0., |p| p.place.pos.distance(it.pos()));
@@ -764,11 +781,11 @@ impl MapView {
                 continue;
             };
             let pinned = self.pin() == Some(&q.objective);
-            if !pinned && self.player.is_none() {
+            if !pinned && (self.player.is_none() || it.faded) {
                 continue;
             }
             let rank = if pinned {
-                3
+                3 + i32::from(!it.faded)
             } else if q.next {
                 2
             } else {
@@ -801,29 +818,37 @@ impl MapView {
     }
 
     pub(super) fn update_near(&mut self, now: i64) {
+        let items = &self.contents.items;
         let current = &self.near.current;
-        let mut nearest = f64::INFINITY;
-        let mut hit = None;
-        let mut within: Vec<(f64, usize)> = Vec::new();
-        if let Some(p) = self
-            .player
-            .filter(|_| self.hud.in_raid && self.contents.near_active)
-        {
-            for (i, item) in self.contents.items.iter().enumerate() {
-                let Some(q) = item.live_quest().filter(|q| !q.optional && q.on_route) else {
+        let mut within: Vec<(f64, usize, bool)> = Vec::new();
+        if let Some(p) = self.player.filter(|_| self.hud.in_raid) {
+            for (i, item) in items.iter().enumerate() {
+                let Some(q) = item.live_quest() else {
+                    continue;
+                };
+                let alert = self.contents.near_active && !q.optional && q.on_route && !item.faded;
+                let reach = if alert || self.pin.as_ref() == Some(&q.objective) {
+                    self.opts.near_meters * if &q.objective == current { 1.3 } else { 1. }
+                } else if item.faded {
+                    HERE_M
+                } else {
                     continue;
                 };
                 let d = p.place.pos.distance(item.pos());
-                let reach = self.opts.near_meters * if &q.objective == current { 1.3 } else { 1. };
                 if d <= reach {
-                    within.push((d, i));
-                }
-                if d <= reach && d < nearest {
-                    nearest = d;
-                    hit = Some(&q.objective);
+                    within.push((d, i, alert));
                 }
             }
         }
+        within.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut listed = HashSet::new();
+        within.retain(|&(_, i, _)| {
+            let q = items[i].quest.as_ref();
+            q.is_some_and(|q| listed.insert(&q.objective))
+        });
+        // The border is for the step on the card.
+        let hit = within.first().filter(|(.., alert)| *alert);
+        let hit = hit.and_then(|&(_, i, _)| Some(&items[i].quest.as_ref()?.objective));
         if let Some(id) = hit {
             if &self.near.current != id {
                 if self.near.seen.insert(id.clone()) {
@@ -836,15 +861,8 @@ impl MapView {
             self.near.seen.clear();
         }
         self.hud.near = hit.is_some();
-        within.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut listed = HashSet::new();
-        let items = &self.contents.items;
-        within.retain(|&(_, i)| {
-            let q = items[i].quest.as_ref();
-            q.is_some_and(|q| listed.insert(&q.objective))
-        });
-        self.near.items = within.into_iter().map(|(_, i)| i).collect();
         self.hud.blink = hit.is_some() && now.saturating_sub(self.near.since) < 12_000;
+        self.near.items = within.into_iter().map(|(_, i, _)| i).collect();
     }
 
     /// The noninteractive preview used by the route panel. Highlighting a

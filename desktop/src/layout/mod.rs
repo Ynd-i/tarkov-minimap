@@ -291,11 +291,16 @@ impl MapView {
         self.on_refocus(now);
         self.apply_follow(changed || old.is_none() || width_changed || new_raid);
         self.set_walls(&state["wallLayer"]);
+        let open = self.pin_open();
         self.contents = if self.map.is_some() {
             Contents::read(state, raid, waiting, now)
         } else {
             Contents::default()
         };
+        // Once the player has been there, the arrow goes on to the next place.
+        if open && !self.pin_open() {
+            self.pin = None;
+        }
         self.tracked = None;
         self.update_target();
         self.update_friends(state, now);

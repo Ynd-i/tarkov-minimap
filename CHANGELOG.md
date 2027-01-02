@@ -36,13 +36,16 @@
 **Fixes**
 
 - Waiting where you have to stash something no longer ticks it off, because the minimap can't see whether you did
-  it. The step says **probably**, and you tick it yourself, for example with `Ctrl+Alt+K`. Steps that were ticked
+  it. Once you have stood there long enough, the arrow and the route go on to the next stop. Tick the step
+  yourself when it suits you, for example with `Ctrl+Alt+K` while you are there. Steps that were ticked
   this way before stay ticked and are marked **auto**. Untick any that are wrong.
+- The minimap no longer calls a step **probably** done. A step that the route has gone on from only turns
+  grey on the map, for the rest of the raid.
 - If the game reports an active quest as accepted once more, only this quest starts over. Before, you lost the
   progress of all your quests in that mode.
 - Scav raids no longer tick off steps of your PMC quests.
-- A place that the minimap marked as **probably** searched is open again in your next raid. The places you crossed
-  off yourself stay crossed off. Under **Quests**, a **?** now marks a place that is only a guess.
+- The places you crossed off yourself stay crossed off in your next raid. The ones that the minimap greyed out
+  are open again.
 - The map no longer zooms in and out when you walk through small rooms of a large building, such as the mall on
   Interchange. A room behind a wall now keeps the view of its building, and a zoom you set by hand stays too.
   A floor that is smaller than the building still gets its own view.

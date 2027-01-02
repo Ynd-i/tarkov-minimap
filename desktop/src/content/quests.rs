@@ -72,16 +72,55 @@ pub fn forget_guesses(user: &mut Value, raid: i64) -> bool {
         .filter_map(|(_, v)| v.as_object_mut())
     {
         places.retain(|_, v| {
-            let own = array(&v["own"]).to_vec();
-            if num(&v["t"]) >= raid as f64 || array(&v["keys"]) == own {
+            if num(&v["t"]) >= raid as f64 || array(&v["keys"]) == array(&v["own"]) {
                 return true;
             }
             changed = true;
-            v["keys"] = own.into();
-            !array(&v["keys"]).is_empty()
+            keep_own(v)
         });
     }
     changed
+}
+
+/// Keep only the places that the player crossed off. Returns whether any is left.
+fn keep_own(places: &mut Value) -> bool {
+    let own = array(&places["own"]).to_vec();
+    let any = !own.is_empty();
+    places["keys"] = own.into();
+    any
+}
+
+/// Steps of which the player has been to as many places as they need. That does
+/// not prove them done, but the arrow and the route go on to the next stop.
+pub(super) fn passed(user: &Value, mode: &str, tasks: &[Value]) -> IndexSet<String> {
+    let steps = tasks.iter().flat_map(|t| array(&t["objectives"]));
+    steps
+        .filter(|obj| {
+            let entry = &user["checked"][mode][text(&obj["id"])];
+            let places: Vec<_> = array(&obj["points"])
+                .iter()
+                .filter_map(Xz::point)
+                .map(|p| p.key())
+                .collect();
+            let among = |list: &str| {
+                let list = array(&entry[list]);
+                places
+                    .iter()
+                    .filter(|p| list.iter().any(|k| k == *p))
+                    .count()
+            };
+            // A place crossed off may also be one with nothing in it.
+            let own = among("own");
+            let left = places.len() - own;
+            let need = if obj["anyOf"] == true {
+                left
+            } else {
+                left.min((num(&obj["count"]) as usize).max(1))
+            };
+            !places.is_empty() && among("keys") - own >= need
+        })
+        .map(|obj| text(&obj["id"]).to_owned())
+        .collect()
 }
 
 fn bucket<'a>(user: &'a mut Value, name: &str, mode: &str) -> &'a mut Map<String, Value> {
@@ -340,7 +379,12 @@ impl Quests {
                 out[name] = extra;
             }
         }
-        out["mapTasks"] = Value::Array(data.map_quests(mode, key, &user["plantTimes"][mode], None));
+        let tasks = data.map_quests(mode, key, &user["plantTimes"][mode], None);
+        let passed = passed(user, mode, &tasks);
+        if !passed.is_empty() {
+            out["passed"] = passed.into_iter().collect();
+        }
+        out["mapTasks"] = Value::Array(tasks);
         out
     }
 
@@ -428,6 +472,10 @@ impl Quests {
         for name in ["done", "auto"] {
             if bucket(user, name, mode).shift_remove(id).is_some() {
                 self.progress.forget(id, now);
+                let places = bucket(user, "checked", mode);
+                if places.get_mut(id).is_some_and(|p| !keep_own(p)) {
+                    places.shift_remove(id);
+                }
             }
         }
         if n > 0 {
