@@ -77,6 +77,12 @@
 - The new start option `--timings` measures how long the minimap's work takes on your PC. It writes
   `timings.json` into `%APPDATA%\Tarkov Minimap`.
 
+**A look at the next stop**
+
+- Press `Alt+J` to see you and the next quest place for 8 seconds, also while the map is locked and zoomed in on a
+  building. Press again during that time for the one after. Route stops come first, in order.
+- The key was `Ctrl+Alt+N` before. A key you chose yourself stays.
+
 ## 0.3.0
 
 **A map that stays sharp**
