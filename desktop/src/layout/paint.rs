@@ -1,12 +1,10 @@
 //! Device independent paint list. The background and all primitives use the
 //! same viewport origin. Colors are straight-alpha ARGB and lengths are DIPs.
+pub(super) use super::theme::{EDGE, GLASS, MUTED, TEXT};
 use super::{Camera, Hud, Point, Rect};
 use serde::Serialize;
 
 pub type Color = u32;
-pub(super) const TEXT: Color = 0xffe4ece9;
-pub(super) const MUTED: Color = 0xff8fa29d;
-pub(super) const ACCENT: Color = 0xff46d3c8;
 pub(super) const QUEST: Color = 0xffffd23f;
 pub(super) const TRACKED: Color = 0xfffff3b8;
 pub(super) const PMC: Color = 0xff5fe08a;
@@ -91,6 +89,12 @@ impl Stroke {
             width,
             dash: None,
         }
+    }
+
+    /// Round ends and corners, for icons. Only a dash has them, so take one that
+    /// never ends.
+    pub const fn round(color: Color, width: f64) -> Self {
+        Self::dashed(color, width, 1000., 0.)
     }
 
     pub const fn dashed(color: Color, width: f64, on: f64, off: f64) -> Self {
@@ -193,7 +197,6 @@ pub enum Action {
     Done(String, Option<String>),
     Exit(String),
     Pack,
-    Floor,
     Info,
 }
 
@@ -260,6 +263,8 @@ impl Marker {
 pub struct Frame {
     pub camera: Option<Camera>,
     pub paint: Vec<Paint>,
+    /// What a marker says under the pointer, above the floating controls.
+    pub tooltip: Vec<Paint>,
     pub hits: Vec<Hit>,
     pub markers: Vec<Marker>,
     pub hud: Hud,

@@ -8,7 +8,7 @@ mod route;
 mod settings;
 mod status;
 
-use crate::layout::{Font, MapView, Paint, Point, Rect};
+use crate::layout::{roomy, Font, MapView, Paint, Point, Rect, Sizes};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +25,21 @@ pub enum Panel {
     Floor,
     Quests,
     Settings,
+}
+
+impl Panel {
+    /// Where it opens. The lists leave the button they belong to in view, and a
+    /// large window has room for the map beside the others.
+    pub fn area(self, window: Point) -> Rect {
+        let Point { x, y } = window;
+        let sizes = Sizes::of(window);
+        match self {
+            Self::Map => Rect::new(2., sizes.top() - 4., x, y),
+            Self::Floor => Rect::new(2., 0., x, y - sizes.bottom() + 4.),
+            _ if roomy(window) => Rect::new(x - 358., 8., x - 8., y - 8.),
+            _ => Rect::new(0., 0., x, y),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -77,6 +92,8 @@ pub struct PanelFrame {
     pub mini: Option<Mini>,
     pub overlay: Vec<Paint>,
     pub hits: Vec<PanelHit>,
+    /// The free part of the header, which moves the window.
+    pub grip: Option<Rect>,
 }
 
 impl PanelFrame {
@@ -137,12 +154,6 @@ impl Choice {
     }
 }
 
-#[derive(Debug)]
-enum Dropdown {
-    Map,
-    Choices(Vec<Choice>),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Field {
     Search,
@@ -157,6 +168,7 @@ enum Op {
     Tab(Tab),
     SettingsTab(SettingsTab),
     Group(&'static str),
+    Help(&'static str),
     Close,
     Select(Vec<Choice>),
     Hotkey(&'static str),
@@ -216,6 +228,7 @@ pub struct Panels {
     settings_tab: SettingsTab,
     // Keep disclosure choices when switching tabs or reopening Settings.
     toggled_groups: HashSet<&'static str>,
+    explained: HashSet<&'static str>,
     search: String,
     only_active: bool,
     only_map: bool,
@@ -224,10 +237,12 @@ pub struct Panels {
     code: String,
     editor: Option<Editor>,
     hotkey: Option<&'static str>,
-    dropdown: Option<Dropdown>,
+    dropdown: Option<Vec<Choice>>,
     // Until the frame after a menu closes, its underlying controls are absent.
     restore_focus: Option<Op>,
     focus: Option<usize>,
+    /// The focus only shows while the keyboard moves it.
+    keyboard: bool,
     drag: Option<Drag>,
     scroll: [f64; 5],
     menu_scroll: f64,
@@ -250,15 +265,11 @@ impl Panels {
         self.open.is_some() && self.bounds.contains(p)
     }
 
+    pub fn covers(&self, area: Rect) -> bool {
+        self.open.is_some() && self.bounds.overlaps(area)
+    }
+
     pub fn toggle(&mut self, panel: Panel) -> Vec<Action> {
-        if panel == Panel::Map && matches!(self.open, Some(Panel::Quests | Panel::Settings)) {
-            let actions = self.blur();
-            self.dropdown =
-                (!matches!(self.dropdown, Some(Dropdown::Map))).then_some(Dropdown::Map);
-            self.menu_scroll = 0.;
-            self.reset_focus();
-            return actions;
-        }
         let show = self.open != Some(panel);
         let actions = self.close();
         if show {

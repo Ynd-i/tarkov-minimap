@@ -289,7 +289,7 @@ impl Ui<'_> {
             _ => 0xffbfe07f,
         };
         self.block(r, 5., color);
-        self.center(r, tier, TITLE, BG);
+        self.center(r, tier, TITLE, INK);
     }
 
     fn item_icon(&mut self, r: Rect, data: &Value, ids: &[Value]) {
@@ -303,7 +303,7 @@ impl Ui<'_> {
         let Some(clip) = intersect(r, self.clip) else {
             return;
         };
-        self.panel(r, 4., 0xff060b0c, LINE);
+        self.panel(r, 4., 0xff0e0f10, LINE);
         self.page.frame.icons.push(Icon {
             rect: r,
             clip,
@@ -468,7 +468,7 @@ impl Ui<'_> {
                 }
                 let r = self.row(25.);
                 self.block(r, 5., QUEST);
-                self.center(r, "Plan route", BOLD, BG);
+                self.center(r, "Plan route", BOLD, INK);
             }
             self.x -= 8.;
             self.right += 8.;
@@ -477,7 +477,7 @@ impl Ui<'_> {
             let fill = if self.hovered(r) {
                 RAISE
             } else if i == 0 {
-                0xff1a1e16
+                0xff25231b
             } else {
                 CARD
             };
@@ -833,7 +833,7 @@ impl Ui<'_> {
                     } else {
                         LINE
                     };
-                    self.panel(tile, 5., if on { 0xff142c24 } else { CARD }, edge);
+                    self.panel(tile, 5., if on { 0xff1c2b22 } else { CARD }, edge);
                     self.checkbox(Point::new(x + w - 12., self.y + 13.), on, GOOD);
                     self.item_icon(box_at(x + 5., self.y + 4., 39., 39.), d, ids);
                     if num(&b["n"]) > 1. {
@@ -891,7 +891,7 @@ impl Ui<'_> {
             self.y = body.y1;
         }
         let footer = self.row(footer_h);
-        self.block(footer, 0., CHROME);
+        self.block(footer, 0., BASE);
         self.block(box_at(footer.x0, footer.y0, footer.width(), 1.), 0., LINE);
         let y = if stacked {
             footer.y0 + 7.
@@ -911,7 +911,7 @@ impl Ui<'_> {
             box_at(self.right - 110., footer.center().y - 13., 110., 26.)
         };
         self.block(go, 5., QUEST);
-        self.center(go, "Show stops", BOLD, BG);
+        self.center(go, "Show stops", BOLD, INK);
         self.hit(go, "Show stops", Op::Segment(Segment::Steps));
         if fixed {
             self.body = true;
@@ -923,7 +923,7 @@ impl Ui<'_> {
     fn number_badge(&mut self, p: Point, n: usize, done: bool) {
         let label = if done { "✓".into() } else { n.to_string() };
         self.marker(p, 8.5, if done { GOOD } else { QUEST });
-        self.center(Rect::at(p, 16., 17.), &label, META, BG);
+        self.center(Rect::at(p, 16., 17.), &label, META, INK);
     }
 
     fn steps(&mut self, d: &Value) {

@@ -44,7 +44,7 @@ struct Preview {
 
 pub(super) struct Display {
     // Only a successfully presented frame without panels or notices is reusable.
-    reusable_stage: Option<Rect>,
+    reusable_size: Option<Point>,
     pub device: Device,
     pub scene: MapScene,
     pub missing_drawings: Vec<String>,
@@ -72,17 +72,14 @@ pub(super) struct Presentation<'a> {
 }
 
 impl Presentation<'_> {
-    fn can_reuse(&self, previous_stage: Option<Rect>, stage: Rect, opened: bool) -> bool {
-        previous_stage == Some(stage) && !opened && self.notice.is_none() && self.snapshot.is_none()
+    fn can_reuse(&self, previous: Option<Point>, size: Point, opened: bool) -> bool {
+        previous == Some(size) && !opened && self.notice.is_none() && self.snapshot.is_none()
     }
 
-    fn message<'a>(&'a self, chrome: &'a Chrome) -> Option<&'a str> {
-        self.notice.or_else(|| {
-            self.pointer
-                .at
-                .filter(|_| self.time - self.pointer.since >= 500)
-                .and_then(|p| chrome.tooltip(p))
-        })
+    fn tooltip<'a>(&self, chrome: &'a Chrome, hover: Option<Point>) -> Option<chrome::Tip<'a>> {
+        hover
+            .filter(|_| self.notice.is_none() && self.time - self.pointer.since >= 500)
+            .and_then(|p| chrome.tooltip(p))
     }
 }
 
@@ -116,7 +113,7 @@ impl Display {
         let mut missing_drawings = Vec::new();
         let scene = map_scene(&ui["bundle"], &cache, window, &mut missing_drawings);
         Ok(Self {
-            reusable_stage: None,
+            reusable_size: None,
             device,
             cache,
             scene,
@@ -131,7 +128,7 @@ impl Display {
     }
 
     pub fn invalidate(&mut self) {
-        self.reusable_stage = None;
+        self.reusable_size = None;
     }
 
     pub fn reset_map(&mut self, window: &Window, ui: &Value) {
@@ -251,21 +248,34 @@ impl Display {
             snapshot,
         } = presentation;
         let size = window.dimensions();
-        let stage = chrome::stage(size, &session.profile.settings);
-        let origin = Point::new(stage.x0, stage.y0);
-        let hover = pointer.relative(stage);
+        let window_area = Rect::new(0., 0., size.x, size.y);
         let opened = panels.open().is_some();
-        view.resize(stage.width(), stage.height());
+        let area = panels.open().map_or(window_area, |p| p.area(size));
+        let origin = Point::new(area.x0, area.y0);
+        // A list or a panel takes the pointer from what lies underneath.
+        let inside = pointer.relative(area).filter(|p| panels.contains(*p));
+        let hover = pointer.at.filter(|_| inside.is_none());
+        let sheet = panels
+            .open()
+            .filter(|p| matches!(p, Panel::Quests | Panel::Settings))
+            .map(|_| area);
+        // A large window keeps the map beside the panel.
+        let beside = sheet.is_some_and(|r| r.x0 > 0.);
+        view.resize(size.x, size.y);
+        view.set_cover(sheet);
         let timer = timings::start(Step::Frame);
-        let frame = view.frame(time, opened, hover, |s, f| self.device.measure(s, f));
+        let frame = view.frame(time, opened && !beside, hover, |s, f| {
+            self.device.measure(s, f)
+        });
         timer.stop();
         let drawing = timings::start(Step::Draw);
-        let same_map = presentation.can_reuse(self.reusable_stage, stage, opened)
+        let same_map = presentation.can_reuse(self.reusable_size, size, opened)
             && self.scene.ready()
             && !self.scene.retry_due(time)
             && frame.camera == self.frame.camera
             && frame.alert == self.frame.alert
-            && frame.paint == self.frame.paint;
+            && frame.paint == self.frame.paint
+            && frame.tooltip == self.frame.tooltip;
         self.frame = frame;
         if let Some(camera) = self.frame.camera {
             self.scene.update(
@@ -277,10 +287,10 @@ impl Display {
                 |m| self.device.upload_mesh(m),
             )?;
         }
-        // A compact locked window has no visible toolbar or footer.
+        // A locked window usually shows none of the controls.
         let same_map = same_map && self.scene.ready();
         if same_map
-            && stage.height() == size.y
+            && self.frame.hud.controls.parts.is_empty()
             && self.chrome.paint.is_empty()
             && self.chrome.focus.is_none()
         {
@@ -290,57 +300,54 @@ impl Display {
         // hit regions and cursor state even when their pixels have not changed.
         let previous_chrome = same_map.then(|| std::mem::take(&mut self.chrome.paint));
         self.chrome
-            .render(&session.ui, &self.frame.hud, size, pointer.at, |s, f| {
+            .render(&session.ui, &self.frame.hud, hover, |s, f| {
                 self.device.measure(s, f)
             });
-        let floor = self
-            .frame
-            .hits
-            .iter()
-            .find(|h| h.action == crate::layout::Action::Floor)
-            .map(|h| offset(h.rect, origin));
-        self.chrome.finish(floor, opened);
-        window.footer(
-            (stage.y1 < size.y).then_some(Rect::new(0., stage.y1, size.x, size.y)),
-            self.chrome.area(chrome::Button::Side),
-        );
         self.panels = panels.frame(
             &session.ui,
             view,
-            Point::new(stage.width(), stage.height()),
+            Point::new(area.width(), area.height()),
             time,
-            hover,
+            pointer.relative(area),
             |s, f| self.device.measure(s, f),
         );
         self.panel_images(session, window, time)?;
-        let hand = pointer.at.is_some_and(|p| self.chrome.hit(p).is_some())
-            || hover.is_some_and(|p| {
-                if opened {
-                    self.panels.hit(p).is_some()
-                } else {
-                    self.frame.hit(p).is_some()
-                }
-            });
-        window.grip(self.chrome.grip, hand);
+        let hand = match (inside, hover) {
+            (Some(p), _) => self.panels.hit(p).is_some(),
+            (_, Some(p)) => {
+                self.chrome.hit(p).is_some() || ((!opened || beside) && self.frame.hit(p).is_some())
+            }
+            _ => false,
+        };
+        let mut grips = self.chrome.grips.clone();
+        grips.extend(self.panels.grip.map(|r| offset(r, origin)));
+        // An open list lies above the controls.
+        if matches!(panels.open(), Some(Panel::Map | Panel::Floor)) {
+            grips.retain(|r| !panels.covers(offset(*r, Point::new(-origin.x, -origin.y))));
+        }
+        window.grips(&grips, hand);
 
-        let message = presentation.message(&self.chrome);
-        if message.is_none() && previous_chrome.as_ref() == Some(&self.chrome.paint) {
+        let tooltip = presentation.tooltip(&self.chrome, hover);
+        let plain = notice.is_none() && tooltip.is_none();
+        if plain && previous_chrome.as_ref() == Some(&self.chrome.paint) {
             return Ok(false);
         }
 
         self.device.begin();
-        self.device.push_clip(stage);
-        if matches!(panels.open(), Some(Panel::Quests | Panel::Settings)) {
-            // These panels fill the stage. Consume the map layer without
+        if sheet.is_some() && !beside {
+            // The panel fills the window. Consume the map layer without
             // drawing the map or any of the markers underneath.
-            self.device.paint(&[], origin)?;
+            self.device.paint(&[], Point::default())?;
         } else {
             if let Some(camera) = self.frame.camera {
-                self.device.background(&self.scene, &camera, stage)?;
+                self.device.background(&self.scene, &camera, window_area)?;
             }
-            self.device.paint(&self.frame.paint, origin)?;
+            self.device.paint(&self.frame.paint, Point::default())?;
+            self.device.paint(&self.chrome.paint, Point::default())?;
+            self.device.paint(&self.frame.tooltip, Point::default())?;
         }
         if opened {
+            self.device.push_clip(area);
             self.device.paint(&self.panels.paint, origin)?;
             for icon in &self.panels.icons {
                 if let Some(Some(bitmap)) = self.icons.get(&icon.id) {
@@ -362,22 +369,21 @@ impl Display {
                 self.device.pop_clip();
             }
             self.device.paint(&self.panels.overlay, origin)?;
+            self.device.pop_clip();
         }
-        self.device.pop_clip();
-        self.device.paint(&self.chrome.paint, Point::default())?;
         if let Some(border) = self.frame.alert_border(size) {
             self.device.paint(&[border], Point::default())?;
         }
-        if let Some(text) = message {
-            let overlay = chrome::notice(stage, text, notice.is_none(), |s, f| {
-                self.device.measure(s, f)
-            });
-            self.device.paint(&overlay, Point::default())?;
-        }
+        let above = match (notice, tooltip) {
+            (Some(text), _) => chrome::notice(size, text, |s, f| self.device.measure(s, f)),
+            (_, Some(tip)) => chrome::tooltip(size, tip, |s, f| self.device.measure(s, f)),
+            _ => Vec::new(),
+        };
+        self.device.paint(&above, Point::default())?;
         self.device.finish(snapshot)?;
         drawing.stop();
         self.device.present()?;
-        self.reusable_stage = (!opened && message.is_none()).then_some(stage);
+        self.reusable_size = (!opened && plain).then_some(size);
         Ok(true)
     }
 
@@ -412,31 +418,32 @@ impl Display {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{Font, Hud};
+    use crate::layout::{Control, Font};
 
     fn measure(s: &str, font: Font) -> f64 {
         s.chars().count() as f64 * font.size / 2.
     }
 
+    fn state(locked: bool, compact: bool) -> Value {
+        json!({
+            "settings":{"locked":locked,"compact":compact},
+            "map":{"key":"city","detectedKey":"city"},
+            "bundle":{"name":"City","def":{"bounds":[[-100,-100],[100,100]]}},
+            "player":{"x":0,"z":0,"t":1000}
+        })
+    }
+
     #[test]
-    fn fix_age_changes_only_the_visible_footer_at_the_minute_boundary() {
-        let size = Point::new(340., 372.);
+    fn fix_age_changes_only_the_visible_status_at_the_minute_boundary() {
         for (locked, compact) in [(false, true), (true, false), (true, true)] {
-            let ui = json!({
-                "settings":{"locked":locked,"compact":compact},
-                "map":{"key":"city","detectedKey":"city"},
-                "bundle":{"name":"City","def":{"bounds":[[-100,-100],[100,100]]}},
-                "player":{"x":0,"z":0,"t":1000}
-            });
-            let stage = chrome::stage(size, &ui["settings"]);
+            let ui = state(locked, compact);
             let mut view = MapView::default();
-            view.resize(stage.width(), stage.height());
+            view.resize(340., 372.);
             view.sync(&ui, 60_000);
             let mut render = |time| {
                 let frame = view.frame(time, false, None, measure);
                 let mut chrome = Chrome::default();
-                chrome.render(&ui, &frame.hud, size, None, measure);
-                chrome.finish(None, false);
+                chrome.render(&ui, &frame.hud, None, measure);
                 (frame, chrome.paint)
             };
             let (before, old) = render(60_000);
@@ -445,6 +452,7 @@ mod tests {
             assert_eq!(before.hud.age, "59s ago");
             assert_eq!(minute.hud.age, "1m ago");
             assert_eq!(old == new, locked && compact);
+            assert_eq!(new.is_empty(), locked && compact);
             assert_eq!(minute.camera, idle.camera);
             assert_eq!(minute.paint, idle.paint);
             assert_eq!(minute.alert, idle.alert);
@@ -455,21 +463,27 @@ mod tests {
     #[test]
     fn hover_focus_and_delayed_tooltips_survive_idle_ticks() {
         let size = Point::new(340., 372.);
-        let stage = chrome::stage(size, &Value::Null);
+        let ui = state(false, true);
+        let mut view = MapView::default();
+        view.resize(size.x, size.y);
+        view.sync(&ui, 2000);
+        let hud = view.frame(2000, false, None, measure).hud;
+        let settings = hud
+            .controls
+            .parts
+            .iter()
+            .find(|p| p.control == Control::Settings)
+            .map(|p| p.rect.center());
         let mut chrome = Chrome::default();
-        let hud = Hud::default();
-        chrome.render(&Value::Null, &hud, size, None, measure);
-        chrome.finish(None, false);
+        chrome.render(&ui, &hud, None, measure);
         let normal = std::mem::take(&mut chrome.paint);
         let mut pointer = Pointer::new();
-        pointer.at = chrome.area(chrome::Button::Settings).map(|r| r.center());
-        chrome.render(&Value::Null, &hud, size, pointer.at, measure);
-        chrome.finish(None, false);
+        pointer.at = settings;
+        chrome.render(&ui, &hud, pointer.at, measure);
         assert_ne!(normal, chrome.paint);
         let hovered = std::mem::take(&mut chrome.paint);
-        chrome.focus = Some(chrome::Button::Settings);
-        chrome.render(&Value::Null, &hud, size, pointer.at, measure);
-        chrome.finish(None, false);
+        chrome.focus = Some(Control::Settings);
+        chrome.render(&ui, &hud, pointer.at, measure);
         assert_ne!(hovered, chrome.paint);
 
         let mut request = Presentation {
@@ -478,18 +492,20 @@ mod tests {
             notice: None,
             snapshot: None,
         };
-        assert!(request.can_reuse(Some(stage), stage, false));
-        assert!(!request.can_reuse(None, stage, false));
-        assert!(!request.can_reuse(Some(stage), stage.expand(1.), false));
-        assert!(!request.can_reuse(Some(stage), stage, true));
-        assert_eq!(request.message(&chrome), None);
+        let wider = size.offset(1., 0.);
+        assert!(request.can_reuse(Some(size), size, false));
+        assert!(!request.can_reuse(None, size, false));
+        assert!(!request.can_reuse(Some(size), wider, false));
+        assert!(!request.can_reuse(Some(size), size, true));
+        assert!(request.tooltip(&chrome, pointer.at).is_none());
         request.time = 500;
-        assert_eq!(request.message(&chrome), Some("Settings"));
+        assert_eq!(request.tooltip(&chrome, pointer.at).unwrap().0, "Settings");
+        assert!(request.tooltip(&chrome, None).is_none());
         request.notice = Some("Saved");
-        assert_eq!(request.message(&chrome), Some("Saved"));
-        assert!(!request.can_reuse(Some(stage), stage, false));
+        assert!(request.tooltip(&chrome, pointer.at).is_none());
+        assert!(!request.can_reuse(Some(size), size, false));
         request.notice = None;
         request.snapshot = Some(Path::new("map.png"));
-        assert!(!request.can_reuse(Some(stage), stage, false));
+        assert!(!request.can_reuse(Some(size), size, false));
     }
 }

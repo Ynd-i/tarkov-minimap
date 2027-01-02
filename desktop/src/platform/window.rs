@@ -51,8 +51,7 @@ pub(super) enum Event {
 struct Messages {
     events: VecDeque<Event>,
     locked: bool,
-    grip: Rect,
-    footer: Option<(Rect, Option<Rect>)>,
+    grips: Vec<Rect>,
     scale: f64,
     taskbar: u32,
     leave_message: u32,
@@ -99,9 +98,7 @@ unsafe fn hit(hwnd: HWND, lp: LPARAM) -> u32 {
 }
 
 fn hit_region(m: &Messages, p: Point, w: f64, h: f64) -> u32 {
-    let draggable = m.grip.contains(p)
-        || m.footer
-            .is_some_and(|(area, side)| area.contains(p) && !side.is_some_and(|r| r.contains(p)));
+    let draggable = m.grips.iter().any(|r| r.contains(p));
     let x = if p.x < 4. {
         -1
     } else if p.x >= w - 4. {
@@ -602,8 +599,7 @@ impl Window {
         }
         (self.width, self.height, self.dpi) = size;
         MESSAGES.with_borrow_mut(|m| m.scale = self.scale());
-        self.grip(Rect::default(), false);
-        self.footer(None, None);
+        self.grips(&[], false);
         true
     }
 
@@ -664,14 +660,12 @@ impl Window {
         }
     }
 
-    pub fn grip(&self, area: Rect, pointer: bool) {
+    pub fn grips(&self, areas: &[Rect], pointer: bool) {
         MESSAGES.with_borrow_mut(|m| {
-            m.grip = area;
+            m.grips.clear();
+            m.grips.extend_from_slice(areas);
             m.pointer = pointer;
         });
-    }
-    pub fn footer(&self, area: Option<Rect>, exclusion: Option<Rect>) {
-        MESSAGES.with_borrow_mut(|m| m.footer = area.map(|rect| (rect, exclusion)));
     }
     pub fn show(&self, focus: bool) {
         unsafe {
@@ -892,24 +886,24 @@ mod tests {
     }
 
     #[test]
-    fn footer_drag_keeps_side_clickable_and_edges_resizable() {
+    fn grips_drag_while_the_rest_stays_clickable_and_edges_resizable() {
         let mut messages = Messages {
-            grip: Rect::new(50., 0., 100., 30.),
-            footer: Some((
-                Rect::new(0., 352., 340., 372.),
-                Some(Rect::new(40., 352., 300., 372.)),
-            )),
+            grips: vec![
+                Rect::new(50., 0., 100., 38.),
+                Rect::new(250., 338., 290., 366.),
+            ],
             ..Default::default()
         };
         let hit = |m: &Messages, x, y| hit_region(m, Point::new(x, y), 340., 372.);
         assert_eq!(hit(&messages, 75., 10.), HTCAPTION);
-        assert_eq!(hit(&messages, 20., 362.), HTCAPTION);
-        assert_eq!(hit(&messages, 100., 362.), HTCLIENT);
-        assert_eq!(hit(&messages, 100., 368.), HTBOTTOM);
+        assert_eq!(hit(&messages, 75., 2.), HTTOP);
+        assert_eq!(hit(&messages, 270., 350.), HTCAPTION);
+        assert_eq!(hit(&messages, 100., 350.), HTCLIENT);
+        assert_eq!(hit(&messages, 100., 369.), HTBOTTOM);
         assert_eq!(hit(&messages, 338., 370.), HTBOTTOMRIGHT);
         assert_eq!(hit(&messages, 338., 100.), HTRIGHT);
-        messages.footer = None;
-        assert_eq!(hit(&messages, 20., 362.), HTCLIENT);
+        messages.grips.clear();
+        assert_eq!(hit(&messages, 75., 10.), HTCLIENT);
     }
 
     #[test]

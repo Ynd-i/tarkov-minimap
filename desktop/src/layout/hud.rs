@@ -1,5 +1,6 @@
 //! Status text and map controls share one geometry pass. Draw the controls
 //! last, but reserve their actual measured bounds before placing any tags.
+use super::controls::{Controls, Sizes, MARGIN};
 use super::items::Item;
 use super::paint::*;
 use super::{
@@ -11,6 +12,8 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Hud {
+    /// The name of the map.
+    pub map: String,
     pub mode: String,
     pub exits: String,
     pub friends: String,
@@ -29,6 +32,7 @@ pub struct Hud {
     pub clock_color: Color,
     pub fix: String,
     pub floor_name: String,
+    pub floor_tip: &'static str,
     pub quest_count: usize,
     pub near: bool,
     pub blink: bool,
@@ -39,6 +43,7 @@ pub struct Hud {
     pub target: Option<Target>,
     pub raid_info: Option<Rect>,
     pub panels: Vec<Rect>,
+    pub controls: Controls,
     pub inset_bottom: f64,
     pub exit_strip: Vec<String>,
     pub exit_list: Vec<String>,
@@ -77,7 +82,7 @@ fn exits_text(r: &Value, enabled: bool) -> String {
         _ if zone.is_empty() && r["by"] == "user" => "PMC · All sides".into(),
         _ if zone.is_empty() => "PMC · Spawn side unknown".into(),
         _ => format!(
-            "PMC · {zone} side{}",
+            "PMC · {zone}{}",
             if r["by"] == "near" { " (likely)" } else { "" }
         ),
     }
@@ -251,6 +256,7 @@ impl Hud {
         }
         let (hint, hint_bad) = hint(state, r, waiting, bundle, player);
         Self {
+            map: state["bundle"]["name"].as_str().unwrap_or("Loading").into(),
             mode: mode.into(),
             exits: exits_text(r, enabled),
             exits_tip,
@@ -320,7 +326,12 @@ impl Hud {
         self.indoor = view.zoom.inside.is_some();
         self.quest_count = view.contents.count;
         self.floor_name = view.floor_name(view.nav.floor).to_owned();
-        self.clock_color = 0xffdfe7e4;
+        self.floor_tip = if view.nav.auto_floor {
+            "Floor (follows your height)"
+        } else {
+            "Floor (chosen by hand)"
+        };
+        self.clock_color = TEXT;
         if self.in_raid {
             if let Some(end) = view.opts.clock_end {
                 let left = end.saturating_sub(now);
@@ -425,7 +436,7 @@ fn wrap(text: &str, width: f64, font: Font, measure: &mut Measure<'_>) -> Vec<St
     lines
 }
 
-fn ellipsize(text: &str, width: f64, font: Font, measure: &mut Measure<'_>) -> String {
+pub(super) fn ellipsize(text: &str, width: f64, font: Font, measure: &mut Measure<'_>) -> String {
     if measure(text, font) <= width {
         return text.into();
     }
@@ -442,13 +453,20 @@ fn ellipsize(text: &str, width: f64, font: Font, measure: &mut Measure<'_>) -> S
 
 const INFO: Font = Font::new(10.5, 600);
 const HINT: Font = Font::new(11., 400);
-const FLOOR: Font = Font::new(12., 600);
 /// The line with the keys, below the map and its hint.
 const KEYS: f64 = 16.;
 
 pub(super) fn prepare_hint(view: &mut MapView, measure: &mut Measure<'_>) -> Vec<String> {
-    let inset = if view.opts.compact { 22. } else { 38. };
-    let lines = wrap(&view.hud.hint, (view.size.x - inset).max(1.), HINT, measure);
+    // The unlocked map has buttons at the right.
+    let inset = if view.opts.compact {
+        22.
+    } else if view.opts.locked {
+        38.
+    } else {
+        MARGIN + Sizes::of(view.size).side() + 22.
+    };
+    let width = view.open_width() - inset;
+    let lines = wrap(&view.hud.hint, width.max(1.), HINT, measure);
     let mut height = if !lines.is_empty() && view.opts.compact {
         (lines.len() as f64 * 14.85 + 10.).ceil()
     } else {
@@ -477,7 +495,14 @@ pub(super) fn controls(
     }
     let hud = &mut frame.hud;
     let cmd = &mut frame.paint;
-    let Point { x: w, y: h } = view.viewport();
+    let Point { y: h, .. } = view.viewport();
+    let w = view.open_width();
+    // The status at the bottom stays below the texts.
+    let foot = if view.opts.compact {
+        0.
+    } else {
+        Sizes::of(view.size).bottom()
+    };
     if !lines.is_empty() {
         let height = (lines.len() as f64 * 14.85 + 10.).ceil();
         let width = if view.opts.compact {
@@ -490,16 +515,21 @@ pub(super) fn controls(
         let top = if view.opts.compact {
             h
         } else {
-            h - 34. - height
+            h - foot - height
         };
-        let rect = Rect::new((w - width) / 2., top, (w + width) / 2., top + height);
+        let left = if view.opts.locked {
+            (w - width) / 2.
+        } else {
+            MARGIN
+        };
+        let rect = Rect::new(left, top, left + width, top + height);
         hud.panels.push(rect);
         cmd.push(Paint::Rect {
             rect,
-            radius: if view.opts.compact { 0. } else { 12. },
-            fill: Some(0xd90a1113),
+            radius: if view.opts.compact { 0. } else { 8. },
+            fill: Some(GLASS),
             stroke: Some(Stroke::new(
-                if hud.hint_bad { 0x80ff7b6b } else { 0x17ffffff },
+                if hud.hint_bad { 0x80ff7b6b } else { EDGE },
                 1.,
             )),
         });
@@ -515,7 +545,8 @@ pub(super) fn controls(
         }
     }
     key_line(view, cmd, measure);
-    if !hud.clock.is_empty() || !hud.fix.is_empty() {
+    // Unlocked, the clock stands beside the name of the map.
+    if view.opts.locked && !(hud.clock.is_empty() && hud.fix.is_empty()) {
         let mut right = w;
         for (s, color, bg) in [
             (
@@ -524,7 +555,7 @@ pub(super) fn controls(
                 if hud.clock_color == 0xffff6b5e {
                     0xbf280806
                 } else {
-                    0x990a1113
+                    GLASS
                 },
             ),
             (&hud.fix, 0xffffce90, 0xe6261b10),
@@ -546,70 +577,19 @@ pub(super) fn controls(
     }
     if let Some(camera) = frame.camera {
         if hud.in_raid && view.opts.exit_list && hud.hint.is_empty() && !panels_open {
-            exit_panel(view, &camera, hud, cmd, measure);
+            exit_panel(view, &camera, foot, hud, cmd, measure);
         }
     }
+    let mut corner = w;
     if !view.opts.compact {
-        if view.map.as_ref().is_some_and(|m| m.has_floors()) {
-            let color = if view.nav.floor >= 0 { ACCENT } else { MUTED };
-            let width = (35. + measure(&hud.floor_name, FLOOR)).min(w * 0.46);
-            let rect = Rect::new(6., h - 28., 6. + width, h - 6.);
-            hud.panels.push(rect);
-            cmd.push(Paint::Rect {
-                rect,
-                radius: 5.,
-                fill: Some(0xdb101b1e),
-                stroke: Some(Stroke::new(
-                    if view.nav.floor >= 0 {
-                        0x6646d3c8
-                    } else {
-                        0x17ffffff
-                    },
-                    1.,
-                )),
-            });
-            let c = Point::new(rect.x0 + 15.5, rect.center().y);
-            for (i, shape) in [
-                &[(-6., -3.), (0., -6.), (6., -3.), (0., 0.4), (-6., -3.)][..],
-                &[(-5.4, 0.2), (0., 3.1), (5.4, 0.2)],
-                &[(-5.4, 3.), (0., 5.9), (5.4, 3.)],
-            ]
-            .iter()
-            .enumerate()
-            {
-                cmd.push(Paint::line(
-                    rotated(c, 0., 15. / 16., shape),
-                    Stroke::new(color, if i == 0 { 1.4 } else { 1.3 }),
-                ));
-            }
-            let name = ellipsize(&hud.floor_name, width - 35., FLOOR, measure);
-            cmd.push(Paint::label(
-                Rect::new(rect.x0 + 27., rect.y0, rect.x1 - 8., rect.y1),
-                name,
-                FLOOR,
-                color,
-                false,
-            ));
-            frame.hits.push(Hit {
-                rect,
-                action: Action::Floor,
-                title: if view.nav.auto_floor {
-                    "Floor (follows your height)"
-                } else {
-                    "Floor (chosen by hand)"
-                }
-                .into(),
-                detail: String::new(),
-                tip: String::new(),
-            });
-        }
         let named = view.opts.keys.iter().any(|(_, does)| *does == "unlock");
         if view.opts.locked && !named {
             let font = Font::new(10., 400);
             let width = measure(&view.opts.lock_key, font) + 26.;
-            let rect = Rect::new(w - 5. - width, h - 22.5, w - 5., h - 5.);
+            let rect = Rect::new(w - MARGIN - width, h - 24., w - MARGIN, h - MARGIN);
+            corner = rect.x0;
             hud.panels.push(rect);
-            cmd.push(Paint::block(rect, 9., 0xb30a1113));
+            cmd.push(Paint::block(rect, 8., GLASS));
             let center = Point::new(rect.x0 + 10., rect.center().y);
             let ink = Stroke::new(MUTED, 1.);
             cmd.push(Paint::Rect {
@@ -643,6 +623,10 @@ pub(super) fn controls(
             ));
         }
     }
+    let controls = Controls::place(view, hud, corner, measure);
+    hud.panels.extend(&controls.groups);
+    hud.panels.extend(view.cover.filter(|r| r.x0 > 0.));
+    hud.controls = controls;
     if hud.near {
         let color = if hud.blink && !view.reduced_motion {
             let t = now.saturating_sub(view.near.since).rem_euclid(900) as f64 / 450.;
@@ -676,7 +660,7 @@ fn key_line(view: &MapView, cmd: &mut Vec<Paint>, measure: &mut Measure<'_>) {
         total = next;
         shown.push((key, does, key_w, does_w));
     }
-    cmd.push(Paint::block(Rect::new(0., h - KEYS, w, h), 0., 0xd90a1113));
+    cmd.push(Paint::block(Rect::new(0., h - KEYS, w, h), 0., GLASS));
     let mut x = (w - total) / 2.;
     for (key, does, key_w, does_w) in shown {
         for (s, font, color, width, after) in [
@@ -698,16 +682,23 @@ fn arrival(
     cmd: &mut Vec<Paint>,
     measure: &mut Measure<'_>,
 ) -> Option<Hit> {
-    const TOP: f64 = 21.;
     const HEAD: Font = Font::new(10.5, 600);
     const WHAT: Font = Font::new(12., 700);
     const NOTE: Font = Font::new(10.5, 400);
-    let Point { x: w, y: h } = view.viewport();
+    let h = view.viewport().y;
+    // Below the buttons and beside them, or below the clock of a locked map.
+    let (top, side) = if view.opts.locked {
+        (21., MARGIN)
+    } else {
+        let sizes = Sizes::of(view.size);
+        (sizes.top(), sizes.quests(hud, measure))
+    };
+    let w = view.open_width() - side + MARGIN;
     let it = &view.contents.items[*view.near.items.first()?];
     let q = it.quest.as_ref()?;
     let player = view.player?.place;
     let limit = h / 2. - 12.;
-    if w < 170. || limit < TOP + 44. {
+    if w < 170. || limit < top + 44. {
         return None;
     }
     let what = &q.task;
@@ -771,19 +762,19 @@ fn arrival(
     let mut height = 10. + line(HEAD);
     let mut shown = 0;
     for (_, font, _) in &rows {
-        if TOP + height + line(*font) > limit {
+        if top + height + line(*font) > limit {
             break;
         }
         height += line(*font);
         shown += 1;
     }
     rows.truncate(shown);
-    let rect = Rect::new(6., TOP, 6. + width, TOP + height);
+    let rect = Rect::new(MARGIN, top, MARGIN + width, top + height);
     hud.panels.push(rect);
     cmd.push(Paint::Rect {
         rect,
-        radius: 6.,
-        fill: Some(0xe60a1113),
+        radius: 8.,
+        fill: Some(GLASS),
         stroke: Some(Stroke::new(fade(QUEST, 0.6), 1.)),
     });
     cmd.push(Paint::Rect {
@@ -827,11 +818,12 @@ fn arrival(
 fn exit_panel(
     view: &MapView,
     camera: &Camera,
+    foot: f64,
     hud: &mut Hud,
     cmd: &mut Vec<Paint>,
     measure: &mut Measure<'_>,
 ) {
-    let (w, h) = (camera.width, camera.height);
+    let (w, h) = (view.open_width(), camera.height);
     let player = view.player.map(|p| p.place.pos);
     let mut exits = Vec::new();
     for it in &view.contents.items {
@@ -868,13 +860,13 @@ fn exit_panel(
         }
         let width = (width + 12.).min(w * 0.62);
         let height = 6. + 13.775 + labels.len() as f64 * 15.225;
-        let bottom = h - if view.opts.compact { 5. } else { 32. };
-        let rect = Rect::new(5., bottom - height, 5. + width, bottom);
+        let bottom = h - foot.max(MARGIN);
+        let rect = Rect::new(MARGIN, bottom - height, MARGIN + width, bottom);
         let x = (w / 2. - rect.x1).max(rect.x0 - w / 2.).max(0.);
         let y = (h / 2. - rect.y1).max(rect.y0 - h / 2.).max(0.);
         if width * height / (w * h).max(1.) <= 0.12 && x.hypot(y) >= 90. {
             hud.panels.push(rect);
-            cmd.push(Paint::block(rect, 6., 0xb80a1113));
+            cmd.push(Paint::block(rect, 8., GLASS));
             let mut y = rect.y0 + 3.;
             hud.exit_list.push(hud.exits.clone());
             let left = rect.x0 + 6.;
@@ -917,11 +909,20 @@ fn exit_panel(
             return;
         }
     }
-    let bottom = h - if view.opts.compact { 0. } else { 27. };
+    let bottom = h - foot;
     let top = bottom - 16.;
+    // Over the whole width, or as wide as its texts and clear of the buttons.
+    let area = if view.opts.compact {
+        Rect::new(0., top, w, bottom)
+    } else if view.opts.locked {
+        Rect::new(MARGIN, top, w - MARGIN, bottom)
+    } else {
+        let side = Sizes::of(view.size).side();
+        Rect::new(MARGIN, top, w - side, bottom)
+    };
     hud.inset_bottom = (h - top).ceil();
-    cmd.push(Paint::block(Rect::new(0., top, w, bottom), 0., 0xa80a1113));
-    let mut x = 5.;
+    let below = cmd.len();
+    let mut x = area.x0 + 5.;
     for (it, exit, d) in exits {
         let name = if exit.short.is_empty() {
             &it.label
@@ -932,7 +933,7 @@ fn exit_panel(
         let nw = measure(name, font(it));
         let dw = measure(&dist, count);
         let total = nw + if player.is_some() { 14. + 3. + dw } else { 0. };
-        if x + total + 5. > w + 1. {
+        if x + total + 5. > area.x1 + 1. {
             break;
         }
         let alpha = if exit.conditional { 0.8 } else { 1. };
@@ -969,6 +970,12 @@ fn exit_panel(
         hud.exit_strip.push(format!("{name} {dist}"));
         x += 10.;
     }
+    let strip = if view.opts.compact {
+        Paint::block(area, 0., GLASS)
+    } else {
+        Paint::block(Rect::new(area.x0, top, x - 5., bottom), 6., GLASS)
+    };
+    cmd.insert(below, strip);
 }
 
 pub(super) fn tooltip(frame: &mut Frame, p: Point, size: Point, measure: &mut Measure<'_>) {
@@ -1007,15 +1014,15 @@ pub(super) fn tooltip(frame: &mut Frame, p: Point, size: Point, measure: &mut Me
     if y + height > size.y - 4. {
         y = (p.y - height - 10.).max(4.);
     }
-    frame.paint.push(Paint::Rect {
+    frame.tooltip.push(Paint::Rect {
         rect: Rect::new(x, y, x + width, y + height),
         radius: 6.,
-        fill: Some(0xf5080e10),
-        stroke: Some(Stroke::new(0x29ffffff, 1.)),
+        fill: Some(super::theme::BASE),
+        stroke: Some(Stroke::new(EDGE, 1.)),
     });
     y += 6.;
     for (line, font, color, w, h) in lines {
-        frame.paint.push(Paint::label(
+        frame.tooltip.push(Paint::label(
             Rect::new(x + 9., y, x + 9. + w, y + h),
             line,
             font,

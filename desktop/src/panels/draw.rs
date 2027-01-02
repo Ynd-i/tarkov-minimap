@@ -1,16 +1,9 @@
 //! Immediate layout with a persistent interaction list. Text is measured by
 //! the same DirectWrite callback used to paint it, including fallback fonts.
 use super::*;
+pub(super) use crate::layout::theme::{BASE, CARD, HOVER, INK, LINE, MUTED, ON, RAISE, TEXT};
 use crate::layout::{Color, Stroke};
 
-pub(super) const BG: Color = 0xff0c1416;
-pub(super) const CHROME: Color = 0xff101b1e;
-pub(super) const RAISE: Color = 0xff17262a;
-pub(super) const CARD: Color = 0xff121b1d;
-pub(super) const LINE: Color = 0xff283638;
-pub(super) const TEXT: Color = 0xffe4ece9;
-pub(super) const MUTED: Color = 0xff98ada7;
-pub(super) const ACCENT: Color = 0xff46d3c8;
 pub(super) const QUEST: Color = 0xffffd23f;
 pub(super) const GOOD: Color = 0xff5fe08a;
 pub(super) const BAD: Color = 0xffff7b6b;
@@ -134,7 +127,12 @@ impl<'a> Ui<'a> {
         match model.open {
             Some(Panel::Map | Panel::Floor) => ui.map_menu(),
             Some(Panel::Settings | Panel::Quests) => {
-                ui.block(stage, 0., BG);
+                if view.size().x > stage.x1 {
+                    // Beside the map, with its own outline.
+                    ui.panel(stage, 10., BASE, LINE);
+                } else {
+                    ui.block(stage, 0., BASE);
+                }
                 ui.header();
                 if model.open == Some(Panel::Settings) {
                     ui.start_body();
@@ -143,29 +141,25 @@ impl<'a> Ui<'a> {
                     ui.quests();
                 }
                 ui.finish_body();
-                if let Some(menu) = &model.dropdown {
+                if let Some(choices) = &model.dropdown {
                     // Control.ini or the raid can change the available choices
                     // while the list is open. Resolve its current anchor too.
-                    let anchor = match menu {
-                        Dropdown::Map => None,
-                        Dropdown::Choices(choices) => {
-                            let Some(source) = ui.page.controls.iter().find(
-                                |c| matches!(&c.op, Op::Select(current) if current == choices),
-                            ) else {
-                                ui.page.stale_choices = true;
-                                return ui.page;
-                            };
-                            Some(source.rect)
-                        }
+                    let Some(anchor) = ui
+                        .page
+                        .controls
+                        .iter()
+                        .find(|c| matches!(&c.op, Op::Select(current) if current == choices))
+                        .map(|source| source.rect)
+                    else {
+                        ui.page.stale_choices = true;
+                        return ui.page;
                     };
                     ui.overlay = true;
                     ui.page.controls.clear();
                     ui.page.frame.hits.clear();
+                    ui.page.frame.grip = None;
                     ui.tip = None;
-                    match menu {
-                        Dropdown::Map => ui.map_menu(),
-                        Dropdown::Choices(choices) => ui.choices(choices, anchor, ""),
-                    }
+                    ui.choices(choices, Some(anchor), "");
                 }
             }
             None => (),
@@ -180,6 +174,11 @@ impl<'a> Ui<'a> {
 
     pub fn width(&self) -> f64 {
         self.right - self.x
+    }
+
+    /// Whether nothing stands above on the page.
+    pub fn at_top(&self) -> bool {
+        self.y + self.scroll - self.clip.y0 < 7.
     }
 
     pub fn row(&mut self, h: f64) -> Rect {
@@ -234,9 +233,9 @@ impl<'a> Ui<'a> {
             bar.track = track;
             bar.thumb = box_at(track.x0, top, track.width(), thumb);
             let color = if self.hovered(track) {
-                0xff718985
+                MUTED
             } else {
-                0xff3a4b4d
+                0xff4a4e51
             };
             self.block(bar.thumb.expand(-2.), 2.5, color);
             self.page.frame.hits.push(PanelHit {
@@ -282,7 +281,7 @@ impl<'a> Ui<'a> {
         } else {
             (at.y - 7. - h).max(4.)
         };
-        self.panel(box_at(left, top, w, h), 6., 0xff080e10, 0xff3b494a);
+        self.panel(box_at(left, top, w, h), 6., CARD, 0xff4a4e51);
         self.lines(left + 8., top + 5., w - 16., &lines, SMALL, TEXT);
     }
 
@@ -545,7 +544,8 @@ impl<'a> Ui<'a> {
                 title: title.into(),
                 role: op.role(),
             });
-            if (self.model.dropdown.is_none() || self.overlay)
+            if self.model.keyboard
+                && (self.model.dropdown.is_none() || self.overlay)
                 && self.model.focus == Some(self.page.controls.len())
                 && rect.height() > 3.
             {
@@ -553,7 +553,7 @@ impl<'a> Ui<'a> {
                     rect: rect.expand(-0.7),
                     radius: 4.,
                     fill: None,
-                    stroke: Some(Stroke::new(ACCENT, 1.3)),
+                    stroke: Some(Stroke::new(ON, 1.3)),
                 });
             }
         }
@@ -567,20 +567,19 @@ impl<'a> Ui<'a> {
     }
 
     pub fn button(&mut self, r: Rect, label: &str, op: Op) {
-        let fill = if self.hovered(r) { 0xff21373a } else { RAISE };
-        let edge = if self.hovered(r) { 0xff526567 } else { LINE };
-        self.panel(r, 5., fill, edge);
+        let fill = if self.hovered(r) { HOVER } else { RAISE };
+        self.block(r, 6., fill);
         self.center(r.expand(-4.), label, BOLD, TEXT);
         self.hit(r, label, op);
     }
 
     pub fn chip(&mut self, r: Rect, label: &str, active: bool, op: Op) {
         let (bg, edge, fg) = if active {
-            (0xff342d13, 0xff8a7224, QUEST)
+            (ON, ON, INK)
         } else if self.hovered(r) {
             (RAISE, MUTED, TEXT)
         } else {
-            (BG, LINE, MUTED)
+            (BASE, LINE, MUTED)
         };
         self.panel(r, r.height() / 2., bg, edge);
         self.center(r.expand(-4.), label, META, fg);
@@ -597,22 +596,28 @@ impl<'a> Ui<'a> {
                     center.offset(-1., 3.),
                     center.offset(4., -3.),
                 ],
-                BG,
+                INK,
                 1.8,
             );
         } else {
-            self.panel(r, 3., BG, MUTED);
+            self.panel(r, 3., BASE, MUTED);
         }
     }
 
     pub fn switch(&mut self, center: Point, on: bool, enabled: bool) {
-        let (track, thumb) = match (enabled, on) {
-            (false, _) => (LINE, 0xff596868),
-            (_, true) => (ACCENT, 0xff062624),
-            _ => (0xff33464a, TEXT),
+        let color = match (enabled, on) {
+            (false, _) => 0xff4a4e51,
+            (_, true) => ON,
+            _ => MUTED,
         };
-        self.block(Rect::at(center, 30., 17.), 8.5, track);
-        self.marker(center.offset(if on { 6.5 } else { -6.5 }, 0.), 6.5, thumb);
+        let track = Rect::at(center, 32., 18.);
+        if on {
+            self.block(track, 9., color);
+            self.marker(center.offset(7., 0.), 6., INK);
+        } else {
+            self.panel(track, 9., BASE, color);
+            self.marker(center.offset(-7., 0.), 5., color);
+        }
     }
 
     pub fn select(&mut self, r: Rect, title: &str, choices: Vec<Choice>) {
@@ -621,7 +626,7 @@ impl<'a> Ui<'a> {
             .find(|c| c.on)
             .or_else(|| choices.first())
             .map_or("", |c| c.label.as_str());
-        self.panel(r, 5., RAISE, if self.hovered(r) { MUTED } else { LINE });
+        self.block(r, 6., if self.hovered(r) { HOVER } else { RAISE });
         self.left(
             box_at(r.x0 + 7., r.y0, r.width() - 25., r.height()),
             s,
@@ -655,15 +660,15 @@ impl<'a> Ui<'a> {
             let h = (lines.len() as f64 * LINE_H).max(25.);
             self.lines(
                 self.x,
-                self.y + (h - lines.len() as f64 * LINE_H) / 2.,
+                self.y + 3. + (h - lines.len() as f64 * LINE_H) / 2.,
                 x - self.x - 7.,
                 &lines,
                 NORMAL,
                 TEXT,
             );
-            self.y += (h - 25.) / 2.;
+            self.y += (h - 25.) / 2. + 3.;
             self.select(box_at(x, self.y, self.right - x, 25.), label, choices);
-            self.y += (h + 25.) / 2. + 5.;
+            self.y += (h + 25.) / 2. + 3.;
             return;
         }
         self.select(box_at(x, self.y, self.right - x, 25.), label, choices);
@@ -677,7 +682,7 @@ impl<'a> Ui<'a> {
         let stroke = if invalid {
             BAD
         } else if edit.is_some() {
-            ACCENT
+            ON
         } else {
             LINE
         };
@@ -724,7 +729,7 @@ impl<'a> Ui<'a> {
                 self.block(
                     box_at(a.min(b), r.y0 + 4., (a - b).abs(), r.height() - 8.),
                     1.,
-                    0xff286061,
+                    0xff565b5e,
                 );
                 self.block(box_at(b, r.y0 + 4., 1., r.height() - 8.), 0., TEXT);
             }
@@ -751,16 +756,15 @@ impl<'a> Ui<'a> {
             let label = tab.label();
             let width = (self.measure(label, font) + padding).min(w - 38.);
             if x + width > w - 33. {
-                self.y += 27.;
+                self.y += 29.;
                 x = 5.;
             }
-            let r = box_at(x, self.y + 4., width, 25.);
+            let r = box_at(x, self.y + 5., width, 27.);
             let selected = self.model.settings_tab == tab;
             let color = if selected {
-                self.panel(r, 5., RAISE, LINE);
-                ACCENT
+                self.block(r, 6., RAISE);
+                TEXT
             } else if self.hovered(r) {
-                self.block(r, 5., CHROME);
                 TEXT
             } else {
                 MUTED
@@ -769,11 +773,20 @@ impl<'a> Ui<'a> {
             self.hit(r, label, Op::SettingsTab(tab));
             x = r.x1 + 2.;
         }
+        self.grip(x);
+    }
+
+    /// What is left between the tabs and the cross moves the window.
+    fn grip(&mut self, left: f64) {
+        let area = Rect::new(left, 0., self.stage.width() - 33., 36.);
+        if self.y == 0. && area.width() > 0. && !self.overlay {
+            self.page.frame.grip = Some(area);
+        }
     }
 
     fn header(&mut self) {
         let w = self.stage.width();
-        let close = box_at(w - 29., 4., 25., 25.);
+        let close = box_at(w - 32., 5., 27., 27.);
         if self.model.open == Some(Panel::Settings) {
             self.settings_tabs();
         } else {
@@ -802,13 +815,13 @@ impl<'a> Ui<'a> {
                 ]
             };
             let widths = names.each_ref().map(|s| self.measure(s, BOLD) + 18.);
-            let scale = ((w - 42.) / widths.iter().sum::<f64>()).min(1.);
+            let scale = ((w - 45.) / widths.iter().sum::<f64>()).min(1.);
             let mut x = 5.;
             for (i, tab) in Tab::ALL.into_iter().enumerate() {
-                let r = box_at(x, 4., widths[i] * scale, 25.);
+                let r = box_at(x, 5., widths[i] * scale, 27.);
                 let selected = self.model.tab == tab;
                 if selected {
-                    self.panel(r, 5., RAISE, LINE);
+                    self.block(r, 6., RAISE);
                 }
                 let font = if scale < 0.8 { META } else { BOLD };
                 self.center(
@@ -828,6 +841,7 @@ impl<'a> Ui<'a> {
                 );
                 x = r.x1 + 2.;
             }
+            self.grip(x);
         }
         if self.hovered(close) {
             self.block(close, 5., RAISE);
@@ -841,34 +855,42 @@ impl<'a> Ui<'a> {
             );
         }
         self.hit(close, "Close", Op::Close);
-        self.y += 33.;
+        self.y += 37.;
         self.block(box_at(0., self.y, w, 1.), 0., LINE);
         self.y += 1.;
     }
 
+    /// The map that the game loads, by name.
+    pub fn detected_map(&self) -> &str {
+        match text(&self.state["map"]["detectedKey"]) {
+            "" => "no raid yet",
+            key => map_name(self.state, key),
+        }
+    }
+
+    pub fn map_choices(&self, follow: String) -> Vec<Choice> {
+        let map = &self.state["map"];
+        let mut entries = vec![Choice::new(
+            follow,
+            map["auto"] == true,
+            Action::Command("selectMap", json!([null])),
+        )];
+        entries.extend(array(&self.state["maps"]).iter().map(|m| {
+            Choice::new(
+                text(&m["name"]),
+                map["auto"] != true && m["key"] == map["key"],
+                Action::Command("selectMap", json!([m["key"]])),
+            )
+        }));
+        entries
+    }
+
     fn map_menu(&mut self) {
         let mut entries = vec![];
-        let map = &self.state["map"];
-        let mut note = "";
+        let mut note = String::new();
         if self.model.open != Some(Panel::Floor) {
-            let detected = text(&map["detectedKey"]);
-            note = if detected.is_empty() {
-                "no raid yet"
-            } else {
-                map_name(self.state, detected)
-            };
-            entries.push(Choice::new(
-                "Follow the game",
-                map["auto"] == true,
-                Action::Command("selectMap", json!([null])),
-            ));
-            for m in array(&self.state["maps"]) {
-                entries.push(Choice::new(
-                    text(&m["name"]),
-                    map["auto"] != true && m["key"] == map["key"],
-                    Action::Command("selectMap", json!([m["key"]])),
-                ));
-            }
+            note.push_str(self.detected_map());
+            entries = self.map_choices("Follow the game".into());
         } else {
             let camera = self.view.camera();
             let auto = camera.is_none_or(|c| c.auto_floor);
@@ -895,7 +917,7 @@ impl<'a> Ui<'a> {
                 ));
             }
         }
-        self.choices(&entries, None, note);
+        self.choices(&entries, None, &note);
     }
 
     fn choices(&mut self, entries: &[Choice], anchor: Option<Rect>, note: &str) {
@@ -944,7 +966,7 @@ impl<'a> Ui<'a> {
         if anchor.is_none() {
             self.page.bounds = menu;
         }
-        self.panel(menu, 7., 0xff142124, 0xff3d4b4d);
+        self.panel(menu, 8., CARD, 0xff4a4e51);
         let offset = if self.model.controls.is_empty() {
             (selected_top - height / 2. + 13.).clamp(0., (total - height).max(0.))
         } else {
@@ -957,12 +979,16 @@ impl<'a> Ui<'a> {
             let r = self
                 .row(lines[i].len().max(1) as f64 * LINE_H + 9. + if i == 0 { note_h } else { 0. });
             if self.hovered(r) {
-                self.block(r, 4., 0xff25383b);
+                self.block(r, 5., HOVER);
             }
             if entry.on {
-                self.marker(Point::new(r.x0 + 8., r.y0 + 13.), 3., ACCENT);
+                self.marker(Point::new(r.x0 + 8., r.y0 + 13.), 3., ON);
             }
-            let color = if entry.on { ACCENT } else { TEXT };
+            let color = if entry.on || self.hovered(r) {
+                TEXT
+            } else {
+                MUTED
+            };
             self.lines(r.x0 + 17., r.y0 + 4., label_w, &lines[i], BOLD, color);
             if i == 0 && !note.is_empty() {
                 self.left(
@@ -974,7 +1000,7 @@ impl<'a> Ui<'a> {
             }
             self.hit(r, &entry.label, Op::Run(entry.action.clone()));
             if i == 0 && divider > 0. {
-                self.block(box_at(r.x0, r.y1 + 2., r.width(), 1.), 0., 0xff334649);
+                self.block(box_at(r.x0, r.y1 + 2., r.width(), 1.), 0., LINE);
                 self.y += divider;
             }
         }

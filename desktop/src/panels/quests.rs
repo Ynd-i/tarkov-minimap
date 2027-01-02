@@ -132,6 +132,11 @@ impl Ui<'_> {
                 .fold(f64::INFINITY, f64::min);
             mine.push((task, nearest));
         }
+        let follow = format!("Follow the game ({})", self.detected_map());
+        let maps = self.map_choices(follow);
+        let r = self.row(26.);
+        self.select(r, "Map", maps);
+        self.y += 7.;
         traders.sort_by(|a, b| compare_name(a, b));
         traders.dedup();
         if traders.len() > 1 || !trader.is_empty() || loyalty {
@@ -272,7 +277,7 @@ impl Ui<'_> {
                 link,
                 "wiki",
                 META,
-                if self.hovered(link) { ACCENT } else { MUTED },
+                if self.hovered(link) { TEXT } else { MUTED },
             );
             self.hit(link, "Open wiki", Op::command("open", json!([wiki])));
             self.tip(link, "Open the wiki page in your browser");
@@ -376,8 +381,8 @@ impl Ui<'_> {
         let y = label.y1 + 2.;
         if !tag.is_empty() {
             let badge = box_at(label.x0, y + if edit { 3. } else { 0. }, tag_w - 4., LINE_H);
-            self.block(badge, 8., 0xff1a3636);
-            self.center(badge, tag, META, ACCENT);
+            self.block(badge, 8., HOVER);
+            self.center(badge, tag, META, TEXT);
             let reason = match how {
                 "visited" => "you were there",
                 "planted" => "you stood there for the whole time it takes",
@@ -447,7 +452,7 @@ impl Ui<'_> {
             let b = box_at(x, r.y0 + 1., 26., 23.);
             if on {
                 let op = Op::command("objectiveCount", json!([id, n as i64]));
-                let fill = if self.hovered(b) { 0xff21373a } else { RAISE };
+                let fill = if self.hovered(b) { HOVER } else { RAISE };
                 self.panel(b, 5., fill, LINE);
                 self.center(b, sign, BOLD, TEXT);
                 self.hit(b, &format!("{sign}1 · {title}"), op);
