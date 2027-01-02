@@ -25,7 +25,7 @@ fn feed(url: &str) -> Result<Vec<u8>, String> {
             {"position":p,"categories":["bot"],"sides":["pmc"]}],
         "bosses":[{"mob":"bossKilla","spawnChance":rate,"spawnLocations":[{"chance":0.1,"positions":[p]}]}]
     });
-    let task = json!({"id":mode,"name":"task","trader":"p","objectives":[
+    let task = json!({"id":"q","name":"task","trader":"p","experience":mode.len(),"objectives":[
         {"id":"known","type":"mark","description":"plant","zones":[
             {"id":"place_peacemaker_002_N1","map":"m","position":p},
             {"id":"place_peacemaker_002_N3","map":"m","position":p},
@@ -76,12 +76,12 @@ fn refresh_and_offline_restart_keep_modes_separate() {
         ] {
             assert_eq!(
                 store.marker_objectives(mode, "m", zone),
-                vec![json!({"quest":data_mode(mode),"objective":"known"})]
+                vec![json!({"quest":"q","objective":"known"})]
             );
             assert!(store.marker_objectives(mode, "other", zone).is_empty());
         }
         assert!(store.marker_objectives(mode, "m", "unknown").is_empty());
-        assert_eq!(dataset.tasks[0].id, data_mode(mode));
+        assert_eq!(dataset.tasks[0].xp, data_mode(mode).len() as f64);
         assert_eq!(dataset.maps["m"]["spawns"], json!([[14, 22]]));
         let bundle = store.map_bundle(GRID, mode, "");
         assert_eq!(bundle["bosses"][0]["chance"], rate);
@@ -183,6 +183,62 @@ fn seasonal_fallback_and_mandatory_mode_failure_preserve_good_files() {
     assert_eq!(es.dataset("PvpSeason"), es.dataset("Regular"));
     assert_eq!(es.map_name(GRID), "Fin de la línea");
     assert!(!cache.0.join("dataset_pvp-season.json").exists());
+}
+
+#[test]
+fn quests_only_the_season_list_has_are_known_in_every_mode() {
+    // tarkov.dev listed a new quest for the season before PvE and PvP. Here it
+    // has the same name as a known one, like the two halves of Textile.
+    let late = |url: &str| {
+        let bytes = feed(url)?;
+        let mut raw: Value = serde_json::from_slice(&bytes).unwrap();
+        if url.ends_with("/pvp-season/tasks") {
+            raw["data"]["tasks"]["late"] = json!({"id":"late","name":"task","trader":"p","objectives":[
+                {"id":"trailer","type":"mark","zones":[
+                    {"id":"trailer_park","map":"m","position":{"x":14,"y":1,"z":22}}]}
+            ]});
+        }
+        Ok(serde_json::to_vec(&raw).unwrap())
+    };
+    let listed = |store: &DataStore, mode: &str| {
+        array(&store.quest_index(mode))
+            .iter()
+            .map(|q| text(&q["id"]).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let cache = Cache::new();
+    let mut store = DataStore::load(&cache.0, "en");
+    store.refresh(NOW, &late).unwrap();
+    for store in [&store, &DataStore::load(&cache.0, "en")] {
+        for mode in ["Regular", "Pve", "PvpSeason"] {
+            assert_eq!(listed(store, mode), ["q", "late"]);
+            assert_eq!(
+                store.marker_objectives(mode, "m", "trailer_park"),
+                vec![json!({"quest":"late","objective":"trailer"})]
+            );
+            let mut quests = Quests::default();
+            quests.apply(
+                &json!({"kind":"quest","type":"started","id":"late","t":NOW}),
+                mode,
+            );
+            let shown = quests.payload(store, &mut json!({}), mode, GRID);
+            assert_eq!(shown["active"], json!(["late"]));
+        }
+    }
+
+    let before = store.clone();
+    store.refresh(NOW + 1, &late).unwrap();
+    assert!(before.same_catalog(&store));
+    store
+        .refresh(NOW + 2, &|url| {
+            if url.contains("/pvp-season/") {
+                Err("season".into())
+            } else {
+                late(url)
+            }
+        })
+        .unwrap();
+    assert_eq!(listed(&store, "Pve"), ["q", "late"]);
 }
 
 #[test]

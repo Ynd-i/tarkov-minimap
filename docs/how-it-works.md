@@ -112,6 +112,7 @@ your position is estimated between screenshots and where that goes wrong.
 - **Maps, exits and quest locations**: downloaded from [tarkov.dev](https://tarkov.dev) and saved
   on this PC (`%APPDATA%\Tarkov Minimap\mapdata`), including the map pictures. After the first
   start the minimap works without a connection; the data is refreshed in the background.
+  A quest that tarkov.dev lists only for the season also shows up in PvE and PvP.
 - **Walls**: read from the map files of the game on this PC, for the map you play or open. The result
   stays on this PC. See [Walls from your own game files](local-walls.md).
 - **New versions**: from the project's [GitHub releases](https://github.com/Ynd-i/tarkov-minimap/releases),
