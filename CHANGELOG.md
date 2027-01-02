@@ -46,6 +46,9 @@
 - Scav raids no longer tick off steps of your PMC quests.
 - The places you crossed off yourself stay crossed off in your next raid. The ones that the minimap greyed out
   are open again.
+- Exits that the game lists with `??:??:??` no longer look like open ones. They may be closed in this raid, so the
+  map, the exit list and the route leave them out. To see them anyway, turn on **Settings > Map > Exits >
+  Include unlisted exits on maps with EX numbers**.
 - The map no longer zooms in and out when you walk through small rooms of a large building, such as the mall on
   Interchange. A room behind a wall now keeps the view of its building, and a zoom you set by hand stays too.
   A floor that is smaller than the building still gets its own view.

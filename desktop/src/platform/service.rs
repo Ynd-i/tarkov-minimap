@@ -274,6 +274,7 @@ impl App<'_> {
                         "read",
                         exits
                             .iter()
+                            .filter(|e| e["uncertain"] != true)
                             .map(|e| format!("EX{} {}", e["n"], text(&e["name"])))
                             .collect::<Vec<_>>()
                             .join(" · "),

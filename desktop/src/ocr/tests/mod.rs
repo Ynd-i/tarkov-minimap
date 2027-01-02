@@ -70,6 +70,7 @@ fn windows_reads_exit_fixtures() {
                 ["car", "emer", "stairs", "mira"][index],
                 "{height}p: {parsed}"
             );
+            assert_eq!(e["uncertain"] == true, e["id"] == "emer", "{height}p");
         }
         for t in matched["transits"].as_array().unwrap() {
             assert_eq!(t["n"], 1);

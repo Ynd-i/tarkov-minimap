@@ -1,4 +1,4 @@
-use super::pixels::Picture;
+use super::{marks, pixels::Picture};
 use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
@@ -163,7 +163,9 @@ fn read(path: &Path) -> Result<Value, Box<dyn Error>> {
     }
     let result = op.GetResults()?;
     bitmap.Close()?;
-    Ok(lines(&result, &picture)?)
+    let mut lines = lines(&result, &picture)?;
+    marks::add(&mut lines, &picture);
+    Ok(lines)
 }
 
 /// Read an existing screenshot file on a background thread. Returns the

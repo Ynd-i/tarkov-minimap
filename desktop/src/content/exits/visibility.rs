@@ -60,7 +60,7 @@ pub fn visible(exit: &Value, info: &Value, show: &Value) -> bool {
     }
     show["exitsUnlisted"] == true
         || info["numbers"][id].as_u64().is_some_and(|n| n > 0)
-        || info["numbers"].as_object().is_none_or(|m| m.is_empty())
+        || info["listed"] != true && info["numbers"].as_object().is_none_or(|m| m.is_empty())
 }
 
 // A list confirmed in this raid wins even if unlisted exits are shown for

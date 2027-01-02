@@ -80,6 +80,9 @@ your position is estimated between screenshots and where that goes wrong.
   A partial or conflicting read leaves the current selection alone. PMC numbers can be saved
   for the same map and spawn side when the side is known. Ground Zero includes a default order
   (`data\exit-order.json`). You can also set PMC numbers by hand under Quests > Exits.
+  Exits that the game lists with `??:??:??` may be closed in this raid. The minimap leaves them off the map, the
+  exit list and the route, so an EX number can be missing. Read the list again once you have opened one, for
+  example with a switch. Windows can't read these marks, so the minimap looks for their shape in the picture.
   By default, only numbered exits appear once a list is available. You can include unlisted
   exits such as co-op and secret exits or turn off reading the list in **Settings > Map > Exits**.
 - **Quest requirements done during the raid**: the game logs when a whole quest is finished, not

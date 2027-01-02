@@ -136,6 +136,9 @@ impl Raid {
         }
         if listed {
             out["numbers"] = r["listed"].clone();
+            for id in array(&r["uncertain"]) {
+                out["numbers"].as_object_mut().unwrap().remove(text(id));
+            }
         } else if local {
             let table = exit_table(rr, &zone, user);
             for e in array(&pool) {
@@ -238,6 +241,11 @@ impl Raid {
             .unwrap()
             .retain(|id| listed[text(id)].is_null());
         r["listed"] = listed;
+        r["uncertain"] = exits
+            .iter()
+            .filter(|e| e["uncertain"] == true)
+            .map(|e| e["id"].clone())
+            .collect();
         self.settle(user);
         if let Some(zone) = self.scope(exits) {
             let mut table = json!({});
