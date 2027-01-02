@@ -15,6 +15,7 @@ mod update;
 mod window;
 
 use crate::{
+    content::Paths,
     crash,
     imagery::{scene::TrayBuildings, tiles::Cache, Downloads},
     layout::{MapView, Point},
@@ -69,6 +70,7 @@ struct App<'a> {
     /// Maps whose floor plan is up to date or could not be drawn.
     plans: std::collections::HashSet<String>,
     planning: Option<String>,
+    paths: std::sync::Arc<Paths>,
     logs: Watcher,
     screens: Option<Watcher>,
     walls: Option<Watcher>,
@@ -215,6 +217,7 @@ impl<'a> App<'a> {
             drawings: Default::default(),
             plans: Default::default(),
             planning: None,
+            paths: Default::default(),
             logs,
             screens: None,
             walls: None,

@@ -51,6 +51,7 @@ pub fn route_here(raid: &mut Value, player: &Value) -> bool {
     raid["from"] = json!({
         "x": point.x, "z": point.z, "secs": raid["from"]["secs"], "here": true
     });
+    raid["fromY"] = player["y"].clone();
     raid["route"] = Value::Null;
     true
 }

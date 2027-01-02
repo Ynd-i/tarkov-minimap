@@ -915,6 +915,13 @@ impl Ui<'_> {
                 Some(Op::command("routeHere", json!([]))),
             );
             self.y += 4.;
+            if d["walk"] != true && !array(&d["stops"]).is_empty() {
+                self.note(
+                    "Straight lines for now. The way on foot needs the walls of this map, see Settings > Advanced > Local walls.",
+                    MUTED,
+                );
+                self.y += 4.;
+            }
         }
         if self.state["map"]["key"] != d["key"] {
             self.single_button(

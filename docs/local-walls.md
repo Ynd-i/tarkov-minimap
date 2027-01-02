@@ -82,9 +82,11 @@ The app draws a map the first time you open it. A background thread reads the wh
 takes up to 15 s and 400 MB. Until then you see the published drawing. To turn this off, use
 **Settings > Advanced > Local walls > Draw buildings and walls from the local files**.
 
-The result is saved in `%APPDATA%\Tarkov Minimap\mapdata\plans`, one file per map and up to 1 MB each.
+The result is saved in `%APPDATA%\Tarkov Minimap\mapdata\plans`, one `.json` file per map and up to 1 MB each. A
+`.ways` file beside it holds where one can walk, for the [route on foot](how-it-works.md#the-way-on-foot). During a
+raid with a route the minimap keeps it in memory, which takes about 30 MB.
 The app draws a map again when its `maps/*.bin`, its floors in the map definitions or the generator
-changes. To force this, delete the map's file and restart the app.
+changes. To force this, delete one of the map's files and restart the app.
 
 `data/drawing-fit.json` moves and scales the ten published drawings to fit the game's walls. This works
 without walls too. Each entry applies only while the drawing's `viewBox` and published bounds are

@@ -71,6 +71,7 @@ impl Session {
         self.last_fix = Value::Null;
         self.ui["player"] = Value::Null;
         self.ui["wallLayer"] = Value::Null;
+        self.ui["leg"] = Value::Null;
         self.trail.clear();
     }
 

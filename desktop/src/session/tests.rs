@@ -794,3 +794,109 @@ fn guessed_places_last_for_one_raid_also_across_a_restart() {
         }
     });
 }
+
+#[test]
+fn the_route_leads_around_walls_and_follows_the_player_and_the_exits() {
+    exercise("way", |s| {
+        // Two rooms of 200 by 50 m with a door at the far right.
+        let open = ".".repeat(100);
+        let wall = "#".repeat(97) + "...";
+        let mut rows = vec![open.as_str(); 51];
+        rows[25] = &wall;
+        let at = |id: &str, x: f64, z: f64| json!({"id":id,"type":"visit","zones":[{"map":"m","x":x,"y":0,"z":z}]});
+        let task = json!({"id":"t","name":"Walk","trader":"T","xp":1,"rep":[{"trader":"T","standing":1}],
+            "objectives":[at("far", 21., 71.), at("same", 101., 11.)]});
+        let exit = |id: &str, x: f64, z: f64| json!({"id":id,"key":id,"name":id,"faction":"pmc","x":x,"y":0,"z":z});
+        let map = json!({"nameId":"bigmap","normalizedName":"customs","id":"m","name":"Customs",
+            "scenePath":"maps/customs_preset.bundle","hazards":[],"locks":[],
+            "extracts":[exit("Back", 3., 99.), exit("Front", 151., 3.)]});
+        let root = s.profile.root.clone();
+        profile::write_json(
+            &root.join("mapdata/dataset_regular.json"),
+            &json!({"version":9,"maps":{"m":map},"tasks":[task]}),
+        )
+        .unwrap();
+        assert!(s.replace_data(DataStore::load(root.join("mapdata"), "en")));
+        s.replay(history(), 10000);
+        s.edit("quest-active", "t", &json!(true), 10001);
+        let mut view = MapView::default();
+        let mut stand = |s: &mut Session, x: f64, z: f64| {
+            s.ui["player"] = json!({"x":x,"y":1,"z":z,"t":12000,"q":[0,0,0,1],"r":0});
+            s.position(&mut view, x, z, 0.);
+        };
+        s.raid.data["from"] = json!({"x":3,"z":11,"secs":2});
+        stand(s, 3., 11.);
+        s.sync(false);
+        let stops = |s: &Session| -> Vec<String> {
+            let stops = s.ui["route"]["stops"].as_array().unwrap().iter();
+            stops.map(|s| text(&s["objs"][0]["id"]).into()).collect()
+        };
+        assert_eq!(stops(s), ["far", "same"], "straight lines");
+        assert!(s.errand().is_none(), "no walls yet");
+
+        let def = s.data.def("customs").unwrap().clone();
+        content::save_drawn(&root.join("mapdata"), &def, &rows, 2.);
+        let paths = content::Paths::default();
+        let errand = s.errand().unwrap();
+        assert!(s.errand().is_none(), "one search at a time");
+        assert!(s.answer(errand.run(&paths)));
+        s.sync(false);
+        assert_eq!(s.ui["route"]["walk"], true);
+        assert_eq!(stops(s), ["same", "far"]);
+        assert_eq!(s.ui["route"]["exit"]["id"], "Back");
+        assert!(num(&s.ui["route"]["total"]) > 300.);
+
+        // From the player to the first stop, and no further search on the way.
+        let errand = s.errand().unwrap();
+        assert!(!s.answer(errand.run(&paths)));
+        assert_eq!(s.ui["leg"]["n"], 1);
+        stand(s, 50., 12.);
+        assert!(s.errand().is_none());
+        stand(s, 50., 40.);
+        let errand = s.errand().unwrap();
+        s.answer(errand.run(&paths));
+        assert_eq!(s.ui["leg"]["from"], json!([50, 40]));
+        assert!(s.errand().is_none());
+
+        // The next stop is behind the wall. The way leads through the door.
+        s.edit("objective-done", "same", &json!(true), 13000);
+        stand(s, 101., 11.);
+        s.sync(false);
+        let errand = s.errand().unwrap();
+        s.answer(errand.run(&paths));
+        assert_eq!(s.ui["leg"]["n"], 2);
+        let way = s.ui["leg"]["way"].as_array().unwrap();
+        assert!(way.iter().any(|p| num(&p[0]) > 193.), "{way:?}");
+
+        // Another choice of exits plans the rest again from here.
+        s.raid.data["hidden"] = json!(["Back"]);
+        s.sync(false);
+        assert!(s.ui["route"]["walk"].is_null());
+        let stale = s.errand().unwrap();
+        // They change once more during the search, so its result does not count.
+        s.raid.data["hidden"] = json!([]);
+        s.answer(stale.run(&paths));
+        s.sync(false);
+        assert!(s.ui["route"]["walk"].is_null());
+        let errand = s.errand().unwrap();
+        assert!(s.answer(errand.run(&paths)));
+        s.sync(false);
+        assert_eq!(stops(s), ["far"]);
+        assert_eq!(s.ui["route"]["from"]["here"], true);
+        assert_eq!(s.ui["route"]["exit"]["id"], "Back");
+
+        // A damaged file leaves the straight lines, without trying forever.
+        paths.clear();
+        fs::write(root.join("mapdata/plans/customs.ways"), "broken").unwrap();
+        s.raid.data["route"] = Value::Null;
+        s.sync(false);
+        let errand = s.errand().unwrap();
+        assert!(!s.answer(errand.run(&paths)));
+        s.sync(false);
+        assert!(s.errand().is_none());
+        s.profile.settings["show"]["route"] = false.into();
+        s.raid.data["route"] = Value::Null;
+        s.sync(false);
+        assert!(s.errand().is_none());
+    });
+}

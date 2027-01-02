@@ -15,8 +15,9 @@ game files.
 - **You.** Each in-game screenshot gives your exact position and direction. In between, the marker
   follows your mouse and movement keys.
 - **Your exits.** Only the ones for your character and spawn, with the game's own EXFIL numbers.
-- **Your quests.** Places for your active quests, and a route through them to an exit. Quests you
-  accept or finish in the game update by themselves.
+- **Your quests.** Places for your active quests, and the shortest way on foot through them to an exit. It
+  goes around walls, minefields and locked doors, and starts anew where you leave it. Quests you accept or
+  finish in the game update by themselves.
 - **Your friends.** Share a 12-character code to see each other on the map.
 - **Also** possible boss and PMC spawns, the raid clock, your trail and where you dropped your
   backpack.
@@ -116,7 +117,8 @@ hotkeys, or switch the line off, under **Settings > UI > Hotkeys**.
 - **Green, orange and blue dots:** PMC, Scav and co-op exits. A hollow one needs something, such as
   money or a flare. Hover over it to see what.
 - **Violet squares:** transits to other maps
-- **Yellow diamonds:** quest places. Numbered circles are the stops on your route.
+- **Yellow diamonds:** quest places. Numbered circles are the stops on your route, and the yellow line is the
+  way there.
 - **Red diamonds:** where other PMCs may have spawned. They disappear after 3 minutes.
 - **Light-violet stars:** where bosses can spawn, never where they are
 

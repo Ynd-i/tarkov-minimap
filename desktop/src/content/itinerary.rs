@@ -6,9 +6,11 @@ use super::{
     array, data_mode,
     dataset::item_ids,
     entries, fields,
+    floorplan::has_ways,
+    guide::{hazards, ids, Errand, Trip},
     maps::labels,
     quests::{done_ids, passed, route_trader, tally},
-    route::{bring_list, open, plan_route, set_exit},
+    route::{bring_list, open, plan_route, set_exit, Wish},
     route_here, text, DataStore, Quests, RouteContext, Xz,
 };
 use indexmap::IndexSet;
@@ -50,6 +52,48 @@ impl Quests {
         ctx: &mut RouteContext<'_>,
     ) -> Value {
         self.selection(data, user, mode).route(key, ctx)
+    }
+
+    /// The search for the way on foot, while the route has straight lines.
+    pub fn errand(
+        &self,
+        data: &DataStore,
+        user: &mut Value,
+        mode: &str,
+        key: &str,
+        ctx: &RouteContext<'_>,
+        rules: &Value,
+    ) -> Option<Errand> {
+        let known = &ctx.raid["route"];
+        if known["key"] != key
+            || !known["walk"].is_null()
+            || array(&known["stops"]).is_empty()
+            || !has_ways(&data.cache_dir, key)
+        {
+            return None;
+        }
+        let def = data.def(key)?;
+        let avoid = hazards(rules, &user["packed"]);
+        let s = self.selection(data, user, mode);
+        let tasks = data.map_quests(mode, key, &Value::Null, Some(&s.active));
+        let mut start = ctx.raid["from"].clone();
+        start["y"] = ctx.raid["fromY"].clone();
+        let trip = Trip {
+            tasks,
+            done: s.done.clone(),
+            start,
+            exits: ctx.exits.clone(),
+            labels: labels(def),
+            picks: s.user["routePick"][mode].clone(),
+            trader: route_trader(s.user, mode).to_owned(),
+            base: known.clone(),
+        };
+        Some(Errand::new(
+            data.cache_dir.clone(),
+            def.clone(),
+            avoid,
+            trip,
+        ))
     }
 
     /// The traders you can work for now, by the standing their quests pay.
@@ -108,6 +152,16 @@ fn step(obj: &Value, task: &Value, keys: &[&str]) -> Value {
 }
 
 impl Selection<'_> {
+    /// Whether the player has been to one of the stops.
+    fn begun(&self, route: &Value, tasks: &[Value]) -> bool {
+        let passed = passed(self.user, self.mode, tasks);
+        array(&route["stops"])
+            .iter()
+            .flat_map(|s| array(&s["objs"]))
+            .map(|o| text(&o["id"]))
+            .any(|id| self.done.contains(id) || passed.contains(id))
+    }
+
     fn live_route(
         &self,
         tasks: &[Value],
@@ -135,8 +189,16 @@ impl Selection<'_> {
                         && array(&o["points"]).iter().any(|p| Xz::point(p).is_some())
                 })
         };
+        // The walls can come after the first stops. The way on foot then starts at
+        // the player.
+        let late = known["walk"].is_null()
+            && has_ways(&self.data.cache_dir, text(&def["key"]))
+            && Xz::point(ctx.player).is_some()
+            && self.begun(known, tasks);
         let same = same_map
+            && !late
             && text(&known["trader"]) == trader
+            && (known["walk"] != true || known["exits"] == ids(ctx.exits))
             && !tasks.iter().any(missing)
             && tasks.iter().all(|task| {
                 let id = text(&task["id"]);
@@ -149,25 +211,19 @@ impl Selection<'_> {
         if same {
             set_exit(&mut ctx.raid["route"], ctx.exits);
         } else {
-            let passed = passed(self.user, self.mode, tasks);
-            let begun = same_map
-                && array(&known["stops"])
-                    .iter()
-                    .flat_map(|s| array(&s["objs"]))
-                    .map(|o| text(&o["id"]))
-                    .any(|id| self.done.contains(id) || passed.contains(id));
-            if begun {
+            if same_map && self.begun(known, tasks) {
                 route_here(ctx.raid, ctx.player);
             }
-            let mut route = plan_route(
+            let wish = Wish {
                 tasks,
-                &self.done,
-                &ctx.raid["from"],
-                ctx.exits,
-                &labels(def),
+                done: &self.done,
+                start: &ctx.raid["from"],
+                exits: ctx.exits,
+                labels: &labels(def),
                 picks,
                 trader,
-            );
+            };
+            let mut route = plan_route(wish, None);
             route["trader"] = trader.into();
             route["key"] = def["key"].clone();
             route["picks"] = if picks.is_object() {
@@ -203,15 +259,16 @@ impl Selection<'_> {
         let mut route = if live {
             self.live_route(&all, def, picks, ctx)
         } else {
-            plan_route(
-                &all,
-                &self.done,
-                &Value::Null,
-                &Value::Null,
-                &labels(def),
+            let wish = Wish {
+                tasks: &all,
+                done: &self.done,
+                start: &Value::Null,
+                exits: &Value::Null,
+                labels: &labels(def),
                 picks,
-                route_trader(self.user, self.mode),
-            )
+                trader: route_trader(self.user, self.mode),
+            };
+            plan_route(wish, None)
         };
         let going: HashSet<_> = array(&route["quests"])
             .iter()
@@ -341,6 +398,9 @@ impl Selection<'_> {
             "packed": entries(&self.user["packed"]).map(|(key, _)| key).collect::<Vec<_>>(),
             "prices": data_mode(self.mode) != "pve"
         });
+        if live && route["walk"] == true {
+            out["walk"] = true.into();
+        }
         out["stops"] = stops;
         out["quests"] = Value::Array(quests);
         out["objs"] = objs;

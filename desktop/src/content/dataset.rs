@@ -186,6 +186,18 @@ fn reduce_map(map: &Value, raw: &Value) -> Value {
             })
             .collect(),
     );
+    // A route on foot keeps away from these.
+    let hazards = array(&map["hazards"]).iter();
+    let hazards = hazards.filter(|h| h["position"].is_object()).map(location);
+    out["hazards"] = hazards.collect();
+    let locks = array(&map["locks"]).iter();
+    let doors = locks.filter(|l| l["lockType"] == "door" && l["position"].is_object());
+    let door = |l: &Value| {
+        let mut door = location(l);
+        door["key"] = l["key"].clone();
+        door
+    };
+    out["locks"] = doors.map(door).collect();
     out
 }
 

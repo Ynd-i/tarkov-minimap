@@ -1630,3 +1630,164 @@ fn only_a_map_without_a_published_drawing_needs_land() {
     plan[0].land = own[0].land.clone();
     assert_eq!(plan, own);
 }
+
+/// The ways of a map made of these meshes.
+fn ways(meshes: &[Vec<Tri>], def: &Value) -> Ways {
+    let export = Fixture::new();
+    export.export("factory", meshes);
+    let plan = floorplan(&export.0, "factory", def).unwrap();
+    plan.ways.unwrap()
+}
+
+fn spot(x: f64, y: f64, z: f64) -> Spot {
+    Spot { x, y: Some(y), z }
+}
+
+/// The length with its tolls, and the line between two places.
+fn walk(ways: &Ways, from: Spot, to: Spot) -> Option<(f64, Vec<[f64; 2]>)> {
+    let (a, b) = (ways.near(from)?, ways.near(to)?);
+    let search = ways.search(a, &[b]);
+    Some((ways.metres(&search, b)?, ways.line(&search, b)?))
+}
+
+/// Where a line crosses this X.
+fn crosses(line: &[[f64; 2]], x: f64) -> Vec<f64> {
+    let parts = line.windows(2);
+    let parts = parts.filter(|p| (p[0][0] < x) != (p[1][0] < x));
+    parts
+        .map(|p| p[0][1] + (p[1][1] - p[0][1]) * (x - p[0][0]) / (p[1][0] - p[0][0]))
+        .collect()
+}
+
+#[test]
+fn a_way_leads_through_the_door_and_up_the_stairs() {
+    let ways = ways(&yard(), &def());
+    let room = spot(8.0, 1.0, 3.0);
+    // The door of the house is at Z 4.4 to 5.6.
+    for from in [
+        spot(-8.0, 1.0, -3.0),
+        spot(22.0, 1.0, 3.0),
+        spot(8.0, 1.0, 14.0),
+    ] {
+        let (_, line) = walk(&ways, from, room).unwrap();
+        let door = crosses(&line, 0.1);
+        let inside = door.iter().filter(|z| (0.0..=10.0).contains(*z));
+        assert!(inside.clone().count() == 1, "{line:?}");
+        assert!(inside.clone().all(|z| (4.3..=5.7).contains(z)), "{line:?}");
+    }
+    let (direct, line) = walk(&ways, spot(-8.0, 1.0, -20.0), spot(-4.0, 1.0, -20.0)).unwrap();
+    assert!((3.5..5.5).contains(&direct) && line.len() == 2, "{line:?}");
+
+    let (ground, _) = walk(&ways, spot(-8.0, 1.0, 5.0), room).unwrap();
+    let (upstairs, line) = walk(&ways, spot(-8.0, 1.0, 5.0), spot(8.0, 4.0, 3.0)).unwrap();
+    assert!(upstairs > ground + 10.0, "{ground} {upstairs}");
+    let stairs = |p: &[f64; 2]| (6.0..16.0).contains(&p[0]) && p[1] > 6.9;
+    assert!(line.iter().any(stairs), "{line:?}");
+    // One can not stand in a closed block. The way ends beside it.
+    let (_, line) = walk(&ways, spot(0.0, 1.0, 20.0), spot(-19.0, 1.0, 16.0)).unwrap();
+    assert!(line.last().unwrap()[1] > 18.0, "{line:?}");
+    let nowhere = ways.near(spot(300.0, 1.0, 0.0));
+    assert!(nowhere.is_none());
+}
+
+#[test]
+fn a_way_leads_over_a_low_wall_only_if_that_is_shorter() {
+    // A long wall with a low part, and two blocks with a slit between them.
+    let barrier = |low: f64| {
+        vec![
+            floor(0.0, -40.0, 40.0, -40.0, 40.0),
+            cuboid([0.0, 0.3, 0.0, 3.0, -40.0, -2.0]),
+            cuboid([0.0, 0.3, 0.0, 3.0, 2.0, 20.0]),
+            cuboid([0.0, 0.3, 0.0, 3.0, 20.3, 30.0]),
+            cuboid([0.05, 0.2, 0.0, low, -1.9, 1.9]),
+            house([30.0, 39.0, 0.0, 3.0, 30.0, 39.0]),
+        ]
+    };
+    let places = [spot(-5.0, 1.0, 0.0), spot(5.0, 1.0, 0.0)];
+    for (low, over) in [(1.2, true), (3.0, false)] {
+        let ways = ways(&barrier(low), &def());
+        let [from, to] = places;
+        let (metres, line) = walk(&ways, from, to).unwrap();
+        let z = crosses(&line, 0.15)[0];
+        assert_eq!(z.abs() < 2.0, over, "{low} {line:?}");
+        assert!(over || z > 30.0, "not through the slit: {line:?}");
+        assert!(metres > if over { 15.0 } else { 55.0 }, "{metres}");
+        // From here it is closer to the end of the wall.
+        let (_, line) = walk(&ways, spot(-3.0, 1.0, 29.0), spot(3.0, 1.0, 29.0)).unwrap();
+        assert!(crosses(&line, 0.15)[0] > 30.0, "{line:?}");
+    }
+}
+
+#[test]
+fn a_way_keeps_out_of_danger_unless_it_ends_there() {
+    let mut ways = Ways::drawn(&["........................................"; 40], 0.5);
+    let [from, to] = [[1.0, 10.0], [19.0, 10.0]].map(|[x, z]| spot(x, 1.0, z));
+    let (straight, _) = walk(&ways, from, to).unwrap();
+    assert!((17.5..19.5).contains(&straight), "{straight}");
+    let mined = |x: f64, _: f64, z: f64| (8.0..12.0).contains(&x) && z < 15.0;
+    ways.avoid([8.0, 12.0, 0.0, 15.0], mined);
+    let (around, line) = walk(&ways, from, to).unwrap();
+    assert!(around > straight + 2.0);
+    let fine = |p: &[[f64; 2]]| {
+        (0..=20).all(|n| {
+            let at = |k: usize| p[0][k] + (p[1][k] - p[0][k]) * f64::from(n) / 20.0;
+            !mined(at(0), 0.0, at(1)) || at(1) > 14.4
+        })
+    };
+    assert!(line.windows(2).all(fine), "{line:?}");
+    assert!(walk(&ways, from, spot(10.0, 1.0, 5.0)).is_some());
+}
+
+#[test]
+fn a_locked_door_is_shut_from_its_hinge_to_the_other_side() {
+    // Two corridors with a door between them, and a longer way around.
+    let open = "........................";
+    let wall = "##########..########....";
+    let end = "####################....";
+    let rows = [
+        end, open, open, open, open, wall, open, open, open, open, end,
+    ];
+    let (from, to) = (spot(1.0, 1.0, 1.5), spot(1.0, 1.0, 4.0));
+    let hinges = [None, Some(5.0), Some(6.0), Some(5.5)];
+    for hinge in hinges {
+        let mut ways = Ways::drawn(&rows, 0.5);
+        if let Some(x) = hinge {
+            ways.lock(spot(x, 1.0, 2.75));
+            // Nobody has to turn back in front of a locked door.
+            let (past, _) = walk(&ways, from, spot(9.0, 1.0, 1.5)).unwrap();
+            assert!(past < 11.0, "{past}");
+        }
+        let (_, line) = walk(&ways, from, to).unwrap();
+        let right = line.iter().map(|p| p[0]).fold(0.0, f64::max);
+        assert_eq!(right < 7.0, hinge.is_none(), "{hinge:?} {line:?}");
+    }
+    // It is the only way, or on another storey.
+    let shut = [
+        end,
+        open,
+        open,
+        open,
+        open,
+        "##########..############",
+        open,
+        open,
+    ];
+    let mut ways = Ways::drawn(&shut, 0.5);
+    ways.lock(spot(5.0, 1.0, 2.75));
+    assert!(walk(&ways, from, to).is_some_and(|(metres, _)| metres > 150.0));
+    let mut ways = Ways::drawn(&rows, 0.5);
+    ways.lock(spot(5.0, 4.0, 2.75));
+    assert!(walk(&ways, from, to).is_some_and(|(metres, _)| metres < 20.0));
+}
+
+#[test]
+fn saved_ways_are_the_same_and_damaged_ones_are_refused() {
+    let ways = ways(&yard(), &def());
+    let mut bytes = vec![];
+    ways.write(&mut bytes).unwrap();
+    let back = Ways::read(&bytes[..]).unwrap();
+    let ends = [spot(-8.0, 1.0, -3.0), spot(8.0, 4.0, 3.0)];
+    assert_eq!(walk(&back, ends[0], ends[1]), walk(&ways, ends[0], ends[1]));
+    assert!(Ways::read(&bytes[..bytes.len() / 2]).is_err());
+    assert!(Ways::read(&b"no ways"[..]).is_err());
+}

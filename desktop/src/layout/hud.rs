@@ -31,6 +31,8 @@ pub struct Hud {
     pub clock: String,
     pub clock_color: Color,
     pub fix: String,
+    /// How far it is on foot, in words, and shorter for a small window.
+    pub way: [String; 2],
     pub floor_name: String,
     pub floor_tip: &'static str,
     pub quest_count: usize,
@@ -346,6 +348,21 @@ impl Hud {
                 }
             }
         }
+        if let Some((lead, next, all)) = view.left().filter(|_| self.in_raid) {
+            let next = distance(next);
+            let n = lead.stop;
+            self.way = if n > 0 {
+                let end = if lead.exit { "Exit" } else { "Last stop" };
+                let whole = format!("Stop {n} {next} · {end} {}", distance(all));
+                [whole, format!("{n}: {next}")]
+            } else {
+                [format!("Exit {next}"), next]
+            };
+            if view.opts.pace > 0. {
+                let minutes = rounded(all / view.opts.pace).max(1);
+                self.way[0].push_str(&format!(" · {minutes} min"));
+            }
+        }
         self.age_color = MUTED;
         let Some(p) = view.player else {
             return;
@@ -482,6 +499,15 @@ pub(super) fn prepare_hint(view: &mut MapView, measure: &mut Measure<'_>) -> Vec
     lines
 }
 
+/// The width of a text in the line at the top.
+fn block(text: &str, measure: &mut Measure<'_>) -> f64 {
+    if text.is_empty() {
+        0.
+    } else {
+        measure(text, INFO) + 12.
+    }
+}
+
 pub(super) fn controls(
     view: &MapView,
     frame: &mut Frame,
@@ -546,8 +572,12 @@ pub(super) fn controls(
     }
     key_line(view, cmd, measure);
     // Unlocked, the clock stands beside the name of the map.
-    if view.opts.locked && !(hud.clock.is_empty() && hud.fix.is_empty()) {
+    let blocks = [&hud.clock, &hud.fix, &hud.way[0]];
+    if view.opts.locked && blocks.iter().any(|s| !s.is_empty()) {
         let mut right = w;
+        let taken: f64 = blocks[..2].iter().map(|s| block(s, measure)).sum();
+        let fits = |s: &&String| taken + block(s, measure) <= w;
+        let way = hud.way.iter().find(fits).cloned().unwrap_or_default();
         for (s, color, bg) in [
             (
                 &hud.clock,
@@ -559,11 +589,12 @@ pub(super) fn controls(
                 },
             ),
             (&hud.fix, 0xffffce90, 0xe6261b10),
+            (&way, QUEST, GLASS),
         ] {
             if s.is_empty() {
                 continue;
             }
-            let width = measure(s, INFO) + 12.;
+            let width = block(s, measure);
             let rect = Rect::new(right - width, 0., right, 16.);
             cmd.push(Paint::block(rect, 0., bg));
             cmd.push(Paint::label(rect, s, INFO, color, false));

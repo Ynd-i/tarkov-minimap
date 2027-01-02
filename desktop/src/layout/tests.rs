@@ -1057,6 +1057,69 @@ fn route_prioritizes_its_remaining_stop_then_ends_on_a_non_scav_exit() {
     assert!(v.contents.route.is_empty());
 }
 
+#[test]
+fn a_route_on_foot_starts_at_the_player_and_tells_what_is_left() {
+    let mut s = quest_state();
+    s["bundle"]["extracts"] = json!([exit("a", "Bridge", -50., 20.)]);
+    s["status"]["motion"] = json!({"using":{"walk":2}});
+    s["settings"]["locked"] = true.into();
+    s["route"] = json!({
+        "key":"customs","live":true,"walk":true,"quests":[{"id":"t","in":true}],
+        "stops":[{"x":25,"z":0,"n":1,"way":[[-90,0],[25,0]],"objs":[{"id":"a","x":25,"z":0}]},
+                 {"x":60,"z":0,"n":2,"way":[[25,0],[25,30],[60,30],[60,0]],"objs":[{"id":"b","x":60,"z":0}]}],
+        "exit":{"id":"a","x":-50,"z":20,"way":[[60,0],[60,20],[-50,20]]}
+    });
+    // The way to the first stop goes around something.
+    s["leg"] = json!({"key":"customs","n":1,"x":25,"z":0,"way":[[0,0],[0,40],[25,40],[25,0]]});
+    let mut v = view(&s, 400., 300.);
+    let way = |v: &MapView| -> Vec<[f64; 2]> { v.way().iter().map(|p| [p.x, p.y]).collect() };
+    let drawn = |v: &mut MapView| {
+        let paint = frame(v, NOW).paint;
+        let line = |p: &&Paint| {
+            matches!(
+                p,
+                Paint::Path {
+                    stroke: Some(Stroke { width: 1.6, .. }),
+                    ..
+                }
+            )
+        };
+        paint.iter().filter(line).count()
+    };
+    assert_eq!(way(&v)[..3], [[0., 0.], [0., 0.], [0., 40.]]);
+    assert_eq!(way(&v).last(), Some(&[-50., 20.]));
+    assert_eq!(drawn(&mut v), 0, "no other line to the same place");
+    // 40 + 25 + 40, then 95 and 130.
+    let f = frame(&mut v, NOW);
+    assert_eq!(f.hud.way[0], "Stop 1 105 m · Exit 330 m · 3 min");
+    assert!(text_shown(&f, "Stop 1 105 m · Exit 330 m · 3 min"));
+    v.live_position(1., 30., 0.);
+    assert_eq!(way(&v)[..3], [[1., 30.], [0., 30.], [0., 40.]]);
+    assert!(frame(&mut v, NOW).hud.way[0].starts_with("Stop 1 76 m"));
+    // Too narrow for all of it.
+    v.resize(120., 300.);
+    assert!(text_shown(&frame(&mut v, NOW), "1: 76 m"));
+    v.resize(400., 300.);
+
+    // A way to an earlier stop does not count for the next one.
+    s["route"]["stops"][0]["passed"] = true.into();
+    s["player"]["x"] = 26.into();
+    v.sync(&s, NOW);
+    assert_eq!(way(&v)[1..3], [[25., 0.], [25., 30.]]);
+    v.set_pin(Some("a".into()));
+    assert_eq!(drawn(&mut v), 1, "the player chose another place");
+    v.set_pin(None);
+    s["route"]["stops"][1]["passed"] = true.into();
+    v.sync(&s, NOW);
+    assert_eq!(v.target().unwrap().id, "ex:a");
+    assert_eq!(way(&v).last(), Some(&[-50., 20.]));
+    assert!(frame(&mut v, NOW).hud.way[0].starts_with("Exit "));
+    assert_eq!(drawn(&mut v), 0);
+    s["settings"]["show"]["route"] = false.into();
+    v.sync(&s, NOW);
+    assert!(way(&v).is_empty() && frame(&mut v, NOW).hud.way[0].is_empty());
+}
+
 /// A stash with two places as the first stop, and a note to find as the second.
 fn stash_state() -> Value {
     let mut s = quest_state();

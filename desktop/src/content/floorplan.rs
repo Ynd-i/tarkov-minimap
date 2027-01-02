@@ -4,7 +4,9 @@
 //! by the shapes that also hold the marker.
 use crate::layout::{drawing_rect, Point, Projection};
 use crate::profile::atomic_write;
-use crate::tracking::{floorplan, floorplan_source, preset_of, Floor, Plan, FLOORPLAN_VERSION};
+use crate::tracking::{
+    floorplan, floorplan_source, preset_of, Floor, Plan, Ways, FLOORPLAN_VERSION,
+};
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -122,6 +124,40 @@ fn file(cache: &Path, key: &str) -> PathBuf {
     cache.join("plans").join(format!("{key}.json"))
 }
 
+/// The ways one can walk are for searching, so they have a file of their own.
+fn ways_file(cache: &Path, key: &str) -> PathBuf {
+    file(cache, key).with_extension("ways")
+}
+
+pub fn has_ways(cache: &Path, key: &str) -> bool {
+    ways_file(cache, key).is_file()
+}
+
+/// A line with the version and the definition that they fit, then the ways.
+fn save_ways(cache: &Path, def: &Value, ways: &Ways) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(&(FLOORPLAN_VERSION, levels(def)))?;
+    bytes.push(b'\n');
+    ways.write(&mut bytes)?;
+    atomic_write(&ways_file(cache, def["key"].as_str().unwrap_or("")), &bytes)
+}
+
+/// Save the ways of a map that a test has drawn.
+#[cfg(test)]
+pub fn save_drawn(cache: &Path, def: &Value, rows: &[&str], cell: f64) {
+    save_ways(cache, def, &Ways::drawn(rows, cell)).unwrap();
+}
+
+pub(super) fn load_ways(cache: &Path, def: &Value) -> Option<Ways> {
+    let bytes = fs::read(ways_file(cache, def["key"].as_str()?)).ok()?;
+    let end = bytes.iter().position(|&b| b == b'\n')?;
+    let (version, fits): (u32, String) = serde_json::from_slice(&bytes[..end]).ok()?;
+    if version != FLOORPLAN_VERSION || fits != levels(def) {
+        return None;
+    }
+    let ways = Ways::read(&bytes[end + 1..]).ok()?;
+    (!ways.is_empty()).then_some(ways)
+}
+
 fn levels(def: &Value) -> String {
     let layers = def["layers"].as_array().into_iter().flatten();
     let extents: Vec<_> = layers.map(|l| &l["extents"]).collect();
@@ -142,7 +178,7 @@ pub fn update_plan(root: &Path, cache: &Path, def: &Value) -> io::Result<bool> {
     let key = def["key"].as_str().unwrap_or("");
     let preset = preset_of(key);
     let source = floorplan_source(root, preset)?;
-    if saved(cache, def).is_some_and(|saved| saved.source == source) {
+    if has_ways(cache, key) && saved(cache, def).is_some_and(|saved| saved.source == source) {
         return Ok(false);
     }
     let saved = Saved {
@@ -153,6 +189,9 @@ pub fn update_plan(root: &Path, cache: &Path, def: &Value) -> io::Result<bool> {
     };
     let file = file(cache, key);
     fs::create_dir_all(file.parent().unwrap())?;
+    if let Some(ways) = &saved.plan.ways {
+        save_ways(cache, def, ways)?;
+    }
     atomic_write(&file, &serde_json::to_vec(&saved)?)?;
     Ok(true)
 }
@@ -351,6 +390,7 @@ mod tests {
             plan: Plan {
                 floors,
                 storeys: vec![],
+                ways: None,
             },
         };
         let file = file(cache, def["key"].as_str().unwrap());

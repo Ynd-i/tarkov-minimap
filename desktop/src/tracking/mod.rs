@@ -23,7 +23,8 @@ pub use controls::{
 };
 pub use facing::{quat_of_yaw, turn_range, yaw_of, Turn, SHOT_LAG_MS};
 pub use floorplan::{
-    floorplan, source as floorplan_source, Floor, Plan, VERSION as FLOORPLAN_VERSION,
+    floorplan, source as floorplan_source, Floor, Plan, Search, Spot, Ways,
+    VERSION as FLOORPLAN_VERSION,
 };
 pub use learning::speed_range;
 pub use library::Library;

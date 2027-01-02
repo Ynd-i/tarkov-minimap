@@ -295,10 +295,21 @@ impl Item {
     }
 }
 
+/// The part of a route on foot that leads to the next stop.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Lead {
+    /// The number of the stop, or 0 for the exit.
+    pub stop: i64,
+    points: usize,
+    /// Whether the route ends at an exit.
+    pub exit: bool,
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Contents {
     pub items: Vec<Item>,
     pub route: Vec<Point>,
+    pub lead: Option<Lead>,
     pub dim: bool,
     pub count: usize,
     pub spawn_until: Option<i64>,
@@ -467,6 +478,9 @@ impl Contents {
             &Value::Null
         };
         data.quests(&state["quests"], route, settings, started(raid).is_some());
+        if route["walk"] == true && route["live"] == true && show["route"] == true {
+            data.on_foot(route, &state["leg"]);
+        }
         data
     }
 
@@ -558,6 +572,38 @@ impl Contents {
                 it.label = it.code().unwrap_or(it.label);
             }
             self.items.push(it);
+        }
+    }
+
+    /// Draw the ways on foot instead of straight lines between the stops. The
+    /// first one starts at the player, once it has been looked for.
+    fn on_foot(&mut self, route: &Value, leg: &Value) {
+        let stops = array(&route["stops"]);
+        let rest = stops.iter().filter(|s| s["passed"] != true);
+        let exit = Some(&route["exit"]).filter(|e| !stops.is_empty() && e.is_object());
+        self.route.clear();
+        for goal in rest.chain(exit) {
+            let n = rounded(number(&goal["n"]));
+            let first = self.lead.is_none();
+            let same = ["x", "z"].iter().all(|&k| leg[k] == goal[k]);
+            let here = first && same && leg["key"] == route["key"] && leg["n"] == n;
+            let way = if here && leg["way"].is_array() {
+                &leg["way"]
+            } else {
+                &goal["way"]
+            };
+            let start = self.route.len();
+            self.route.extend(array(way).iter().filter_map(Point::pair));
+            if self.route.len() == start {
+                self.route.extend(Point::game(goal));
+            }
+            if first {
+                self.lead = Some(Lead {
+                    stop: n,
+                    points: self.route.len(),
+                    exit: exit.is_some(),
+                });
+            }
         }
     }
 
@@ -691,7 +737,60 @@ pub(super) struct Near {
     seen: HashSet<String>,
 }
 
+/// A part of the way this much farther than the nearest one still counts as here.
+/// Else a way around a wall would go on at the other side of it.
+const SAME_PART: f64 = 2.;
+
+/// The rest of a way from where the player is.
+fn ahead(way: &[Point], lead: usize, player: Point) -> Vec<Point> {
+    let nearest = |ab: &[Point]| {
+        let (dx, dy) = (ab[1].x - ab[0].x, ab[1].y - ab[0].y);
+        let along = (player.x - ab[0].x) * dx + (player.y - ab[0].y) * dy;
+        let t = (along / (dx * dx + dy * dy).max(1e-9)).clamp(0., 1.);
+        ab[0].offset(dx * t, dy * t)
+    };
+    let parts: Vec<_> = way[..lead].windows(2).map(nearest).collect();
+    let far = |p: &Point| p.distance(player);
+    let least = parts.iter().map(far).fold(f64::INFINITY, f64::min);
+    let part = parts.iter().position(|p| far(p) <= least + SAME_PART);
+    let mut out = vec![player];
+    out.extend(part.map(|i| parts[i]));
+    out.extend_from_slice(&way[part.map_or(lead.saturating_sub(1), |i| i + 1)..]);
+    out
+}
+
+fn length(way: &[Point]) -> f64 {
+    way.windows(2).map(|ab| ab[0].distance(ab[1])).sum()
+}
+
 impl MapView {
+    /// The route from here on, as it is drawn.
+    pub(super) fn way(&self) -> Vec<Point> {
+        let route = &self.contents.route;
+        match (self.contents.lead, self.player) {
+            (Some(lead), Some(player)) => ahead(route, lead.points, player.place.pos),
+            _ => route.clone(),
+        }
+    }
+
+    /// How far it is on foot to the next stop, and to the end of the route.
+    pub(super) fn left(&self) -> Option<(Lead, f64, f64)> {
+        let (lead, _) = self.contents.lead.zip(self.player)?;
+        let way = self.way();
+        let after = self.contents.route.len() - lead.points;
+        let all = length(&way);
+        Some((lead, all - length(&way[way.len() - after - 1..]), all))
+    }
+
+    /// Whether the drawn way leads to the place with the arrow.
+    pub(super) fn led(&self, item: &Item) -> bool {
+        self.contents.lead.is_some()
+            && match &item.quest {
+                Some(quest) => quest.next,
+                None => self.contents.exit_target.as_ref() == Some(&item.id),
+            }
+    }
+
     pub fn target(&self) -> Option<&Target> {
         self.hud.target.as_ref()
     }

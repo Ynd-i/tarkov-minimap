@@ -1,5 +1,5 @@
-//! Optimize stops and alternate locations. Distances are straight lines
-//! between world coordinates, with no assumption that a path is walkable.
+//! Optimize stops and alternate locations. Distances are straight lines between
+//! world coordinates, or the way on foot where the walls of the map are known.
 
 mod order;
 mod supplies;
@@ -7,12 +7,16 @@ mod supplies;
 mod tests;
 pub(super) use supplies::bring_list;
 
-use super::{array, fields, num, number, plan::standing, round, tenth, text, Xz};
+use super::{array, fields, guide::Table, num, number, plan::standing, round, tenth, text, Xz};
 use indexmap::IndexSet;
 use order::{solve, Solution};
 use serde_json::{json, Value};
 
 const EXACT_MAX: usize = 10;
+/// The way on foot has more stops, and is planned in the background.
+const EXACT_WALK: usize = 12;
+/// A place without a known way is this much farther than it looks.
+const UNKNOWN_WAY: f64 = 1.5;
 const NAME_REACH: f64 = 90.0;
 
 #[derive(Clone, Copy)]
@@ -72,6 +76,7 @@ struct Course<'a> {
     start: Option<Xz>,
     exits: Vec<Point<'a>>,
     labels: Vec<Point<'a>>,
+    walk: Option<&'a Table>,
 }
 
 pub(super) fn open(obj: &Value, done: &IndexSet<String>) -> bool {
@@ -84,7 +89,19 @@ impl<'a> Course<'a> {
             start: Xz::point(start),
             exits: points(array(exits)),
             labels: points(labels),
+            walk: None,
         }
+    }
+
+    fn far(&self, a: Xz, b: Xz) -> f64 {
+        let straight = a.distance(b);
+        self.walk.map_or(straight, |table| {
+            table.metres(a, b).unwrap_or(UNKNOWN_WAY * straight)
+        })
+    }
+
+    fn exact_max(&self) -> usize {
+        self.walk.map_or(EXACT_MAX, |_| EXACT_WALK)
     }
 
     fn exit_cost(&self, p: Xz) -> f64 {
@@ -93,18 +110,18 @@ impl<'a> Course<'a> {
         }
         self.exits
             .iter()
-            .map(|e| p.distance(e.at))
+            .map(|e| self.far(p, e.at))
             .fold(f64::INFINITY, f64::min)
     }
 
     fn detour(&self, line: &[Xz], p: Xz) -> f64 {
         let Some(&end) = line.last() else { return 0.0 };
-        let mut d = end.distance(p) + self.exit_cost(p) - self.exit_cost(end);
+        let mut d = self.far(end, p) + self.exit_cost(p) - self.exit_cost(end);
         if self.start.is_none() {
-            d = d.min(p.distance(line[0]));
+            d = d.min(self.far(p, line[0]));
         }
         for ab in line.windows(2) {
-            d = d.min(ab[0].distance(p) + p.distance(ab[1]) - ab[0].distance(ab[1]));
+            d = d.min(self.far(ab[0], p) + self.far(p, ab[1]) - self.far(ab[0], ab[1]));
         }
         d.max(0.0)
     }
@@ -115,8 +132,8 @@ impl<'a> Course<'a> {
         for i in usize::from(self.start.is_some())..=line.len() {
             let prev = i.checked_sub(1).map(|j| line[j]);
             let next = line.get(i);
-            let onward = |q: Xz| next.map_or_else(|| self.exit_cost(q), |b| q.distance(*b));
-            let d = prev.map_or(0.0, |a| a.distance(p)) + onward(p) - prev.map_or(0.0, onward);
+            let onward = |q: Xz| next.map_or_else(|| self.exit_cost(q), |b| self.far(q, *b));
+            let d = prev.map_or(0.0, |a| self.far(a, p)) + onward(p) - prev.map_or(0.0, onward);
             if d < least {
                 least = d;
                 at = i;
@@ -139,7 +156,7 @@ impl<'a> Course<'a> {
                     .iter()
                     .map(|k| k.point.at)
                     .chain(self.start)
-                    .map(|at| p.distance(at))
+                    .map(|at| self.far(p, at))
                     .fold(f64::INFINITY, f64::min)
             };
             let best = c
@@ -179,7 +196,7 @@ impl<'a> Course<'a> {
         // On small routes test the four cheapest alternatives one at a time,
         // reordering all stops after each proposed change.
         for _ in 0..3 {
-            if best.stops.len() > EXACT_MAX {
+            if best.stops.len() > self.exact_max() {
                 break;
             }
             let mut better = false;
@@ -240,7 +257,7 @@ impl<'a> Course<'a> {
             .iter()
             .enumerate()
             .map(|(i, stop)| {
-                let leg = prev.map(|p| number(round(p.distance(stop.at))));
+                let leg = prev.map(|p| number(round(self.far(p, stop.at))));
                 prev = Some(stop.at);
                 let name = self
                     .labels
@@ -260,20 +277,26 @@ impl<'a> Course<'a> {
                         obj
                     })
                     .collect();
-                json!({
+                let mut row = json!({
                     "n": i + 1, "name": name, "x": tenth(stop.at.x), "z": tenth(stop.at.z),
                     "leg": leg, "objs": objs
-                })
+                });
+                if self.walk.is_some() {
+                    let here = |k: &&Pick<'_>| k.point.at.distance(stop.at) == 0.0;
+                    let pick = stop.picks.iter().find(here);
+                    row["y"] = pick.map(|k| k.point.src["y"].clone()).unwrap_or_default();
+                }
+                row
             })
             .collect();
         let mut route = json!({"exit": null, "total": 0, "cost": number(best.cost)});
         route["stops"] = Value::Array(stops);
-        update_exit(&mut route, &self.exits);
+        update_exit(&mut route, &self.exits, |a, b| self.far(a, b));
         route
     }
 }
 
-fn update_exit(route: &mut Value, exits: &[Point<'_>]) {
+fn update_exit(route: &mut Value, exits: &[Point<'_>], far: impl Fn(Xz, Xz) -> f64) {
     let last = array(&route["stops"]).last().and_then(Xz::point);
     let known = &route["exit"];
     let next = match last {
@@ -283,10 +306,10 @@ fn update_exit(route: &mut Value, exits: &[Point<'_>]) {
         }
         Some(at) => exits
             .iter()
-            .map(|e| (e, at.distance(e.at)))
+            .map(|e| (e, far(at, e.at)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(e, leg)| {
-                let mut exit = fields(e.src, &["id", "name", "x", "z"]);
+                let mut exit = fields(e.src, &["id", "name", "x", "y", "z"]);
                 exit["leg"] = number(round(leg));
                 exit
             })
@@ -301,7 +324,7 @@ fn update_exit(route: &mut Value, exits: &[Point<'_>]) {
 }
 
 pub(super) fn set_exit(route: &mut Value, exits: &Value) {
-    update_exit(route, &points(array(exits)));
+    update_exit(route, &points(array(exits)), Xz::distance);
 }
 
 struct Ranked<'a> {
@@ -379,16 +402,29 @@ fn rank<'a>(
     list
 }
 
-pub(super) fn plan_route(
-    tasks: &[Value],
-    done: &IndexSet<String>,
-    start: &Value,
-    exits: &Value,
-    labels: &[Value],
-    picks: &Value,
-    trader: &str,
-) -> Value {
-    let course = Course::new(start, exits, labels);
+/// What a route is planned for.
+#[derive(Clone, Copy)]
+pub(super) struct Wish<'a> {
+    pub tasks: &'a [Value],
+    pub done: &'a IndexSet<String>,
+    pub start: &'a Value,
+    pub exits: &'a Value,
+    pub labels: &'a [Value],
+    pub picks: &'a Value,
+    pub trader: &'a str,
+}
+
+/// Plan with straight lines, or with the ways on foot in a table.
+pub(super) fn plan_route(wish: Wish<'_>, walk: Option<&Table>) -> Value {
+    let Wish {
+        tasks,
+        done,
+        picks,
+        trader,
+        ..
+    } = wish;
+    let mut course = Course::new(wish.start, wish.exits, wish.labels);
+    course.walk = walk;
     let mut quests = rank(tasks, done, picks, trader);
     let mut taken: Vec<_> = quests.iter().filter(|q| q.taken).map(|q| q.task).collect();
     if !quests.iter().any(|q| q.taken && q.placed) {
