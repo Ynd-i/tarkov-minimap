@@ -685,7 +685,7 @@ impl Around {
     /// climb. A third of a cell beside the middle is enough for a doorway.
     fn open(&self, k: usize, n: usize, side: usize) -> Option<bool> {
         let wide = |bits: &[u16]| {
-            let lines = bits[k] >> (3 * side) | bits[n] >> (3 * ((side + 2) % 4));
+            let lines = (bits[k] >> (3 * side)) | (bits[n] >> (3 * ((side + 2) % 4)));
             lines & 0b010 == 0 && lines & 0b101 != 0b101
         };
         let fits = !self.narrow(k) && !self.narrow(n) && wide(&self.tall);
