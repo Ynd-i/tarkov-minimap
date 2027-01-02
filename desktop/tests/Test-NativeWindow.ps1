@@ -116,6 +116,8 @@ $settings=@{
     raidViewV=2;raidShow=$false;zoomOnStart=$true;indoorZoom=$false;liveFacing=$false;liveMove=$false
     autoShot=$false;autoShotKey='F12';trashScreenshots=$false;packMark=$false;startWithWindows=$false
     window=@{x=96;y=96;width=340;height=372};follow=$false
+    # The line with the keys would move the marker away from the centre.
+    show=@{keys=$false}
 }
 [IO.File]::WriteAllText("$root\data\settings.json",($settings|ConvertTo-Json -Depth 4),$utf8)
 $options=@('--offline','--no-focus',"--user-data=$root\data","--controls-dir=$root\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")

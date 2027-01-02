@@ -51,7 +51,7 @@ $steps=@'
   {"type":"capture","name":"quests"},
   {"type":"click","x":100,"y":57},
   {"type":"capture","name":"chooser"},
-  {"type":"click","x":72,"y":168},
+  {"type":"click","x":72,"y":99},
   {"type":"capture","name":"another"},
   {"type":"command","name":"selectMap","args":[null]},
   {"type":"click","x":126,"y":18},
@@ -177,5 +177,41 @@ foreach ($name in 'smallFar','smallNear') {
         [math]::Abs($icon.x1-$icon.x0-$expected) -gt 0.0001 -or
         (Get-Item "$dir\$name.png").Length -lt 1000) {throw "Unexpected player size in $name"}
     $states[$name]=$s
+}
+
+# A window for a second screen keeps the map in reach beside an open panel.
+$large=Join-Path $dir 'large'
+New-Item -ItemType Directory -Path $large | Out-Null
+Copy-Item -Recurse -LiteralPath "$root\data\mapdata" -Destination $large
+[IO.File]::WriteAllText("$large\settings.json",'{"language":"en","exitRead":false,"zoomOnStart":true}')
+$steps=@'
+[
+  {"type":"capture","name":"largeMap"},
+  {"type":"click","x":875,"y":102},
+  {"type":"capture","name":"largeSettings"},
+  {"type":"down","x":200,"y":300},
+  {"type":"hover","x":280,"y":340},
+  {"type":"cancel"},
+  {"type":"capture","name":"largePan"},
+  {"type":"click","x":60,"y":25},
+  {"type":"capture","name":"largeMenu"},
+  {"type":"click","x":300,"y":300},
+  {"type":"click","x":875,"y":67}
+]
+'@
+[IO.File]::WriteAllText("$large\steps.json",$steps)
+$options=@('--offline','--test-mouse','--test-size=900x600',"--test-shot=$dir\largeQuests.png","--test-steps=$large\steps.json",
+    "--user-data=$large","--controls-dir=$large\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")
+$process=Start-Process -FilePath $Client -ArgumentList $options -PassThru
+[void]$process.Handle
+if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) {throw 'Large-window test failed'}
+foreach ($name in 'largeMap','largeSettings','largePan','largeMenu','largeQuests') {
+    $states[$name]=[IO.File]::ReadAllText("$dir\$name.json")|ConvertFrom-Json
+    if (!$states[$name].ready -or $states[$name].errors.Count) {throw "Invalid capture $name"}
+}
+if ($states.largeMap.panel -or $states.largeSettings.panel -ne 'Settings' -or $states.largeMenu.panel -ne 'Map' -or
+    $states.largeQuests.panel -ne 'Quests') {throw 'A button of the large window failed'}
+if (!$states.largeSettings.following -or $states.largePan.following -or $states.largePan.panel -ne 'Settings') {
+    throw 'The map beside an open panel did not pan'
 }
 Write-Output "Passed $($states.Count) native UI captures. Images and metadata in $dir"
