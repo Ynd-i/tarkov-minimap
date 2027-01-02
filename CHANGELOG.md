@@ -35,6 +35,8 @@
 
 **Fixes**
 
+- New quests no longer stay hidden in PvE and PvP while tarkov.dev lists them only for the season, such as
+  No One Walks Away from This Business.
 - The route planner under Quests is now in English, like the rest of the app. The tab is called **Route**, and
   distances and prices are written the English way, such as 1.2 km and 41,000 ₽.
 - If Tarkov crashes or you close it during a raid, the minimap no longer believes that the raid goes on for

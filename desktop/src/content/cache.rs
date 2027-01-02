@@ -2,6 +2,7 @@
 //! on a worker and swaps the completed store into the UI.
 
 use super::{
+    catalog::Task,
     data_mode,
     dataset::{build_dataset, item_ids, translate},
     maps, num, text, Dataset, DATASET_OLDEST, DATASET_VERSION, MODES,
@@ -104,6 +105,26 @@ fn download_dataset(
     }
     dataset.count_unlocks();
     Ok((dataset, bytes))
+}
+
+/// tarkov.dev can list a new quest for the season before PvE and PvP. Add it
+/// there too, because an unknown quest stays hidden even while it is active.
+/// Only the id counts, because different quests can share a name.
+fn add_season_quests(datasets: &mut HashMap<&'static str, Arc<Dataset>>) {
+    let Some(season) = datasets.get("pvp-season").cloned() else {
+        return;
+    };
+    for mode in ["regular", "pve"] {
+        let Some(ds) = datasets.get_mut(mode) else {
+            continue;
+        };
+        let known = |new: &Task| ds.tasks.iter().any(|t| t.id == new.id);
+        let missing: Vec<_> = season.tasks.iter().filter(|t| !known(t)).cloned().collect();
+        if !missing.is_empty() {
+            let ds = Arc::make_mut(ds);
+            ds.tasks = ds.tasks.iter().cloned().chain(missing).collect();
+        }
+    }
 }
 
 // Stage every file before replacing the old generation. Keep the previous
@@ -215,6 +236,7 @@ impl DataStore {
                 }
             }
         }
+        add_season_quests(&mut datasets);
         let items = read_json(&cache_dir.join("items.json"))
             .filter(|v| v["lang"] == lang && v["items"].is_object())
             .unwrap_or_else(|| json!({"lang":null,"fetchedAt":0,"items":{}}));
@@ -292,13 +314,7 @@ impl DataStore {
             match download_dataset(mode, &self.lang, fetch) {
                 Ok((ds, bytes)) => {
                     files.push((file, Some(bytes)));
-                    let loaded = self
-                        .datasets
-                        .get(mode)
-                        .filter(|old| old.as_ref() == &ds)
-                        .cloned()
-                        .unwrap_or_else(|| Arc::new(ds));
-                    datasets.insert(mode, loaded);
+                    datasets.insert(mode, Arc::new(ds));
                 }
                 Err(_) if mode == "pvp-season" => {
                     if let Some(old) = self
@@ -314,6 +330,12 @@ impl DataStore {
                     }
                 }
                 Err(err) => return Err(err),
+            }
+        }
+        add_season_quests(&mut datasets);
+        for (mode, ds) in &mut datasets {
+            if let Some(old) = self.datasets.get(mode).filter(|old| *old == ds) {
+                *ds = Arc::clone(old);
             }
         }
         let meta =
