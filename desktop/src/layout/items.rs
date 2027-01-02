@@ -53,7 +53,8 @@ pub struct Target {
 pub(super) struct Quest {
     pub objective: String,
     pub optional: bool,
-    pub stop: bool,
+    /// The number of the route stop here.
+    pub stop: Option<i64>,
     pub out: bool,
     pub next: bool,
     pub on_route: bool,
@@ -243,7 +244,7 @@ impl Item {
         match self.kind {
             Kind::Pack => 5,
             Kind::Quest if self.quest.as_ref().is_some_and(|q| q.selected) => 6,
-            Kind::Quest if target || self.quest.as_ref().is_some_and(|q| q.stop) => 4,
+            Kind::Quest if target || self.quest.as_ref().is_some_and(|q| q.stop.is_some()) => 4,
             Kind::Quest if !self.faded => 3,
             Kind::Quest | Kind::Extract => 2,
             Kind::Transit | Kind::Start => 0,
@@ -665,7 +666,7 @@ impl Contents {
                     it.quest = Some(Quest {
                         objective: id.to_owned(),
                         optional: obj["optional"] == true,
-                        stop: n > 0,
+                        stop: (n > 0).then_some(n),
                         out: n == 0 && out,
                         next: next.contains(&key),
                         on_route,
@@ -735,27 +736,37 @@ impl MapView {
         }
     }
 
+    /// Pin the next place: the stops of the route in their order, then the
+    /// other places, nearest first.
     pub fn cycle_target(&mut self) {
-        let mut ids: Vec<(&str, f64)> = Vec::new();
+        let mut ids: Vec<(&str, Option<i64>, f64)> = Vec::new();
         for it in &self.contents.items {
             let Some(q) = it.quest.as_ref().filter(|_| !it.faded) else {
                 continue;
             };
             let d = self.player.map_or(0., |p| p.place.pos.distance(it.pos()));
-            if let Some((_, best)) = ids.iter_mut().find(|(id, _)| *id == q.objective) {
+            if let Some((_, stop, best)) = ids.iter_mut().find(|(id, ..)| *id == q.objective) {
+                *stop = (*stop).into_iter().chain(q.stop).min();
                 *best = best.min(d);
             } else {
-                ids.push((&q.objective, d));
+                ids.push((&q.objective, q.stop, d));
             }
         }
         if ids.is_empty() {
             return;
         }
-        ids.sort_by(|a, b| a.1.total_cmp(&b.1));
         let current = self.target().and_then(|t| t.objective.as_deref());
+        let at = ids
+            .iter()
+            .find(|(id, ..)| Some(*id) == current)
+            .and_then(|c| c.1);
+        let number = |stop: Option<i64>| stop.unwrap_or(i64::MAX);
+        ids.sort_by(|a, b| number(a.1).cmp(&number(b.1)).then(a.2.total_cmp(&b.2)));
+        // One press per stop, whatever there is to do at it.
+        ids.dedup_by(|a, b| a.1.is_some() && a.1 == b.1);
         let next = ids
             .iter()
-            .position(|(id, _)| Some(*id) == current)
+            .position(|(id, stop, _)| Some(*id) == current || (at.is_some() && *stop == at))
             .map_or(0, |i| (i + 1) % ids.len());
         self.set_pin(Some(ids[next].0.to_owned()));
     }
@@ -908,7 +919,7 @@ impl MapView {
                 n.to_string()
             };
             it.quest = Some(Quest {
-                stop: true,
+                stop: Some(n),
                 out: dim,
                 ..Default::default()
             });

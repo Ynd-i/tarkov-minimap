@@ -153,7 +153,7 @@ pub(super) fn map(
             // target below the minimum for this type of symbol.
             let hit = if icon < 1. {
                 let min = match it.kind {
-                    Kind::Quest if it.quest.as_ref().is_some_and(|q| q.stop) => 18.,
+                    Kind::Quest if it.quest.as_ref().is_some_and(|q| q.stop.is_some()) => 18.,
                     Kind::Quest | Kind::Pack => 16.,
                     _ => 10.,
                 };
@@ -287,7 +287,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
     let bounds = |w: f64, h: f64| Rect::at(p, w * size, h * size);
     let outline = |color, width: f64| Stroke::new(color, width * size);
     let q = it.quest.as_ref();
-    let stop = q.is_some_and(|q| q.stop);
+    let stop = q.is_some_and(|q| q.stop.is_some());
     let alpha = if q.is_some_and(|q| q.out) {
         0.4
     } else if it.faded {

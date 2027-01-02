@@ -98,7 +98,7 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | Always see the whole map | Turn off **Settings > Preferences > Raid zoom > Auto zoom** |
 | Tick off what you just did at a quest place | `Ctrl+Alt+K`, also while the map is locked. Or right-click its marker. |
 | Correct a part you ticked or missed | **Quests > This map** or **Quests > Route > Stops**. Use the boxes, or − and + for things you do several times. |
-| Go to the next quest place | `Ctrl+Alt+N` |
+| Show the next quest place | `Alt+J`, also inside a building and while the map is locked. A place out of view appears with you for 8 seconds. Press again during that time for the one after. |
 | Plan a raid | **Quests > Route** ranks the maps by what your quests pay and lists what to bring |
 | Level one trader first | Pick them at the top of **Quests > Route** |
 | Correct your character | **Quests > Exits > Character this raid** |

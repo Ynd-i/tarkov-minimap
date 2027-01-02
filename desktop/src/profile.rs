@@ -30,7 +30,7 @@ pub fn defaults() -> Value {
         "autoShotSmart":true,"autoShotTrash":true,"forceShot":false,"forceInside":5,"forceOutside":12,
         "motion":{"walk":null,"sprint":null,"ring":[]},"facing":{"k":null,"sens":null},
         "hotkeys":{"toggle":"Ctrl+Alt+M","lock":"Ctrl+Alt+L","zoomIn":"Ctrl+Alt+Up",
-            "zoomOut":"Ctrl+Alt+Down","nextTarget":"Ctrl+Alt+N","done":"Ctrl+Alt+K","side":"Ctrl+Alt+E","aim":"Ctrl+Alt+A"}
+            "zoomOut":"Ctrl+Alt+Down","nextTarget":"Alt+J","done":"Ctrl+Alt+K","side":"Ctrl+Alt+E","aim":"Ctrl+Alt+A"}
     })
 }
 
@@ -217,6 +217,21 @@ impl Profile {
                 settings["raidView"] = json!("auto");
             }
             settings["raidViewV"] = json!(2);
+        }
+        // The keys the minimap once chose itself for the next quest place.
+        if settings["nextTargetV"] != 2 {
+            let hotkeys = &mut settings["hotkeys"];
+            let old = ["Ctrl+Alt+N", "Ctrl+Alt+B", "Ctrl+Shift+N"]
+                .iter()
+                .any(|&key| hotkeys["nextTarget"] == key);
+            let taken = hotkeys.as_object().is_some_and(|keys| {
+                keys.values()
+                    .any(|v| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case("Alt+J")))
+            });
+            if old && !taken {
+                hotkeys["nextTarget"] = "Alt+J".into();
+            }
+            settings["nextTargetV"] = json!(2);
         }
         let quests = read_or(
             &root.join("quests.json"),
@@ -578,5 +593,32 @@ mod tests {
         assert_eq!(language(&s, "xx"), "en");
         s["language"] = json!("es");
         assert_eq!(language(&s, "kr"), "es");
+    }
+
+    #[test]
+    fn the_old_next_place_key_moves_to_the_new_one_once() {
+        let dir = player("next-key");
+        let settings = dir.join("settings.json");
+        let loaded = |hotkeys: Value| {
+            write_json(&settings, &json!({ "hotkeys": hotkeys })).unwrap();
+            Profile::load(dir.clone()).unwrap()
+        };
+        for old in ["Ctrl+Alt+N", "Ctrl+Alt+B", "Ctrl+Shift+N"] {
+            let profile = loaded(json!({ "nextTarget": old }));
+            assert_eq!(profile.settings["hotkeys"]["nextTarget"], "Alt+J");
+        }
+        for kept in ["Ctrl+Alt+G", ""] {
+            let profile = loaded(json!({ "nextTarget": kept }));
+            assert_eq!(profile.settings["hotkeys"]["nextTarget"], kept);
+        }
+        let taken = loaded(json!({"nextTarget":"Ctrl+Alt+N","done":"alt+j"}));
+        assert_eq!(taken.settings["hotkeys"]["nextTarget"], "Ctrl+Alt+N");
+
+        let mut profile = loaded(json!({"nextTarget":"Ctrl+Alt+N"}));
+        assert!(profile.set("hotkeys.nextTarget", "Ctrl+Alt+N".into()));
+        profile.save_settings().unwrap();
+        let reloaded = Profile::load(dir.clone()).unwrap();
+        assert_eq!(reloaded.settings["hotkeys"]["nextTarget"], "Ctrl+Alt+N");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

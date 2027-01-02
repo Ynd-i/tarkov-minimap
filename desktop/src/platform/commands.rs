@@ -354,7 +354,7 @@ impl App<'_> {
             "zoomIn" => self.zoom(1.35, t),
             "zoomOut" => self.zoom(1. / 1.35, t),
             "nextTarget" => {
-                self.view.cycle_target();
+                self.view.show_next(t);
                 self.redraw = true;
             }
             "done" => match self.view.at_hand() {

@@ -291,6 +291,12 @@ ranges from 80 m on small maps to 295 m on Woods. You can also pick a fixed widt
 While following your marker, dragging the map lets you look away
 for 8 seconds before it centres on you again.
 
+The key for the next quest place (`Alt+J`) also works while the map is locked. If the place is out
+of view, for example while the map is zoomed in on a building, the map zooms out to show you and the
+place for 8 seconds, then goes back. Walking 3 m ends this sooner, and your own zoom stays as it was.
+Another press during that time shows the place after: first the stops of your route in order, then
+the other places, nearest first.
+
 ## Map and controls
 
 You are the cyan dot with the view cone. Choose an arrow under **Settings > UI > Appearance**.
