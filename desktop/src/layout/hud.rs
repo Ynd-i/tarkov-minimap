@@ -497,7 +497,8 @@ pub(super) fn controls(
         }
         hud.raid_info = Some(Rect::new(right, 0., w, 16.));
     }
-    if hud.near && !panels_open {
+    // The card would cover the upper half, where the next stop may be.
+    if hud.near && !panels_open && view.nav.peek.is_none() {
         frame.hits.extend(arrival(view, hud, cmd, measure));
     }
     if let Some(camera) = frame.camera {

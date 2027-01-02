@@ -7,6 +7,8 @@ use std::f64::consts::FRAC_PI_2;
 const MAX_PPM: f64 = 16.;
 const DEFAULT_SPAN: f64 = 240.;
 const LOOK_AWAY_MS: i64 = 8_000;
+/// Walking this far ends a look at the next stop.
+const PEEK_WALK: f64 = 3.;
 const ZOOM_MS: i64 = 450;
 const WHEEL_IDLE_MS: i64 = 30_000;
 /// Metres to show around a building, and the least a building view can span.
@@ -105,6 +107,8 @@ struct Zoom {
     to: f64,
     center: Point,
     start: i64,
+    /// Where to end up, for a view that does not follow the player.
+    goal: Option<Point>,
 }
 
 impl Zoom {
@@ -126,6 +130,16 @@ struct Drag {
     moved: bool,
 }
 
+/// A short look at the next stop, away from the player's own view.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Peek {
+    until: i64,
+    /// The player's game position when it began.
+    at: Point,
+    /// Centre and scale to return to when the map does not follow the player.
+    back: (Point, f64),
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Navigation {
     pub center: Point,
@@ -143,6 +157,7 @@ pub(super) struct Navigation {
     span_due: bool,
     zoom: Option<Zoom>,
     look_until: Option<i64>,
+    pub peek: Option<Peek>,
     drag: Option<Drag>,
     mouse: Option<(Point, i64)>,
     follow_change: Option<bool>,
@@ -219,7 +234,10 @@ impl MapView {
     }
 
     pub fn following(&self) -> bool {
-        !self.overview() && self.opts.follow && self.nav.look_until.is_none()
+        !self.overview()
+            && self.opts.follow
+            && self.nav.look_until.is_none()
+            && self.nav.peek.is_none()
     }
 
     pub fn overview(&self) -> bool {
@@ -472,6 +490,7 @@ impl MapView {
             return;
         };
         let nav = &mut self.nav;
+        nav.peek = None;
         nav.center = center;
         nav.scale = scale;
         nav.theta = 0.;
@@ -480,6 +499,7 @@ impl MapView {
     }
 
     pub fn reset_zoom(&mut self) {
+        self.drop_peek();
         self.nav.follow_ppm = None;
         self.nav.outside_ppm = None;
         self.cancel_zoom();
@@ -514,6 +534,7 @@ impl MapView {
             return false;
         }
         self.nav.started = start;
+        self.drop_peek();
         self.nav.look_until = None;
         if self.zoom.enabled && !self.opts.follow {
             self.opts.follow = true;
@@ -526,6 +547,7 @@ impl MapView {
         self.cancel_zoom();
         self.nav.follow_ppm = saved;
         self.nav.outside_ppm = None;
+        self.drop_peek();
         if self.overview() {
             self.nav.look_until = None;
         }
@@ -606,12 +628,13 @@ impl MapView {
     }
 
     pub fn zoom_by(&mut self, factor: f64, cursor: Option<Point>) -> f64 {
-        let Some(camera) = self.camera() else {
-            return self.ppm();
-        };
         if !factor.is_finite() || factor <= 0. {
             return self.ppm();
         }
+        self.drop_peek();
+        let Some(camera) = self.camera() else {
+            return self.ppm();
+        };
         self.cancel_zoom();
         self.set_ppm(self.ppm() * factor);
         if let Some(p) = cursor.filter(|_| !self.following() || self.player.is_none()) {
@@ -626,6 +649,83 @@ impl MapView {
         self.nav.follow_ppm = Some(self.ppm());
         self.recenter();
         self.ppm()
+    }
+
+    /// The key for the next quest place. A stop outside the view is shown
+    /// together with the player for a moment, also while the map is locked.
+    pub fn show_next(&mut self, now: i64) {
+        let Some(at) = self.player.map(|p| p.place.pos) else {
+            return self.cycle_target();
+        };
+        let looking = self.nav.peek.is_some();
+        if looking || self.target_in_view() {
+            self.cycle_target();
+        }
+        if !looking && self.target_in_view() {
+            return;
+        }
+        let before = self.camera();
+        let Some((map, target)) = self.map.as_ref().zip(self.target()) else {
+            return;
+        };
+        let goal = Point::new(target.x, target.z);
+        let away = at.distance(goal).max(1e-9);
+        let middle = map
+            .projection
+            .project((at.x + goal.x) / 2., (at.y + goal.y) / 2.);
+        let units = map.projection.units_per_meter();
+        // A glide that is under way has not reached its view yet.
+        let (center, ppm) = self.nav.zoom.map_or((self.nav.center, self.ppm()), |z| {
+            (z.goal.unwrap_or(self.nav.center), z.to)
+        });
+        let back = self.nav.peek.map_or((center, ppm / units), |p| p.back);
+        self.nav.peek = Some(Peek {
+            until: now.saturating_add(LOOK_AWAY_MS),
+            at,
+            back,
+        });
+        let size = self.viewport();
+        let fits = (size.x.min(size.y) - 44.).max(1.) / away;
+        let to = self.clamp_ppm(fits.min(back.1 * units));
+        self.zoom_to(before, to, Some(middle), now);
+    }
+
+    fn target_in_view(&self) -> bool {
+        self.camera().zip(self.target()).is_some_and(|(c, t)| {
+            let p = c.screen_of(t.x, t.z);
+            (0. ..=c.width).contains(&p.x) && (0. ..=c.height).contains(&p.y)
+        })
+    }
+
+    /// Glide back from a look at the next stop.
+    fn end_peek(&mut self, now: i64) {
+        let before = self.camera();
+        let Some(peek) = self.nav.peek.take() else {
+            return;
+        };
+        if self.following() && self.player.is_some() {
+            self.glide(before, now);
+        } else if let Some(map) = self.map.as_ref() {
+            let ppm = peek.back.1 * map.projection.units_per_meter();
+            self.zoom_to(before, ppm, Some(peek.back.0), now);
+        }
+    }
+
+    fn restore(&mut self, peek: Peek) {
+        self.cancel_zoom();
+        (self.nav.center, self.nav.scale) = peek.back;
+    }
+
+    /// Leave a look at the next stop at once, for the view it would return to.
+    fn drop_peek(&mut self) {
+        let Some(peek) = self.nav.peek.take() else {
+            return;
+        };
+        self.restore(peek);
+        if self.following() && self.player.is_some() {
+            self.set_ppm(self.follow_ppm());
+            self.recenter();
+        }
     }
 
     pub fn pointer_moved(&mut self, p: Point, now: i64) {
@@ -644,6 +744,19 @@ impl MapView {
     }
 
     fn look_away(&mut self, now: i64) {
+        // The player takes over. A glide under way only changes the scale now.
+        if let Some(zoom) = &mut self.nav.zoom {
+            zoom.goal = None;
+        }
+        if let Some(peek) = self.nav.peek.take() {
+            self.cancel_zoom();
+            // The look-away below glides back to the own scale, if there is one.
+            if self.opts.follow && self.hud.in_raid && !self.overview() {
+                self.nav.span_due = true;
+            } else {
+                self.nav.scale = peek.back.1;
+            }
+        }
         if !self.opts.follow || self.overview() {
             return;
         }
@@ -714,25 +827,30 @@ impl MapView {
     /// Move from an earlier view to the one that is due now. Returns whether
     /// they differ.
     fn glide(&mut self, before: Option<Camera>, now: i64) -> bool {
-        self.cancel_zoom();
-        self.nav.fitted = false;
-        let from = self.ppm();
         let to = if self.overview() {
             self.nav.theta = 0.;
             self.fit_ppm()
         } else {
             self.clamp_ppm(self.follow_ppm())
         };
+        self.zoom_to(before, to, None, now)
+    }
+
+    fn zoom_to(&mut self, before: Option<Camera>, to: f64, fixed: Option<Point>, now: i64) -> bool {
+        self.cancel_zoom();
+        self.nav.fitted = false;
+        let from = self.ppm();
         // The player is not in the middle of a map that turns.
         let center = before
             .zip(self.camera())
             .map_or(self.nav.center, |(b, now)| b.to_map(now.anchor));
-        let goal = self.follow_center().unwrap_or(center);
+        let goal = fixed.or_else(|| self.follow_center()).unwrap_or(center);
         if !self.overview()
             && (to - from).abs() < from * 0.02
             && center.distance(goal) * self.nav.scale < 2.
         {
             self.set_ppm(to);
+            self.nav.center = fixed.unwrap_or(self.nav.center);
             self.recenter();
             return false;
         }
@@ -741,6 +859,7 @@ impl MapView {
             to,
             center,
             start: now,
+            goal: fixed,
         });
         self.animate_camera(if self.reduced_motion {
             now.saturating_add(ZOOM_MS)
@@ -783,10 +902,14 @@ impl MapView {
             }
         }
         let before = self.camera();
+        let units = map.projection.units_per_meter();
         let (overview, close) = (self.overview(), self.zoom.close.is_some());
         if !self.zoom.sample(inside) || !self.zoom.zooms() {
             return false;
         }
+        // The new view replaces a look at the next stop.
+        let peek = self.nav.peek.take();
+        let own = peek.map_or(self.ppm(), |p| p.back.1 * units);
         let nav = &mut self.nav;
         if overview != self.zoom.overview() {
             nav.follow_ppm = None;
@@ -798,7 +921,7 @@ impl MapView {
                 // Between buildings, or with one direction switched off, an own
                 // zoom stays if it is at least as close or as wide as needed.
                 (_, close) => {
-                    let (now, target) = (self.ppm(), self.default_follow_ppm());
+                    let (now, target) = (own, self.default_follow_ppm());
                     if close == inside.is_some() && if close { now < target } else { now > target }
                     {
                         self.nav.follow_ppm = None;
@@ -806,11 +929,15 @@ impl MapView {
                 }
             }
         }
-        if self.overview() && overview {
-            return false;
-        }
-        if self.overview() || self.following() {
+        let stays = self.overview() && overview;
+        if !stays && (self.overview() || self.following()) {
             return self.glide(before, now);
+        }
+        if let Some(peek) = peek {
+            self.restore(peek);
+        }
+        if stays {
+            return false;
         }
         self.nav.span_due = true;
         true
@@ -822,11 +949,19 @@ impl MapView {
             self.on_refocus(now);
             self.apply_follow(false);
         }
+        if self.nav.peek.is_some_and(|peek| {
+            let walked = self.player.map(|p| p.place.pos.distance(peek.at));
+            now >= peek.until || walked.is_none_or(|d| d >= PEEK_WALK)
+        }) {
+            self.end_peek(now);
+        }
         if let Some(zoom) = self.nav.zoom {
             let k = (now.saturating_sub(zoom.start) as f64 / ZOOM_MS as f64).clamp(0., 1.);
             let ease = k * k * (3. - 2. * k);
             self.set_ppm(zoom.from * (zoom.to / zoom.from).powf(ease));
-            let goal = if self.overview() {
+            let goal = if zoom.goal.is_some() {
+                zoom.goal
+            } else if self.overview() {
                 self.whole_map().map(|(center, _)| center)
             } else {
                 self.apply_follow(false);
@@ -834,7 +969,9 @@ impl MapView {
             };
             if k >= 1. {
                 self.nav.zoom = None;
-                if self.overview() {
+                if let Some(goal) = zoom.goal {
+                    self.nav.center = goal;
+                } else if self.overview() {
                     self.fit();
                 }
             } else if let Some(goal) = goal {

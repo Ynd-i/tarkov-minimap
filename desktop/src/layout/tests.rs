@@ -2244,3 +2244,272 @@ fn arrival_card_says_what_to_do_and_ticks_the_nearest_objective() {
     v.set_pin(Some("b".into()));
     assert_eq!(v.at_hand(), Some(("b".into(), None)));
 }
+
+/// A route to a place 250 m east of the player, then one 300 m west. Another
+/// open place lies 100 m north of the route.
+fn peek_state() -> Value {
+    let mut s = state();
+    let objective = |id: &str, x: i32, z: i32| json!({"id":id,"points":[{"x":x,"z":z}]});
+    s["quests"] = json!({"active":["t"],"done":[],"mapTasks":[{"id":"t","name":"Cache",
+        "objectives":[objective("west", -300, 0), objective("side", 0, 100),
+            objective("east", 250, 0)]}]});
+    s["route"] = json!({"key":"customs","live":true,"quests":[{"id":"t","in":true}],"stops":[
+        {"x":250,"z":0,"n":1,"objs":[{"id":"east","x":250,"z":0}]},
+        {"x":-300,"z":0,"n":2,"objs":[{"id":"west","x":-300,"z":0}]}]});
+    s
+}
+
+/// In a building, zoomed in on it.
+fn indoors(s: &Value) -> MapView {
+    let mut v = view(s, 400., 300.);
+    // A new raid turns following on. The second look keeps the setting.
+    v.sync(s, NOW);
+    enter(&mut v, Some(HOUSE), NOW);
+    v
+}
+
+fn seen(v: &MapView, x: f64, z: f64) -> bool {
+    let c = v.camera().unwrap();
+    let p = c.screen_of(x, z);
+    p.x > 0. && p.x < c.width && p.y > 0. && p.y < c.height
+}
+
+fn same_view(v: &MapView, before: Camera) {
+    let c = v.camera().unwrap();
+    close(c.scale, before.scale);
+    close(c.center.distance(before.center), 0.);
+    close(c.theta, before.theta);
+}
+
+/// Draw at `t` and again when a glide that starts there has ended.
+fn settle(v: &mut MapView, t: i64) {
+    frame(v, t);
+    frame(v, t + 450);
+}
+
+const PRESS: i64 = NOW + 2000;
+
+#[test]
+fn one_press_in_a_building_shows_the_next_stop_for_eight_seconds() {
+    for own_zoom in [1., 1.4] {
+        let mut v = indoors(&peek_state());
+        v.zoom_by(own_zoom, None);
+        let before = v.camera().unwrap();
+        assert!(!seen(&v, 250., 0.));
+        v.show_next(PRESS);
+        assert!(frame(&mut v, PRESS + 200).animating);
+        settle(&mut v, PRESS + 450);
+        assert!(seen(&v, 0., 0.) && seen(&v, 250., 0.));
+        assert_eq!(v.target().unwrap().id, "q:t:east:0");
+        assert!(!frame(&mut v, PRESS + 7999).animating);
+        assert!(seen(&v, 250., 0.));
+        assert!(frame(&mut v, PRESS + 8000).animating);
+        settle(&mut v, PRESS + 8450);
+        same_view(&v, before);
+    }
+}
+
+#[test]
+fn walking_three_metres_ends_the_look_at_the_next_stop() {
+    let mut v = indoors(&peek_state());
+    let before = v.camera().unwrap();
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    v.live_position(2.9, 0., 1.);
+    settle(&mut v, PRESS + 1000);
+    assert!(seen(&v, 250., 0.));
+    v.live_position(3.1, 0., 1.);
+    settle(&mut v, PRESS + 2000);
+    same_view(&v, before);
+}
+
+#[test]
+fn another_press_shows_the_stop_after_and_starts_the_time_again() {
+    let mut v = indoors(&peek_state());
+    let before = v.camera().unwrap();
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    v.show_next(PRESS + 5000);
+    settle(&mut v, PRESS + 5000);
+    assert_eq!(v.target().unwrap().id, "q:t:west:0");
+    assert!(seen(&v, 0., 0.) && seen(&v, -300., 0.));
+    settle(&mut v, PRESS + 12000);
+    assert!(seen(&v, -300., 0.));
+    settle(&mut v, PRESS + 13000);
+    same_view(&v, before);
+}
+
+#[test]
+fn the_key_goes_through_route_stops_by_number_then_the_other_places() {
+    let mut s = peek_state();
+    // Two things to do at the second stop count as one press.
+    s["quests"]["mapTasks"][0]["objectives"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"also","points":[{"x":-301,"z":0}]}));
+    s["route"]["stops"][1]["objs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"also","x":-301,"z":0}));
+    let mut v = view(&s, 400., 300.);
+    let mut order = vec![v.target().unwrap().objective.clone().unwrap()];
+    for _ in 0..3 {
+        v.cycle_target();
+        order.push(v.pin().unwrap().to_owned());
+    }
+    assert_eq!(order, ["east", "west", "side", "east"]);
+    v.set_pin(Some("also".into()));
+    v.cycle_target();
+    assert_eq!(v.pin(), Some("side"));
+}
+
+#[test]
+fn on_the_whole_map_the_key_only_changes_the_destination() {
+    let mut s = peek_state();
+    s["settings"]["zoomOnStart"] = false.into();
+    let mut v = view(&s, 400., 300.);
+    let before = v.camera().unwrap();
+    v.show_next(PRESS);
+    assert_eq!(v.target().unwrap().id, "q:t:west:0");
+    assert!(!frame(&mut v, PRESS + 200).animating);
+    same_view(&v, before);
+}
+
+#[test]
+fn a_turning_map_keeps_the_player_and_the_stop_in_view() {
+    let mut s = peek_state();
+    s["settings"]["rotate"] = true.into();
+    let mut v = indoors(&s);
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    for a in [0., 0.8, 1.6, 2.4, 3.1, 4.7] {
+        v.live_facing(&json!([0., f64::sin(a / 2.), 0., f64::cos(a / 2.)]));
+        frame(&mut v, PRESS + 1000);
+        assert!(seen(&v, 0., 0.) && seen(&v, 250., 0.), "{a}");
+    }
+}
+
+#[test]
+fn a_map_that_does_not_follow_returns_to_its_previous_view() {
+    let mut s = peek_state();
+    s["settings"]["follow"] = false.into();
+    let mut v = indoors(&s);
+    v.zoom_by(4., None);
+    v.center_on(30., 40., NOW + 1500);
+    let before = v.camera().unwrap();
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    assert!(seen(&v, 0., 0.) && seen(&v, 250., 0.));
+    settle(&mut v, PRESS + 8000);
+    same_view(&v, before);
+}
+
+#[test]
+fn zoom_keys_during_the_look_act_on_the_view_it_returns_to() {
+    for follow in [true, false] {
+        let mut s = peek_state();
+        s["settings"]["follow"] = follow.into();
+        let mut v = indoors(&s);
+        v.zoom_by(1.2, None);
+        let before = v.camera().unwrap();
+        v.show_next(PRESS);
+        settle(&mut v, PRESS);
+        close(v.zoom_by(1.25, None), before.ppm() * 1.25);
+        settle(&mut v, PRESS + 9000);
+        close(v.ppm(), before.ppm() * 1.25);
+        close(v.camera().unwrap().center.distance(before.center), 0.);
+    }
+}
+
+#[test]
+fn dragging_during_the_look_takes_over_and_the_own_scale_comes_back() {
+    let mut s = peek_state();
+    let mut v = indoors(&s);
+    let before = v.camera().unwrap();
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    let peek = v.camera().unwrap();
+    v.pan_start(Point::new(10., 10.));
+    assert!(v.pan_to(Point::new(40., 10.), PRESS + 1000));
+    v.pan_end();
+    let dragged = v.camera().unwrap().center;
+    assert!(dragged.distance(peek.center) > 1.);
+    settle(&mut v, PRESS + 8500);
+    close(v.camera().unwrap().center.distance(dragged), 0.);
+    settle(&mut v, PRESS + 9000);
+    settle(&mut v, PRESS + 9450);
+    same_view(&v, before);
+
+    // Without a raid the map stops following, so the scale comes back at once.
+    let mut v = indoors(&s);
+    s["raid"]["endT"] = NOW.into();
+    v.sync(&s, NOW + 1500);
+    let own = v.zoom_by(8., None);
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    v.center_on(30., 40., PRESS + 1000);
+    close(v.ppm(), own);
+    settle(&mut v, PRESS + 9000);
+    close(v.ppm(), own);
+    close(
+        v.camera().unwrap().center.distance(Point::new(30., -40.)),
+        0.,
+    );
+}
+
+#[test]
+fn leaving_the_building_during_the_look_ends_in_the_view_outside() {
+    for follow in [true, false] {
+        let mut s = peek_state();
+        s["settings"]["follow"] = follow.into();
+        let mut v = indoors(&s);
+        v.zoom_by(3., None);
+        let before = v.ppm();
+        v.show_next(PRESS);
+        settle(&mut v, PRESS);
+        enter(&mut v, None, PRESS + 1000);
+        let after = if follow { 1.5 } else { before };
+        close(v.ppm(), after);
+        settle(&mut v, PRESS + 9000);
+        close(v.ppm(), after);
+    }
+    // An own zoom outside is still there afterwards.
+    let mut v = view(&peek_state(), 400., 300.);
+    v.zoom_by(3., None);
+    let outside = v.ppm();
+    enter(&mut v, Some(HOUSE), NOW);
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    enter(&mut v, None, PRESS + 1000);
+    close(v.ppm(), outside);
+}
+
+#[test]
+fn a_new_raid_or_a_reset_ends_the_look() {
+    let mut s = peek_state();
+    let mut v = indoors(&s);
+    let before = v.camera().unwrap();
+    v.show_next(PRESS);
+    settle(&mut v, PRESS);
+    v.reset_zoom();
+    same_view(&v, before);
+
+    v.show_next(PRESS + 1000);
+    settle(&mut v, PRESS + 1000);
+    s["raid"]["startT"] = (NOW + 5000).into();
+    v.sync(&s, NOW + 5000);
+    close(v.ppm(), 1.5);
+    close(v.camera().unwrap().center.distance(Point::default()), 0.);
+}
+
+#[test]
+fn the_arrival_card_makes_room_for_the_look() {
+    let mut s = peek_state();
+    s["quests"]["mapTasks"][0]["objectives"][2]["points"][0]["x"] = 35.into();
+    s["route"]["stops"][0] = json!({"x":35,"z":0,"n":1,"objs":[{"id":"east","x":35,"z":0}]});
+    let mut v = indoors(&s);
+    assert!(!frame(&mut v, PRESS).hud.card.is_empty());
+    v.show_next(PRESS);
+    assert!(frame(&mut v, PRESS + 450).hud.card.is_empty());
+    assert!(!frame(&mut v, PRESS + 8000).hud.card.is_empty());
+}
