@@ -24,6 +24,10 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("ko", "한국어"),
 ];
 
+/// The left edge of the page, and how far the options stand in from it.
+const MARGIN: f64 = 8.;
+const INDENT: f64 = 20.;
+
 const HOTKEYS: &[(&str, &str)] = &[
     ("toggle", "Show / hide"),
     ("lock", "Lock / unlock"),
@@ -45,35 +49,78 @@ impl Ui<'_> {
         }
     }
 
-    fn group(&mut self, name: &'static str, initially_open: bool) -> bool {
+    /// A heading that opens its options below it. What only explains them waits
+    /// behind a question mark.
+    fn group(&mut self, name: &'static str, initially_open: bool, help: &[&str]) -> bool {
         let open = initially_open != self.model.toggled_groups.contains(name);
-        let r = self.row(33.);
-        let hovered = self.hovered(r);
-        let color = if hovered { ACCENT } else { TEXT };
-        self.block(box_at(r.x0, r.y0, r.width(), 1.), 0., LINE);
-        let label = Rect::new(r.x0, r.y0, r.x1 - 20., r.y1);
-        let version = text(&self.state["status"]["version"]);
-        if name == "Data" && !version.is_empty() {
-            self.left(label, &format!("Data · v{version}"), TITLE, color);
-        } else {
-            self.left(label, name, TITLE, color);
+        self.x = MARGIN;
+        if !self.at_top() {
+            self.y += 7.;
+            self.rule();
         }
-        let p = Point::new(r.x1 - 9., r.center().y);
+        let r = self.row(34.);
+        let asks = open && !help.is_empty();
+        let head = Rect::new(r.x0, r.y0, r.x1 - if asks { 30. } else { 0. }, r.y1);
+        let hovered = self.hovered(head);
+        let p = Point::new(r.x0 + 7., r.center().y);
         let arrow = if open {
             vec![p.offset(-4., -2.), p.offset(0., 2.), p.offset(4., -2.)]
         } else {
             vec![p.offset(-2., -4.), p.offset(2., 0.), p.offset(-2., 4.)]
         };
-        self.path(arrow, if hovered { ACCENT } else { MUTED }, 1.5);
-        self.hit(r, name, Op::Group(name));
+        self.path(arrow, if hovered { TEXT } else { MUTED }, 1.5);
+        let label = Rect::new(r.x0 + INDENT, r.y0, head.x1, r.y1);
+        let version = text(&self.state["status"]["version"]);
+        if name == "Data" && !version.is_empty() {
+            self.left(label, &format!("Data · v{version}"), TITLE, TEXT);
+        } else {
+            self.left(label, name, TITLE, TEXT);
+        }
+        self.hit(head, name, Op::Group(name));
+        // A narrow panel needs the whole width for its options.
+        if self.stage.width() >= 300. {
+            self.x += INDENT;
+        }
+        if asks {
+            let shown = self.model.explained.contains(name);
+            let button = box_at(r.x1 - 28., r.center().y - 13., 26., 26.);
+            self.question(button, shown);
+            self.hit(button, &format!("Explain {name}"), Op::Help(name));
+            self.tip(
+                button,
+                if shown {
+                    "Hide the explanation"
+                } else {
+                    "What does this do?"
+                },
+            );
+            if shown {
+                for paragraph in help {
+                    self.note(paragraph, MUTED);
+                }
+            }
+        }
         open
     }
 
+    fn question(&mut self, r: Rect, shown: bool) {
+        let ink = if shown {
+            self.marker(r.center(), 8., ON);
+            INK
+        } else {
+            let color = if self.hovered(r) { TEXT } else { MUTED };
+            self.panel(Rect::at(r.center(), 17., 17.), 8.5, BASE, color);
+            color
+        };
+        self.center(r, "?", META, ink);
+    }
+
     fn preferences(&mut self) {
-        if self.group("Raid zoom", true) {
+        let zoom = self.zoom_state();
+        if self.group("Raid zoom", true, &[zoom]) {
             self.raid_zoom();
         }
-        if self.group("Map controls", true) {
+        if self.group("Map controls", true, &[]) {
             let map = &self.state["map"];
             let automatic = map["auto"] == true;
             let current = if automatic { &map["key"] } else { &Value::Null };
@@ -87,29 +134,29 @@ impl Ui<'_> {
             self.toggle("Keep the map centred on me", "follow");
             self.toggle("Turn the map with my view", "rotate");
         }
-        if self.group("Movement speed", true) {
+        if self.group("Movement speed", true, &["If your marker runs ahead of you, lower the speed. If it falls behind, raise it. Automatic speeds are measured from your screenshots."]) {
             self.movement_speed();
         }
-        if self.group("Startup", false) {
+        if self.group("Startup", false, &[]) {
             self.toggle(
                 "Show and lock when a raid starts, unlock when it is over",
                 "raidShow",
             );
             self.toggle("Start with Windows, hidden in the tray", "startWithWindows");
         }
-        if self.group("Updates", false) {
+        if self.group("Updates", false, &["New versions come from the minimap’s page on GitHub. It looks for one when it starts and every six hours, installs it between raids and opens again by itself."]) {
             self.toggle("Install new versions automatically", "autoUpdate");
             self.update_status();
-            self.note("New versions come from the minimap’s page on GitHub. It looks for one when it starts and every six hours, installs it between raids and opens again by itself.", MUTED);
         }
-        if self.group("Character & language", false) {
+        if self.group("Character & language", false, &[]) {
             self.character();
         }
-        if self.group("Friends", false) {
+        if self.group("Friends", false, &[
+            "Enter the same invitation code on each minimap to share your own estimated position in raid. It comes from your screenshots and keys and can be a few metres off. Look before you shoot.",
+            "Match each friend’s tag, such as M1, to the arrow at the edge of your map. Numbers and colours are local to this PC. ▲ and ▼ show a height difference of more than 3 m.",
+            "A hollow marker shows the last reported position and its age. It appears after 2 seconds without an update for a moving friend, or 12 seconds if stopped or speed is unknown.",
+        ]) {
             self.party();
-            self.note("Match each friend’s tag, such as M1, to the arrow at the edge of your map. Numbers and colours are local to this PC. ▲ and ▼ show a height difference of more than 3 m.", MUTED);
-            self.note("A hollow marker shows the last reported position and its age. It appears after 2 seconds without an update for a moving friend, or 12 seconds if stopped or speed is unknown.", MUTED);
-            self.note("Enter the same invitation code on each minimap to share your own estimated position in raid. It comes from your screenshots and keys and can be a few metres off. Look before you shoot.", MUTED);
             self.note("Three public relays carry the updates (broker.emqx.io, broker.hivemq.com, test.mosquitto.org). The code encrypts positions. Anyone with the code can read them. Relays see your internet address. No position is sent until you create or join an invitation. Leave ends sharing.", MUTED);
         }
     }
@@ -121,7 +168,6 @@ impl Ui<'_> {
         if num(&s["walkSpeed"]) > 0. || num(&s["sprintSpeed"]) > 0. {
             self.single_button("Measure automatically", Op::command("autoSpeed", json!([])));
         }
-        self.note("If your marker runs ahead of you, lower the speed. If it falls behind, raise it. Automatic speeds are measured from your screenshots.", MUTED);
         if self.state["status"]["motion"]["sprintToggles"] == true {
             self.note("Your game switches sprint on and off with each tap. If it ignores a tap, your marker moves at the wrong pace until the next screenshot puts it right. Set Sprint to Continuous in the game’s controls to avoid this.", MUTED);
         }
@@ -167,8 +213,6 @@ impl Ui<'_> {
         if normal > 0. || prone > 0. || aim > 0. {
             self.single_button("Reset turn speeds", Op::command("autoTurn", json!([])));
         }
-        self.note("100% is the speed measured from your screenshots. If the arrow turns further than you did, lower it. If it falls short, raise it. The arrow moves as you change it. Normal also covers crouching and sprinting. Prone follows Normal until you set it. While Normal is set by you, measuring is paused.", MUTED);
-        self.note("While you aim, the speed of your stance is multiplied by the aiming one. With Prone at 50% and Aiming at 40% you turn at 20%. Automatic uses the sensitivities in the game’s settings. A magnifying scope may need less.", MUTED);
         if self.state["status"]["motion"]["aimToggles"] == true {
             self.note("Your game switches aiming on and off with each click, so the minimap has to count along. A narrow beam on the map shows that it takes you to be aiming. If that is the wrong way round, press the “Aiming” hotkey. Reloading, changing weapons and using items end the aim, and screenshots correct the rest. Set Aim to Continuous in the game’s controls to avoid this.", MUTED);
         }
@@ -234,15 +278,13 @@ impl Ui<'_> {
 
     fn step_button(&mut self, r: Rect, sign: &str, title: &str, op: Op) {
         let hovered = self.hovered(r);
-        self.panel(r, 5., RAISE, if hovered { ACCENT } else { LINE });
+        self.block(r, CORNER, if hovered { HOVER } else { RAISE });
         self.center(r, sign, BOLD, TEXT);
         self.hit(r, title, op);
     }
 
     fn raid_zoom(&mut self) {
         let s = &self.state["settings"];
-        let span = self.view.raid_span();
-        let raid = &self.state["raid"];
         self.toggle("Auto zoom", "autoZoom");
         if s["autoZoom"] != false {
             self.setting_list(
@@ -263,7 +305,17 @@ impl Ui<'_> {
             self.toggle("Zoom out on leaving a building", "outdoorZoom");
             self.toggle("Fit the whole map at raid end", "zoomOnEnd");
         }
-        let note = if s["autoZoom"] == false {
+        if self.view.overview() {
+            self.single_button("Fit map now", Op::command("fit", json!([])));
+        }
+    }
+
+    /// What the zoom options do together.
+    fn zoom_state(&self) -> &'static str {
+        let s = &self.state["settings"];
+        let span = self.view.raid_span();
+        let raid = &self.state["raid"];
+        if s["autoZoom"] == false {
             "The map fits the window. Your marker moves and turns while the map stays still. You can zoom by hand."
         } else if s["zoomOnEnd"] == true
             && num(&raid["endT"]) > 0.
@@ -282,10 +334,6 @@ impl Ui<'_> {
             "Already close indoors. Turn off zoom at raid start to see the whole map outside and fit each building."
         } else {
             "A building fits the window when you enter it. Turn off zoom at raid start to see the whole map outside."
-        };
-        self.note(note, MUTED);
-        if self.view.overview() {
-            self.single_button("Fit map now", Op::command("fit", json!([])));
         }
     }
 
@@ -326,7 +374,7 @@ impl Ui<'_> {
     }
 
     fn map_settings(&mut self) {
-        if self.group("Markers", true) {
+        if self.group("Markers", true, &[]) {
             self.toggle("Transits to other maps", "show.transits");
             self.toggle("PMC spawns", "show.spawns");
             self.setting_list(
@@ -346,7 +394,10 @@ impl Ui<'_> {
             self.pack_status();
             self.toggle("My trail", "show.trail");
         }
-        if self.group("Exits", false) {
+        if self.group("Exits", false, &[
+            "The minimap checks your character in the game logs. Correct it under Quests › Exits. As a PMC, take a screenshot in the first 20 seconds to identify your spawn. If the side is unclear, all sides stay visible. Click the side at the bottom of the map to change it.",
+            "Scav exits are possibilities until you read this raid’s list. The game shows it when the raid starts and when you press its exit key (O twice by default). Automatic screenshots capture it; otherwise take one while the list is visible. A complete list overrides estimates and saved numbers. Hollow markers indicate extra requirements or uncertain availability.",
+        ]) {
             self.toggle("PMC exits", "show.pmc");
             self.toggle("Scav exits", "show.scav");
             self.toggle("Shared and co-op exits", "show.shared");
@@ -358,10 +409,8 @@ impl Ui<'_> {
                 "show.exitsUnlisted",
             );
             self.toggle("List unnumbered exits at the bottom", "exitList");
-            self.note("The minimap checks your character in the game logs. Correct it under Quests › Exits. As a PMC, take a screenshot in the first 20 seconds to identify your spawn. If the side is unclear, all sides stay visible. Click the side in the bottom line to change it.", MUTED);
-            self.note("Scav exits are possibilities until you read this raid’s list. The game shows it when the raid starts and when you press its exit key (O twice by default). Automatic screenshots capture it; otherwise take one while the list is visible. A complete list overrides estimates and saved numbers. Hollow markers indicate extra requirements or uncertain availability.", MUTED);
         }
-        if self.group("Quests & route", false) {
+        if self.group("Quests & route", false, &[]) {
             self.toggle("Check off quest requirements automatically", "autoQuests");
             self.toggle("Show the route and numbered stops", "show.route");
             self.toggle("Edge arrows to quest places", "show.edges");
@@ -381,10 +430,10 @@ impl Ui<'_> {
     }
 
     fn appearance(&mut self) {
-        if self.group("Window", true) {
+        if self.group("Window", true, &[]) {
             self.window_settings();
         }
-        if self.group("Appearance", true) {
+        if self.group("Appearance", true, &[]) {
             self.setting_list(
                 "Map style",
                 "style",
@@ -397,19 +446,18 @@ impl Ui<'_> {
             );
             self.toggle("Raid clock", "show.clock");
         }
-        if self.group("Labels", false) {
+        if self.group("Labels", false, &["Exit numbers show once this raid's exit list was read or you set them under Quests › Exits. Until then exits show their name."]) {
             self.toggle("Exit labels", "show.extractLabels");
             self.setting_list(
                 "Show exits by",
                 "exitLabel",
                 &[("number", "Number (EX2)"), ("name", "Name")],
             );
-            self.note("Numbers show once this raid's exit list was read or you set them under Quests › Exits. Until then exits show their name.", MUTED);
             self.toggle("Quest names", "show.questLabels");
             self.toggle("Place names", "show.labels");
             self.toggle("Place names only when zoomed in", "placeZoom");
         }
-        if self.group("Hotkeys", false) {
+        if self.group("Hotkeys", false, &[]) {
             self.toggle("Show keys while locked", "show.keys");
             self.hotkeys();
         }
@@ -420,7 +468,7 @@ impl Ui<'_> {
         let status = &self.state["status"];
         self.opacity();
         self.toggle("Always on top", "alwaysOnTop");
-        self.toggle("Hide bars when locked", "compact");
+        self.toggle("Hide status when locked", "compact");
         if status["softwareRendering"] == true {
             self.note("Hardware rendering is unavailable. Using the CPU.", MUTED);
         }
@@ -455,14 +503,14 @@ impl Ui<'_> {
             let r = self.labeled_field(label, width);
             self.panel(
                 r,
-                5.,
+                CORNER,
                 RAISE,
                 if capture {
-                    ACCENT
+                    ON
                 } else if failed {
                     BAD
                 } else {
-                    LINE
+                    RAISE
                 },
             );
             self.center(
@@ -491,7 +539,7 @@ impl Ui<'_> {
     fn advanced(&mut self) {
         let status = &self.state["status"];
         let paths = &status["paths"];
-        if self.group("Game logs", false) {
+        if self.group("Game logs", false, &[]) {
             self.path_row(text(&paths["logs"]), "Game folder not found");
             if paths["logsOk"] == true {
                 self.note(
@@ -506,7 +554,7 @@ impl Ui<'_> {
                 ("Change folder", Op::command("chooseDir", json!(["logs"]))),
             );
         }
-        if self.group("Screenshots", false) {
+        if self.group("Screenshots", false, &[]) {
             self.path_row(text(&paths["screens"]), "Not set");
             let screens_ok = paths["screensOk"] == true;
             self.note(
@@ -527,13 +575,20 @@ impl Ui<'_> {
                 "trashScreenshots",
             );
         }
-        if self.group("Facing & movement", false) {
+        if self.group("Facing & movement", false, &[
+            "Each screenshot fixes your facing. Between shots the arrow follows horizontal mouse movement. Screenshots calibrate how far each step turns you. The game turns half as far while sprinting and slightly less than half while aiming. A magnifying scope or an interrupted sprint can cause drift until the next shot.",
+            "Movement uses time spent going forward, back, left, right, sprinting, crouching, prone, walking slowly, jumping and aiming. The dashed ring uses recent errors. The actual position was inside roughly three times out of four. Corrections over 25° or outside the ring appear below with their time and likely cause.",
+            "The minimap listens for mouse movement. With the game in front, it also follows the nine movement keys, aim and the drop backpack key if enabled. If aiming switches with each click, it follows the keys for reloading, weapons, grenades and quick slots too, because they end it. No other keys are tracked for movement. In two recorded raids, waiting for drift matched the accuracy of a shot every 10 s with 11–39% fewer shots. A minute without a shot typically means a 20 m error. If you tap to sprint, a tap the game ignores can swap walking and sprinting until the next screenshot. Holding a key to sprint avoids this.",
+        ]) {
             self.tracking();
         }
-        if self.group("Turn speed", false) {
+        if self.group("Turn speed", false, &[
+            "100% is the speed measured from your screenshots. If the arrow turns further than you did, lower it. If it falls short, raise it. The arrow moves as you change it. Normal also covers crouching and sprinting. Prone follows Normal until you set it. While Normal is set by you, measuring is paused.",
+            "While you aim, the speed of your stance is multiplied by the aiming one. With Prone at 50% and Aiming at 40% you turn at 20%. Automatic uses the sensitivities in the game’s settings. A magnifying scope may need less.",
+        ]) {
             self.turn_speeds();
         }
-        if self.group("Local walls", false) {
+        if self.group("Local walls", false, &["Walls and other large obstacles stop your marker. It slides along them and looks for a way round, such as a doorway. If there is none, it waits there until the next screenshot. Small objects and doors are ignored."]) {
             self.toggle("Use local walls to guide my marker", "liveGeometry");
             self.toggle(
                 "Draw the walls that stop my marker, within 16 m of my last fix",
@@ -550,15 +605,13 @@ impl Ui<'_> {
             self.floor_plan_status();
             self.geometry_status();
             self.dir_pair("geometry", "Auto");
-            self.note("Walls and other large obstacles stop your marker. It slides along them and looks for a way round, such as a doorway. If there is none, it waits there until the next screenshot. Small objects and doors are ignored.", MUTED);
         }
-        if self.group("Automatic screenshots", false) {
+        if self.group("Automatic screenshots", false, &["Extra pictures don't wait for the time you set. They also come when your marker is stuck at a wall or your direction is unclear, and indoors on stairs or after a jump. At most one every 4 s and 8 a minute, and none while you aim or shoot. More pictures mean more simulated key presses."]) {
             self.automatic_screenshots();
         }
-        if self.group("Data", false) {
+        if self.group("Data", false, &["Maps, exits, quests, PMC starts and boss spawns come from tarkov.dev. Updates run every six hours between raids. Saved data works offline. Boss markers show possible spawns for the selected mode. Your position comes from screenshot filenames and game logs."]) {
             self.data_status();
             self.path_row(text(&status["storage"]), "Not set");
-            self.note("Maps, exits, quests, PMC starts and boss spawns come from tarkov.dev. Updates run every six hours between raids. Saved data works offline. Boss markers show possible spawns for the selected mode. Your position comes from screenshot filenames and game logs.", MUTED);
         }
     }
 
@@ -583,11 +636,6 @@ impl Ui<'_> {
         );
         self.motion_status();
         self.corrections();
-        if self.group("How tracking works", false) {
-            self.note("Each screenshot fixes your facing. Between shots the arrow follows horizontal mouse movement. Screenshots calibrate how far each step turns you. The game turns half as far while sprinting and slightly less than half while aiming. A magnifying scope or an interrupted sprint can cause drift until the next shot.", MUTED);
-            self.note("Movement uses time spent going forward, back, left, right, sprinting, crouching, prone, walking slowly, jumping and aiming. The dashed ring uses recent errors. The actual position was inside roughly three times out of four. Corrections over 25° or outside the ring appear above with their time and likely cause.", MUTED);
-            self.note("The minimap listens for mouse movement. With the game in front, it also follows the nine movement keys, aim and the drop backpack key if enabled. If aiming switches with each click, it follows the keys for reloading, weapons, grenades and quick slots too, because they end it. No other keys are tracked for movement. In two recorded raids, waiting for drift matched the accuracy of a shot every 10 s with 11–39% fewer shots. A minute without a shot typically means a 20 m error. If you tap to sprint, a tap the game ignores can swap walking and sprinting until the next screenshot. Holding a key to sprint avoids this.", MUTED);
-        }
     }
 
     fn automatic_screenshots(&mut self) {
@@ -642,8 +690,6 @@ impl Ui<'_> {
                 self.forced_status();
                 if self.state["settings"]["liveMove"] == false {
                     self.note("Turn on moving your marker with the movement keys. Without it the minimap can't tell how far off your marker is.", AMBER);
-                } else {
-                    self.note("Extra pictures don't wait for the time above. They also come when your marker is stuck at a wall or your direction is unclear, and indoors on stairs or after a jump. At most one every 4 s and 8 a minute, and none while you aim or shoot. More pictures mean more simulated key presses.", MUTED);
                 }
             }
             self.toggle(
@@ -671,8 +717,8 @@ impl Ui<'_> {
         let track = width - 12.;
         let fill = track * (value - 30) as f64 / 70.;
         self.block(box_at(left, y - 2., track, 4.), 2., LINE);
-        self.block(box_at(left, y - 2., fill, 4.), 2., ACCENT);
-        self.marker(Point::new(left + fill, y), 5.5, ACCENT);
+        self.block(box_at(left, y - 2., fill, 4.), 2., ON);
+        self.marker(Point::new(left + fill, y), 5.5, ON);
         self.hit(slider, "Opacity", Op::Opacity(value));
         self.center(
             box_at(row.x1 - 39., row.y0, 39., row.height()),
@@ -726,12 +772,12 @@ impl Ui<'_> {
     ) {
         let active = disabled.is_none();
         let x = self.x + if dot.is_some() { 16. } else { 0. };
-        let w = self.right - x - 42.;
+        let w = self.right - x - 44.;
         let lines = self.wrap(label, w, NORMAL);
         let h = lines.len() as f64 * LINE_H;
-        let r = self.row((h + 8.).max(28.));
+        let r = self.row((h + 12.).max(31.));
         if active && self.hovered(r) {
-            self.block(r, 4., CHROME);
+            self.block(r, CORNER, CARD);
         }
         if let Some(color) = dot {
             let p = Point::new(r.x0 + 6., r.center().y);
@@ -749,7 +795,7 @@ impl Ui<'_> {
             NORMAL,
             if active { TEXT } else { MUTED },
         );
-        self.switch(Point::new(r.x1 - 16., r.center().y), on, active);
+        self.switch(Point::new(r.x1 - 18., r.center().y), on, active);
         if let Some(reason) = disabled {
             self.tip(r, reason);
         } else {
@@ -780,7 +826,7 @@ impl Ui<'_> {
         }
         let lines = self.wrap(label, w, NORMAL);
         let h = lines.len() as f64 * LINE_H;
-        let r = self.row(h.max(25.) + 5.);
+        let r = self.row(h.max(25.) + 6.);
         self.lines(r.x0, r.center().y - h / 2., w, &lines, NORMAL, TEXT);
         box_at(r.x1 - width, r.center().y - 12.5, width, 25.)
     }
@@ -791,7 +837,7 @@ impl Ui<'_> {
         if let Some(op) = action {
             self.button(r, button, op);
         } else {
-            self.panel(r, 5., CHROME, LINE);
+            self.panel(r, CORNER, CARD, LINE);
             self.center(r, button, BOLD, MUTED);
         }
     }
@@ -836,7 +882,7 @@ impl Ui<'_> {
             SMALL,
         );
         let r = self.row(lines.len() as f64 * LINE_H + 8.);
-        self.block(r, 5., RAISE);
+        self.block(r, CORNER, RAISE);
         self.lines(r.x0 + 7., r.y0 + 4., r.width() - 14., &lines, SMALL, MUTED);
         if !path.is_empty() {
             self.hit(r, "Copy path", Op::Run(Action::Copy(path.into())));

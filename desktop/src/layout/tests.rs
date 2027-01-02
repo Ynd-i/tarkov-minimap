@@ -1,4 +1,5 @@
-use super::paint::{BAD, ME, PMC, QUEST, SCAV};
+use super::controls::Part;
+use super::paint::{BAD, ME, PMC, QUEST, SCAV, TEXT};
 use super::*;
 use serde_json::json;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -56,6 +57,7 @@ fn marker<'a>(f: &'a Frame, id: &str) -> &'a Marker {
 fn text_shown(f: &Frame, wanted: &str) -> bool {
     f.paint
         .iter()
+        .chain(&f.tooltip)
         .any(|p| matches!(p,Paint::Text {text,..} if text==wanted))
 }
 
@@ -1337,7 +1339,8 @@ fn unnumbered_exit_strip_prefers_unconditional_nearest_and_adapts_to_space() {
     s["settings"]["exitBox"] = json!(true);
     let mut v = view(&s, 240., 190.);
     let f = frame(&mut v, NOW);
-    assert_eq!(f.hud.inset_bottom, 43.);
+    // The status takes 34 px below the strip in a small window.
+    assert_eq!(f.hud.inset_bottom, 50.);
     assert_eq!(f.hud.exit_strip, ["Gate 3 30 m", "Gate 0 50 m"]);
     assert!(f.hud.exit_list.is_empty());
     assert!(v.frame(NOW, true, None, measure).hud.exit_strip.is_empty());
@@ -1389,12 +1392,12 @@ fn clock_and_position_fix_obey_boundary_times_and_compact_lock() {
         assert_eq!(f.hud.fix, fix);
     }
     for (sec, clock, color) in [
-        (300, "10:00", 0xffdfe7e4),
+        (300, "10:00", TEXT),
         (301, "9:59", QUEST),
         (600, "5:00", QUEST),
         (601, "4:59", 0xffff6b5e),
         (959, "0:00", 0xffff6b5e),
-        (960, "", 0xffdfe7e4),
+        (960, "", TEXT),
     ] {
         let f = frame(&mut v, NOW + sec * 1000);
         assert_eq!(f.hud.clock, clock);
@@ -1839,8 +1842,6 @@ fn marker_actions_hover_and_spawn_expiry_are_in_map_coordinates() {
         assert_eq!(hit.action, action);
         assert!(hit.detail.contains(detail));
     }
-    let floor = f.hits.iter().find(|h| h.action == Action::Floor).unwrap();
-    assert_eq!(f.hit(floor.rect.center()).unwrap().action, Action::Floor);
     let point = marker(&f, "q:t:a:0").center;
     let tooltip = v.frame(NOW, false, Some(point), measure);
     assert!(text_shown(&tooltip, "Visit the cache · 25 m"));
@@ -2127,6 +2128,7 @@ fn compact_icons_keep_glyphs_readable_click_targets_large_and_world_rings_to_sca
     s["bundle"]["extracts"] = json!([exit("a", "Gate", -80., 5.)]);
     s["raid"]["numbers"] = json!({"a":1});
     s["friends"] = json!([peer("f", "Kai", -35., -42.)]);
+    s["settings"]["locked"] = json!(true);
     let mut v = view(&s, 240., 190.);
     v.toggle_pin("a");
     let f = frame(&mut v, NOW);
@@ -2800,4 +2802,258 @@ fn a_hint_stays_above_the_keys_and_the_map_above_both() {
     assert_eq!(hint.y1, size.y - 16.);
     assert_eq!(hint.y0, f.camera.unwrap().height);
     assert!(!key_line(&f, size).is_empty());
+}
+
+/// Windows from the smallest to one on a second screen.
+const WINDOWS: [Point; 6] = [
+    Point::new(240., 240.),
+    Point::new(299., 240.),
+    Point::new(340., 372.),
+    Point::new(500., 300.),
+    Point::new(760., 420.),
+    Point::new(1400., 900.),
+];
+
+fn control(f: &Frame, wanted: Control) -> Option<&Part> {
+    f.hud.controls.parts.iter().find(|p| p.control == wanted)
+}
+
+fn busy_state() -> Value {
+    let mut s = quest_state();
+    s["bundle"]["name"] = json!("Streets of Tarkov");
+    s["raid"]["zone"] = json!("Warehouse 17 and harbour");
+    s["raid"]["by"] = json!("near");
+    s["player"]["y"] = json!(4);
+    s["player"]["t"] = json!(NOW - 960_000);
+    s["friends"] = json!([peer("b", "Ann", 20., 20.), peer("a", "Ana", 40., 40.)]);
+    s
+}
+
+#[test]
+fn controls_keep_apart_inside_every_window() {
+    for size in WINDOWS {
+        for raid in [false, true] {
+            for party in [false, true] {
+                let mut s = busy_state();
+                s["status"]["party"]["on"] = json!(party);
+                if !raid {
+                    s["raid"] = Value::Null;
+                }
+                let f = frame(&mut view(&s, size.x, size.y), NOW);
+                let c = &f.hud.controls;
+                for (i, g) in c.groups.iter().enumerate() {
+                    assert!(
+                        g.x0 >= 6. && g.y0 >= 6. && g.x1 <= size.x - 6. && g.y1 <= size.y - 6.,
+                        "{g:?} at {size:?}"
+                    );
+                    assert!(!c.groups[..i].iter().any(|b| b.overlaps(*g)), "{size:?}");
+                }
+                for (i, p) in c.parts.iter().enumerate() {
+                    let r = p.rect;
+                    for b in &c.parts[..i] {
+                        let apart = !b.rect.expand(-0.001).overlaps(r);
+                        assert!(apart, "{p:?} over {b:?} at {size:?}");
+                    }
+                    let inside = |g: &Rect| {
+                        r.x0 >= g.x0 && r.x1 <= g.x1 + 0.001 && r.y0 >= g.y0 && r.y1 <= g.y1
+                    };
+                    assert!(
+                        p.control == Control::Handle || c.groups.iter().any(inside),
+                        "{p:?} at {size:?}"
+                    );
+                }
+                // Whatever the names are, these stay within reach.
+                for wanted in [
+                    Control::Map,
+                    Control::Settings,
+                    Control::Follow,
+                    Control::Age,
+                ] {
+                    assert!(control(&f, wanted).is_some(), "{wanted:?} at {size:?}");
+                }
+                assert_eq!(control(&f, Control::Clock).is_some(), raid);
+                assert!(control(&f, Control::Handle).unwrap().rect.width() >= 27.9);
+                assert!(f.hud.raid_info.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_status_shortens_the_side_before_it_drops_the_floor_and_the_friends() {
+    let mut s = busy_state();
+    let status = |s: &Value, w: f64| {
+        let f = frame(&mut view(s, w, 420.), NOW);
+        let text = |c| control(&f, c).map_or("-".to_owned(), |p| p.text.clone());
+        [
+            Control::Floor,
+            Control::Side,
+            Control::Friends,
+            Control::Age,
+        ]
+        .map(text)
+    };
+    let [floor, side, friends, age] = status(&s, 1400.);
+    assert_eq!(floor, "Second");
+    assert_eq!(side, "PvP · PMC · Warehouse 17 and harbour (likely)");
+    assert_eq!((friends.as_str(), age.as_str()), ("2 friends", "16m ago"));
+    let [floor, side, friends, age] = status(&s, 340.);
+    assert_eq!(floor, "Second");
+    assert!(side.starts_with("PMC") && side.ends_with('…'), "{side}");
+    assert_eq!((friends.as_str(), age.as_str()), ("2 friends", "16m"));
+    let [floor, side, friends, age] = status(&s, 240.);
+    assert!(
+        floor == "Second" && side.starts_with("PMC"),
+        "{floor} {side}"
+    );
+    assert_eq!((friends.as_str(), age.as_str()), ("-", "16m"));
+    s["raid"] = Value::Null;
+    assert_eq!(status(&s, 340.)[1], "PvP");
+}
+
+#[test]
+fn texts_markers_and_arrows_stay_clear_of_the_controls() {
+    for size in WINDOWS {
+        let mut s = crowded();
+        s["settings"]["locked"] = json!(false);
+        let f = frame(&mut view(&s, size.x, size.y), NOW);
+        for m in &f.markers {
+            for b in m.label.iter().chain(&m.edge) {
+                assert!(
+                    !f.hud.panels.iter().any(|p| p.overlaps(*b)),
+                    "{} {b:?} at {size:?}",
+                    m.id
+                );
+            }
+        }
+        // The hint, the arrival card and the strip with exits share the map with them.
+        let mut hint = state();
+        hint["player"] = Value::Null;
+        let mut card = quest_state();
+        card["route"] =
+            json!({"key":"customs","live":true,"quests":[{"id":"t","in":true}],"stops":[]});
+        for (s, shown) in [(hint, "hint"), (card, "card")] {
+            let f = frame(&mut view(&s, size.x, size.y), NOW);
+            assert_eq!(f.hud.hint.is_empty(), shown == "card");
+            assert_eq!(f.hud.card.is_empty(), shown == "hint");
+            for (i, p) in f.hud.panels.iter().enumerate() {
+                assert!(p.x0 >= 0. && p.x1 <= size.x && p.y0 >= 0. && p.y1 <= size.y);
+                assert!(
+                    !f.hud.panels[..i].iter().any(|b| b.overlaps(*p)),
+                    "{:?} at {size:?}",
+                    f.hud.panels
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_panel_hides_the_controls_under_it_and_leaves_the_rest() {
+    let s = busy_state();
+    let mut v = view(&s, 340., 372.);
+    v.set_cover(Some(Rect::new(0., 0., 340., 372.)));
+    let f = v.frame(NOW, true, None, measure);
+    assert!(f.hud.controls.parts.is_empty() && f.hud.controls.groups.is_empty());
+    v.set_cover(None);
+    assert!(control(&frame(&mut v, NOW), Control::Lock).is_some());
+
+    let beside = Rect::new(542., 8., 892., 592.);
+    let mut v = view(&s, 900., 600.);
+    v.set_cover(Some(beside));
+    let f = frame(&mut v, NOW);
+    assert!(f
+        .hud
+        .controls
+        .parts
+        .iter()
+        .all(|p| !p.rect.overlaps(beside)));
+    for (wanted, shown) in [
+        (Control::Map, true),
+        (Control::Handle, true),
+        (Control::Floor, true),
+        (Control::Lock, false),
+        (Control::Settings, false),
+        (Control::Follow, false),
+    ] {
+        assert_eq!(control(&f, wanted).is_some(), shown, "{wanted:?}");
+    }
+    for m in &f.markers {
+        for b in m.label.iter().chain(&m.edge) {
+            assert!(!beside.overlaps(*b), "{} {b:?}", m.id);
+        }
+    }
+}
+
+#[test]
+fn a_marker_under_the_controls_neither_answers_nor_explains_itself() {
+    let mut s = state();
+    s["settings"]["follow"] = json!(false);
+    s["bundle"]["bosses"] = json!([{"x":0,"z":0,"boss":"Boss","who":[{"chance":30}]}]);
+    let mut v = view(&s, 340., 372.);
+    let f = frame(&mut v, NOW);
+    let boss = marker(&f, "boss:0").center;
+    assert!(f.hit(boss).is_some());
+    let button = control(&f, Control::Settings).unwrap().rect.center();
+    let handle = control(&f, Control::Handle).unwrap().rect.center();
+    for target in [button, handle] {
+        let at = marker(&frame(&mut v, NOW), "boss:0").center;
+        v.pan_start(at);
+        v.pan_to(target, NOW);
+        v.pan_end();
+        let f = v.frame(NOW, false, Some(target), measure);
+        let boss = marker(&f, "boss:0").center;
+        assert!(boss.distance(target) < 1., "{boss:?} {target:?}");
+        assert!(f.hits.iter().any(|h| h.rect.contains(target)));
+        assert!(f.hit(target).is_none() && f.tooltip.is_empty());
+    }
+}
+
+#[test]
+fn corners_bend_as_a_squircle_and_cut_off_as_much_as_a_circle() {
+    let rect = Rect::new(10., 20., 90., 52.);
+    let radius = 8.;
+    let points = squircle(rect, radius).unwrap();
+    // More would leave the cache of the renderer.
+    assert_eq!(points.len(), 40);
+    for p in &points {
+        assert!(rect.expand(1e-9).contains(*p));
+        for q in [
+            Point::new(rect.x0 + rect.x1 - p.x, p.y),
+            Point::new(p.x, rect.y0 + rect.y1 - p.y),
+        ] {
+            assert!(points.iter().any(|r| r.distance(q) < 1e-9), "{q:?}");
+        }
+    }
+    // It never turns back, so that the outline has no kinks.
+    for i in 0..points.len() {
+        let [a, b, c] = [0, 1, 2].map(|n| points[(i + n) % points.len()]);
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        assert!(cross > -1e-9, "{a:?} {b:?} {c:?}");
+    }
+    let corner = Point::new(rect.x1, rect.y0);
+    let nearest = |points: &[Point]| {
+        points
+            .windows(2)
+            .map(|w| Point::new((w[0].x + w[1].x) / 2., (w[0].y + w[1].y) / 2.))
+            .map(|p| p.distance(corner))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let circle = radius * (2_f64.sqrt() - 1.);
+    assert!((nearest(&points) - circle).abs() < 0.15);
+    // The bend starts sooner than that of the circle.
+    let start = points.iter().filter(|p| p.y == rect.y0).map(|p| p.x);
+    close(start.fold(0., f64::max), rect.x1 - 1.84 * radius);
+
+    // The sides of a full one meet in their middle.
+    let button = Rect::new(0., 0., 28., 28.);
+    let full = squircle(button, full_corner(28.)).unwrap();
+    assert!(full.iter().any(|p| p.distance(Point::new(14., 0.)) < 1e-9));
+    for (shape, radius) in [
+        (button, 0.),
+        (button, 14.),
+        (Rect::new(0., 0., 32., 18.), 9.),
+    ] {
+        assert!(squircle(shape, radius).is_none());
+    }
 }

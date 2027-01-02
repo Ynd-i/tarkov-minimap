@@ -1,12 +1,10 @@
 //! Device independent paint list. The background and all primitives use the
 //! same viewport origin. Colors are straight-alpha ARGB and lengths are DIPs.
+pub(super) use super::theme::{EDGE, GLASS, MUTED, TEXT};
 use super::{Camera, Hud, Point, Rect};
 use serde::Serialize;
 
 pub type Color = u32;
-pub(super) const TEXT: Color = 0xffe4ece9;
-pub(super) const MUTED: Color = 0xff8fa29d;
-pub(super) const ACCENT: Color = 0xff46d3c8;
 pub(super) const QUEST: Color = 0xffffd23f;
 pub(super) const TRACKED: Color = 0xfffff3b8;
 pub(super) const PMC: Color = 0xff5fe08a;
@@ -93,6 +91,12 @@ impl Stroke {
         }
     }
 
+    /// Round ends and corners, for icons. Only a dash has them, so take one that
+    /// never ends.
+    pub const fn round(color: Color, width: f64) -> Self {
+        Self::dashed(color, width, 1000., 0.)
+    }
+
     pub const fn dashed(color: Color, width: f64, on: f64, off: f64) -> Self {
         Self {
             color,
@@ -110,6 +114,7 @@ pub enum Paint {
         fill: Option<Color>,
         stroke: Option<Stroke>,
     },
+    /// Drawn with the corners of a squircle.
     Rect {
         rect: Rect,
         radius: f64,
@@ -138,6 +143,45 @@ pub enum Paint {
         half_angle: f64,
         radius: f64,
     },
+}
+
+/// How far a squircle's corner reaches along the sides, in radii of a circle that
+/// cuts off as much of the corner.
+const REACH: f64 = 1.84;
+
+/// The radius with which the corners of a shape as high as this meet.
+pub fn full_corner(height: f64) -> f64 {
+    height / 2. / REACH
+}
+
+/// The outline of a rounded rectangle whose corners bend gently from the side
+/// into the curve, as |x|⁴ + |y|⁴ = 1 does, instead of starting a circle at once.
+/// None if it has sharp corners or is a pill or a circle, which stay as they are.
+pub fn squircle(rect: Rect, radius: f64) -> Option<Vec<Point>> {
+    // With four corners this still fits the cache of the renderer.
+    const STEPS: u32 = 9;
+    let short = rect.width().min(rect.height());
+    if radius <= 0. || radius > 0.45 * short {
+        return None;
+    }
+    let reach = (REACH * radius).min(short / 2.);
+    let mut points = Vec::with_capacity(4 * (STEPS as usize + 1));
+    for (x, y, dx, dy) in [
+        (rect.x1, rect.y0, -1., 1.),
+        (rect.x1, rect.y1, -1., -1.),
+        (rect.x0, rect.y1, 1., -1.),
+        (rect.x0, rect.y0, 1., 1.),
+    ] {
+        for i in 0..=STEPS {
+            // Every second corner runs from its upright side to the level one.
+            let i = if dx == dy { STEPS - i } else { i };
+            let turn = f64::from(i) * std::f64::consts::FRAC_PI_2 / f64::from(STEPS);
+            let (sin, cos) = turn.sin_cos();
+            let inset = |v: f64| reach * (1. - v.max(0.).sqrt());
+            points.push(Point::new(x + dx * inset(sin), y + dy * inset(cos)));
+        }
+    }
+    Some(points)
 }
 
 impl Paint {
@@ -193,7 +237,6 @@ pub enum Action {
     Done(String, Option<String>),
     Exit(String),
     Pack,
-    Floor,
     Info,
 }
 
@@ -260,6 +303,8 @@ impl Marker {
 pub struct Frame {
     pub camera: Option<Camera>,
     pub paint: Vec<Paint>,
+    /// What a marker says under the pointer, above the floating controls.
+    pub tooltip: Vec<Paint>,
     pub hits: Vec<Hit>,
     pub markers: Vec<Marker>,
     pub hud: Hud,
@@ -280,7 +325,11 @@ impl Frame {
         })
     }
 
+    /// A marker under the controls can't be reached.
     pub fn hit(&self, p: Point) -> Option<&Hit> {
+        if self.hud.controls.cover(p) {
+            return None;
+        }
         self.hits.iter().rev().find(|h| h.rect.contains(p))
     }
 }

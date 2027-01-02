@@ -1,6 +1,9 @@
-use super::chrome::Button;
 use super::*;
-use crate::{layout::Action as MapAction, panels::Action, tracking};
+use crate::{
+    layout::{Action as MapAction, Control},
+    panels::Action,
+    tracking,
+};
 
 impl App<'_> {
     pub(super) fn hotkeys(&mut self) {
@@ -317,26 +320,27 @@ impl App<'_> {
         self.notify(message, 3500);
     }
 
-    fn button(&mut self, button: Button) {
+    fn button(&mut self, button: Control) {
         let edits = self.panels.blur();
         self.actions(edits);
         match button {
-            Button::Map => self.panel(Panel::Map),
-            Button::Floor => self.panel(Panel::Floor),
-            Button::Quests => self.panel(Panel::Quests),
-            Button::Settings => self.panel(Panel::Settings),
-            Button::Follow | Button::Rotate if self.view.overview() => {}
-            Button::Follow => self.toggle("follow"),
-            Button::Rotate => self.toggle("rotate"),
-            Button::Lock => {
+            Control::Map => self.panel(Panel::Map),
+            Control::Floor => self.panel(Panel::Floor),
+            Control::Quests => self.panel(Panel::Quests),
+            Control::Settings => self.panel(Panel::Settings),
+            Control::Follow | Control::Rotate if self.view.overview() => {}
+            Control::Follow => self.toggle("follow"),
+            Control::Rotate => self.toggle("rotate"),
+            Control::Lock => {
                 if self.session.ui["status"]["hotkeys"]["lock"] != "ok" {
                     self.notify("Locked. Unlock from the tray icon.", 4000);
                 }
                 self.set("locked", true.into());
             }
-            Button::Hide => self.hide(),
-            Button::Close => self.quit = true,
-            Button::Side => self.command("exitSide", &json!([])),
+            Control::Hide => self.hide(),
+            Control::Close => self.quit = true,
+            Control::Side => self.command("exitSide", &json!([])),
+            _ => {}
         }
     }
 
@@ -407,7 +411,6 @@ impl App<'_> {
             (Some(MapAction::Pin(id, _)), false) => self.view.toggle_pin(&id),
             (Some(MapAction::Exit(id)), true) => self.command("exitNotMine", &json!([id])),
             (Some(MapAction::Pack), true) => self.command("packClear", &json!([])),
-            (Some(MapAction::Floor), false) => self.panel(Panel::Floor),
             _ => {}
         }
         self.redraw = true;
@@ -422,10 +425,14 @@ impl App<'_> {
     }
 
     pub(super) fn event(&mut self, event: Event, t: i64) {
-        let stage = self.stage();
-        let local = |p: Point| p.offset(-stage.x0, -stage.y0);
+        // Where the open panel is, and a point as it sees it.
+        let size = self.window.dimensions();
+        let area = self.panels.open().map(|p| p.area(size)).unwrap_or_default();
+        let local = |p: Point| p.offset(-area.x0, -area.y0);
         let locked = self.session.profile.settings["locked"] == true;
-        let settings_open = self.panels.open() == Some(Panel::Settings);
+        // Back to the button, for whoever closed the panel with a key.
+        let settings_open =
+            self.panels.open() == Some(Panel::Settings) && matches!(event, Event::Key(..));
         match event {
             Event::Quit => self.quit = true,
             Event::Show => self.show(true),
@@ -463,21 +470,28 @@ impl App<'_> {
                 if let Some(d) = self.display.as_mut() {
                     d.chrome.focus = None;
                 }
-                let panel = self.panels.open().is_some();
-                if let Some(b) = self
-                    .display
-                    .as_ref()
-                    .and_then(|d| d.chrome.hit(p))
-                    .filter(|&b| !panel || b != Button::Floor)
-                {
-                    self.button(b);
-                } else if self.panels.open().is_some() {
+                let button = self.display.as_ref().and_then(|d| d.chrome.hit(p));
+                if self.panels.contains(local(p)) {
                     self.pointer.panel_down = true;
                     let actions = self.panels.click(local(p));
                     self.actions(actions);
-                } else if stage.contains(p) {
-                    self.pointer.map_down = true;
-                    self.view.pan_start(local(p));
+                } else if let Some(b) = button {
+                    self.button(b);
+                } else if matches!(self.panels.open(), Some(Panel::Map | Panel::Floor)) {
+                    let actions = self.panels.close();
+                    self.actions(actions);
+                } else {
+                    let actions = self.panels.blur();
+                    self.actions(actions);
+                    // The space between the buttons does nothing.
+                    let covered = self
+                        .display
+                        .as_ref()
+                        .is_some_and(|d| d.frame.hud.controls.cover(p));
+                    if !covered {
+                        self.pointer.map_down = true;
+                        self.view.pan_start(p);
+                    }
                 }
             }
             Event::Up(p) => {
@@ -487,15 +501,13 @@ impl App<'_> {
                 }
                 if self.pointer.map_down {
                     self.pointer.map_down = false;
-                    if !self.view.pan_end() && stage.contains(p) {
-                        self.map_click(local(p), false);
+                    if !self.view.pan_end() {
+                        self.map_click(p, false);
                     }
                 }
                 self.redraw = true;
             }
-            Event::Right(p) if self.panels.open().is_none() && stage.contains(p) => {
-                self.map_click(local(p), true)
-            }
+            Event::Right(p) if !self.panels.contains(local(p)) => self.map_click(p, true),
             Event::Hover(p) => {
                 if self.pointer.at == p {
                     return;
@@ -503,7 +515,7 @@ impl App<'_> {
                 self.pointer.at = p;
                 self.pointer.since = t;
                 self.hover_shown = false;
-                if let Some(p) = p.map(local) {
+                if let Some(p) = p {
                     self.view.pointer_moved(p, t);
                     if self.pointer.map_down && self.view.pan_to(p, t) {
                         if let Some(follow) = self.view.take_follow_change() {
@@ -511,20 +523,18 @@ impl App<'_> {
                         }
                     }
                     if self.pointer.panel_down {
-                        let actions = self.panels.drag(p);
+                        let actions = self.panels.drag(local(p));
                         self.actions(actions);
                     }
                 }
                 self.redraw = true;
             }
             Event::Wheel(p, delta) => {
-                if self.panels.open().is_some() {
+                if self.panels.contains(local(p)) {
                     self.panels.wheel(delta / 3.);
-                } else if stage.contains(p) {
-                    if let Some(ppm) = self.view.wheel(delta, local(p), t) {
-                        self.session.remember_zoom(ppm);
-                        self.timers.zoom = Some(t + 400);
-                    }
+                } else if let Some(ppm) = self.view.wheel(delta, p, t) {
+                    self.session.remember_zoom(ppm);
+                    self.timers.zoom = Some(t + 400);
                 }
                 self.redraw = true;
             }
@@ -577,7 +587,7 @@ impl App<'_> {
         }
         if settings_open && self.panels.open().is_none() {
             if let Some(d) = self.display.as_mut() {
-                d.chrome.focus = Some(Button::Settings);
+                d.chrome.focus = Some(Control::Settings);
             }
         }
     }

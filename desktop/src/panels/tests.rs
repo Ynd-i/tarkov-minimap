@@ -206,25 +206,62 @@ fn menus_track_main_camera_follow_and_manual_modes() {
 }
 
 #[test]
-fn map_picker_overlays_the_current_panel_and_leaves_it_on_selection() {
+fn another_map_can_be_chosen_without_leaving_the_quests() {
+    let mut s = data();
+    let mut m = panel(Panel::Quests);
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("Follow the game (City)"));
+    click(&mut m, &s, "Map");
+    let popup = frame(&mut m, &s, ROOM);
+    assert!(!popup.overlay.is_empty() && popup.grip.is_none());
+    assert_eq!(
+        click(&mut m, &s, "Village"),
+        command("selectMap", json!(["b"]))
+    );
+    assert_eq!(m.open(), Some(Panel::Quests));
+    assert!(m.dropdown.is_none());
+    s["map"]["auto"] = json!(false);
+    s["map"]["key"] = json!("b");
+    s["map"]["detectedKey"] = Value::Null;
+    click(&mut m, &s, "Map");
+    assert_eq!(
+        click(&mut m, &s, "Follow the game (no raid yet)"),
+        command("selectMap", json!([null]))
+    );
+    m.toggle(Panel::Map);
+    assert_eq!(m.open(), Some(Panel::Map));
+}
+
+#[test]
+fn panels_leave_the_map_free_where_there_is_room() {
+    for (size, beside) in [
+        (Point::new(240., 240.), false),
+        (Point::new(340., 372.), false),
+        (Point::new(759., 900.), false),
+        (Point::new(760., 420.), true),
+        (Point::new(1400., 900.), true),
+    ] {
+        let window = Rect::new(0., 0., size.x, size.y);
+        for p in [Panel::Settings, Panel::Quests] {
+            let area = p.area(size);
+            assert_eq!(area != window, beside);
+            // The player stays in view in the middle of the map.
+            assert!(!beside || area.x0 > size.x / 2. + 15.);
+        }
+        for p in [Panel::Map, Panel::Floor] {
+            let area = p.area(size);
+            assert!(area.height() > 150. && area.y0 >= 0. && area.y1 <= size.y);
+        }
+    }
+}
+
+#[test]
+fn the_header_moves_the_window_between_the_tabs_and_the_cross() {
     let s = data();
-    for current in [Panel::Quests, Panel::Settings] {
-        let mut m = panel(current);
-        let page = labels(&frame(&mut m, &s, ROOM));
-        m.toggle(Panel::Map);
-        let popup = frame(&mut m, &s, ROOM);
-        assert!(labels(&popup).contains(&page));
-        assert!(!popup.overlay.is_empty());
-        assert_eq!(
-            click(&mut m, &s, "Village"),
-            command("selectMap", json!(["b"]))
-        );
-        assert_eq!(m.open(), Some(current));
-        assert!(m.dropdown.is_none());
-        m.toggle(Panel::Map);
-        frame(&mut m, &s, ROOM);
-        key(&mut m, "Escape");
-        assert_eq!(m.open(), None);
+    for p in [Panel::Settings, Panel::Quests] {
+        let f = frame(&mut panel(p), &s, Point::new(420., 372.));
+        let grip = f.grip.unwrap();
+        assert!(grip.width() > 20.);
+        assert!(!f.hits.iter().any(|h| h.rect.overlaps(grip)));
     }
 }
 
@@ -434,7 +471,6 @@ fn expanded_settings(s: &Value) -> Panels {
                 "Game logs",
                 "Screenshots",
                 "Facing & movement",
-                "How tracking works",
                 "Turn speed",
                 "Local walls",
                 "Automatic screenshots",
@@ -457,7 +493,7 @@ fn settings_tabs_keep_disclosures_reset_scroll_and_use_one_tab_stop() {
     let size = Point::new(340., 322.);
     let f = frame(&mut m, &s, size);
     assert_eq!(m.focus, Some(0));
-    assert_eq!(f.hit(Point::new(310., 86.)).unwrap().title, "Auto zoom");
+    hit(&f, "Auto zoom");
     key(&mut m, "Tab");
     assert!(matches!(m.controls[m.focus.unwrap()].op, Op::Close));
     m.key("Tab", false, false, true);
@@ -465,8 +501,7 @@ fn settings_tabs_keep_disclosures_reset_scroll_and_use_one_tab_stop() {
     key(&mut m, "ArrowLeft");
     assert_eq!(m.settings_tab, SettingsTab::Advanced);
     let f = frame(&mut m, &s, size);
-    let target = Point::new(120., 122.);
-    assert_eq!(f.hit(target).unwrap().title, "Facing & movement");
+    let target = hit(&f, "Facing & movement");
     assert!(!f.hits.iter().any(|h| h.title == "Choose folder"));
     m.click(target);
     frame(&mut m, &s, size);
@@ -489,7 +524,7 @@ fn settings_tabs_keep_disclosures_reset_scroll_and_use_one_tab_stop() {
     key(&mut m, "ArrowRight");
     let f = frame(&mut m, &s, size);
     assert_eq!(m.settings_tab, SettingsTab::Ui);
-    assert!(f.hits.iter().any(|h| h.title == "Hide bars when locked"));
+    assert!(f.hits.iter().any(|h| h.title == "Hide status when locked"));
     m.close();
     m.toggle(Panel::Settings);
     assert_eq!(m.focus, Some(SettingsTab::Ui as usize));
@@ -514,7 +549,9 @@ fn zoom_preferences_hide_inactive_options_and_restore_a_fitted_view() {
     ] {
         assert!(!has(&f, label));
     }
-    assert!(labels(&f).contains("Your marker moves and turns"));
+    assert!(!labels(&f).contains("Your marker moves and turns"));
+    click(&mut m, &s, "Explain Raid zoom");
+    assert!(labels(&frame(&mut m, &s, ROOM)).contains("Your marker moves and turns"));
     assert_eq!(click(&mut m, &s, "Fit map now"), command("fit", json!([])));
     assert!(m.open().is_none());
     m.toggle(Panel::Settings);
@@ -600,12 +637,15 @@ fn live_key_changes_cannot_activate_recycling_or_automatic_input_by_index() {
     frame(&mut m, &s, ROOM);
     let before = m.focus.unwrap();
 
-    // Removing the selector shifts the automatic input toggle onto the
-    // former index of its heading. Enter must still collapse the group.
+    // Removing the selector shifts the next control onto the former index
+    // of the heading. Enter must still collapse the group.
     s["status"]["autoShot"]["keys"] = json!(["F12"]);
     frame(&mut m, &s, ROOM);
     assert_eq!(m.focus, Some(before - 1));
-    assert!(matches!(m.controls[before].op, Op::Run(Action::Set(ref k, _)) if k == "autoShot"));
+    assert!(matches!(
+        m.controls[before].op,
+        Op::Help("Automatic screenshots")
+    ));
     assert!(key(&mut m, "Enter").is_empty());
     assert!(!m.toggled_groups.contains("Automatic screenshots"));
 
@@ -1927,4 +1967,46 @@ fn the_route_can_work_for_one_trader() {
         click(&mut m, &s, "All traders"),
         command("routeTrader", json!([""]))
     );
+}
+
+#[test]
+fn explanations_wait_behind_a_question_mark_but_warnings_do_not() {
+    let s = data();
+    let mut m = expanded_settings(&s);
+    for (tab, group, hidden, visible) in [
+        (
+            "Preferences",
+            "Friends",
+            "Look before you shoot",
+            "Relays see your internet address",
+        ),
+        ("Map", "Exits", "Hollow markers indicate", "PMC exits"),
+        (
+            "Advanced",
+            "Automatic screenshots",
+            "Extra pictures don't wait",
+            "forbid macros",
+        ),
+        (
+            "Advanced",
+            "Facing & movement",
+            "The dashed ring",
+            "Running",
+        ),
+    ] {
+        click(&mut m, &s, tab);
+        let body = labels(&frame(&mut m, &s, ROOM));
+        assert!(!body.contains(hidden) && body.contains(visible), "{group}");
+        click(&mut m, &s, &format!("Explain {group}"));
+        assert!(labels(&frame(&mut m, &s, ROOM)).contains(hidden), "{group}");
+        click(&mut m, &s, group);
+        let body = labels(&frame(&mut m, &s, ROOM));
+        assert!(!body.contains(hidden) && !body.contains(visible), "{group}");
+        click(&mut m, &s, group);
+        click(&mut m, &s, &format!("Explain {group}"));
+        assert!(
+            !labels(&frame(&mut m, &s, ROOM)).contains(hidden),
+            "{group}"
+        );
+    }
 }

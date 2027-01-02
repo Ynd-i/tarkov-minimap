@@ -194,11 +194,9 @@ impl Panels {
     }
 
     fn dismiss_dropdown(&mut self) {
-        if let Some(menu) = self.dropdown.take() {
+        if let Some(choices) = self.dropdown.take() {
             self.reset_focus();
-            if let Dropdown::Choices(choices) = menu {
-                self.restore_focus = Some(Op::Select(choices));
-            }
+            self.restore_focus = Some(Op::Select(choices));
             self.menu_scroll = 0.;
         }
     }
@@ -257,7 +255,7 @@ impl Panels {
                         Action::Command("navigate" | "windowAction" | "fit", _)
                     )
                     || (self.open == Some(Panel::Quests)
-                        && !matches!(self.dropdown, Some(Dropdown::Map))
+                        && self.dropdown.is_none()
                         && matches!(&action, Action::Command("selectMap", _)));
                 self.dismiss_dropdown();
                 if close {
@@ -272,10 +270,15 @@ impl Panels {
                     self.toggled_groups.insert(name);
                 }
             }
+            Op::Help(name) => {
+                if !self.explained.remove(name) {
+                    self.explained.insert(name);
+                }
+            }
             Op::Close => effects.extend(self.close()),
             Op::Select(choices) => {
                 let selected = choices.iter().position(|c| c.on);
-                self.dropdown = Some(Dropdown::Choices(choices));
+                self.dropdown = Some(choices);
                 self.reset_focus();
                 self.focus = selected;
                 self.menu_scroll = 0.;
@@ -330,6 +333,7 @@ impl Panels {
 
     /// Left button down. Continue drag events until capture is released.
     pub fn click(&mut self, p: Point) -> Vec<Action> {
+        self.keyboard = false;
         self.drag = None;
         if self.open.is_none() {
             return vec![];
@@ -458,6 +462,7 @@ impl Panels {
         if self.open.is_none() {
             return vec![];
         }
+        self.keyboard = true;
         if key == "Tab" && !ctrl && !alt {
             self.hotkey = None;
         }
@@ -480,7 +485,7 @@ impl Panels {
             if self.editor.take().is_some() {
                 return vec![];
             }
-            if matches!(self.dropdown, Some(Dropdown::Choices(_))) {
+            if self.dropdown.is_some() {
                 self.dismiss_dropdown();
                 return vec![];
             }

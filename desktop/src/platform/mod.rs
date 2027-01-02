@@ -17,7 +17,7 @@ mod window;
 use crate::{
     crash,
     imagery::{scene::TrayBuildings, tiles::Cache, Downloads},
-    layout::{MapView, Point, Rect},
+    layout::{MapView, Point},
     panels::{Panel, Panels},
     party::Party,
     profile,
@@ -270,14 +270,10 @@ impl<'a> App<'a> {
         Ok(app)
     }
 
-    fn stage(&self) -> Rect {
-        chrome::stage(self.window.dimensions(), &self.session.profile.settings)
-    }
-
     fn sync(&mut self) {
         let timer = timings::start(Step::Sync);
-        let size = self.stage();
-        self.view.resize(size.width(), size.height());
+        let size = self.window.dimensions();
+        self.view.resize(size.x, size.y);
         let reload = self.session.sync(self.panels.open() == Some(Panel::Quests));
         self.session.sync_view(&mut self.view, ticks());
         if reload || !self.view.watching_buildings() {

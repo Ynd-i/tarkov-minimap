@@ -1,7 +1,8 @@
 //! Portable map renderer. Sync shared application snapshots on content changes.
 //! Between them only motion, peer reports and the timer ticks need updating.
-//! A frame is in map-local DIPs. Translate once for the window's top bar.
+//! A frame is in the window's DIPs. The map lies under everything else.
 mod camera;
+mod controls;
 mod draw;
 mod geo;
 mod hud;
@@ -9,17 +10,21 @@ mod items;
 mod labels;
 mod paint;
 mod squad;
+pub(crate) mod theme;
 mod zoom;
 
 #[cfg(test)]
 mod tests;
 
 pub use camera::{Camera, BUILDING_EDGE};
+pub use controls::{roomy, Control, Controls, Sizes};
 pub use geo::{drawing_rect, Layers, Point, Projection, Rect};
 pub use hud::Hud;
 pub(crate) use hud::{screenshot_action, shot_error};
 pub use items::{exit_label, needs_short, Target};
-pub use paint::{Action, Color, Font, Frame, Hit, Kind, Marker, Paint, Stroke};
+pub use paint::{
+    full_corner, squircle, Action, Color, Font, Frame, Hit, Kind, Marker, Paint, Stroke,
+};
 pub(crate) use squad::friend_status;
 
 use camera::{Navigation, Player};
@@ -186,6 +191,8 @@ pub struct MapView {
     key: String,
     map: Option<Map>,
     size: Point,
+    /// The open panel, which can leave a part of the map free.
+    cover: Option<Rect>,
     hint_height: f64,
     opts: Options,
     nav: Navigation,
@@ -340,6 +347,22 @@ impl MapView {
             ""
         };
         self.squad.update(state, map, now);
+    }
+
+    pub fn set_cover(&mut self, panel: Option<Rect>) {
+        self.cover = panel;
+    }
+
+    /// A panel over the whole window hides the map and its controls.
+    fn covered(&self) -> bool {
+        self.cover.is_some_and(|r| r.x0 <= 0.)
+    }
+
+    /// How far the map reaches before a panel beside it.
+    fn open_width(&self) -> f64 {
+        self.cover
+            .filter(|r| r.x0 > 0.)
+            .map_or(self.size.x.max(1.), |r| r.x0)
     }
 
     pub fn set_reduced_motion(&mut self, reduced: bool) {

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+**A new look**
+
+- The bars above and below the map are gone. The map fills the whole window, and the buttons float in its
+  corners: the window at the top right, Quests and Settings below it, and centring and turning at the
+  bottom right. Floor, spawn side and the age of your last screenshot are at the bottom left.
+- Drag the small handle at the top to move the window.
+- Buttons, lists and panels are now grey and white, so a colour always means something on the map.
+- Their corners are squircles: they bend gently into the curve instead of starting a circle at once.
+- In a large window, such as on a second screen, the buttons are bigger, and Quests and Settings open beside
+  the map.
+- The settings have more room. Long explanations wait behind a **?** next to the heading.
+- While the Quests are open in a small window, choose another map at the top of **This map**.
+
 **A route for one trader**
 
 - Pick a trader at the top of **Quests > Route**. The maps are then ranked by the standing you gain with them,

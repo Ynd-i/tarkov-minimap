@@ -71,10 +71,10 @@ function Send-Action([int]$Id) {
 function Send-WindowKey([int]$Key) {
     if (![MinimapTest]::PostMessage($script:hwnd,0x100,[IntPtr]$Key,[IntPtr]::Zero)) {throw 'Could not send test key'}
 }
-function Get-FooterHit([int]$X,[int]$Inset) {
+function Get-Hit([int]$X,[int]$Y) {
     $point=New-Object MinimapTest+Point
     $point.x=$script:rect.left+$X
-    $point.y=$script:rect.bottom-$Inset
+    $point.y=$script:rect.top+$Y
     [MinimapTest]::Hit($script:hwnd,$point)
 }
 function Test-Swatch {
@@ -116,6 +116,8 @@ $settings=@{
     raidViewV=2;raidShow=$false;zoomOnStart=$true;indoorZoom=$false;liveFacing=$false;liveMove=$false
     autoShot=$false;autoShotKey='F12';trashScreenshots=$false;packMark=$false;startWithWindows=$false
     window=@{x=96;y=96;width=340;height=372};follow=$false
+    # The line with the keys would move the marker away from the centre.
+    show=@{keys=$false}
 }
 [IO.File]::WriteAllText("$root\data\settings.json",($settings|ConvertTo-Json -Depth 4),$utf8)
 $options=@('--offline','--no-focus',"--user-data=$root\data","--controls-dir=$root\controls","--logs-dir=$root\logs","--screens-dir=$root\screens")
@@ -179,16 +181,16 @@ try {
     Wait-Until { ((Get-Style) -band 0x08000020) -eq 0 } 'unlock'
     Wait-Until { [MinimapTest]::IsWindowVisible($hwnd) -and ((Get-Style) -band 0x40080) -eq 0x40000 } 'taskbar access while unlocked'
     if ([MinimapTest]::Hit($hwnd,$center) -ne 1 -or [MinimapTest]::WindowFromPoint($center) -ne $hwnd) {throw 'Unlocked hit failed'}
-    Wait-Until { (Get-FooterHit 12 10) -eq 2 } 'draggable footer'
-    if ((Get-FooterHit 50 10) -ne 1) {throw 'Spawn side must be clickable'}
-    if ((Get-FooterHit 12 2) -ne 15 -or (Get-FooterHit 338 2) -ne 17) {throw 'Bottom resize zones unavailable'}
+    Wait-Until { (Get-Hit 196 12) -eq 2 } 'draggable handle'
+    if ((Get-Hit 120 352) -ne 1 -or (Get-Hit 318 87) -ne 1) {throw 'Spawn side and settings must be clickable'}
+    if ((Get-Hit 12 370) -ne 15 -or (Get-Hit 338 370) -ne 17) {throw 'Bottom resize zones unavailable'}
     $state=Get-Content -Raw -LiteralPath "$root\data\settings.json" | ConvertFrom-Json
     if (!$state.follow) {throw 'Synthetic raid did not restart follow mode'}
-    9,9,9,13 | ForEach-Object {Send-WindowKey $_}
+    9,9,9,9,9,9,9,9,13 | ForEach-Object {Send-WindowKey $_}
     Wait-Until { (Get-Content -Raw -LiteralPath "$root\data\settings.json" | ConvertFrom-Json).follow -eq $false } 'Tab to Follow and press Enter'
     Send-WindowKey 32
     Wait-Until { (Get-Content -Raw -LiteralPath "$root\data\settings.json" | ConvertFrom-Json).follow -eq $true } 'Space to enable Follow again'
-    Write-Output 'Footer drag and resize hit tests, spawn side, raid follow and keyboard activation passed'
+    Write-Output 'Handle drag and resize hit tests, spawn side, raid follow and keyboard activation passed'
     if (![MinimapTest]::MoveWindow($hwnd,125,155,400,310,$true)) {throw 'Resize failed'}
     Wait-Until {
         $saved=Get-Content -Raw -LiteralPath "$root\data\settings.json" | ConvertFrom-Json

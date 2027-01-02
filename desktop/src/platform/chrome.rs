@@ -1,43 +1,332 @@
-use crate::layout::{Font, Hud, Paint, Point, Rect, Stroke};
+//! Paints the controls that float over the map. The layout decides where they
+//! are. This finds the one under the pointer and says what it does.
+use crate::layout::{
+    full_corner, theme::*, Control, Controls, Font, Hud, Paint, Point, Rect, Sizes, Stroke,
+};
 use serde_json::Value;
-
-const MUTED: u32 = 0xff9bafaa;
-const TEXT: u32 = 0xffe4ece9;
-const ACTIVE: u32 = 0xff46d3c8;
-const BAR: u32 = 0xff101b1e;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Button {
-    Map,
-    Quests,
-    Follow,
-    Rotate,
-    Lock,
-    Settings,
-    Hide,
-    Close,
-    Floor,
-    Side,
-}
 
 #[derive(Default)]
 pub(super) struct Chrome {
-    pub grip: Rect,
-    buttons: Vec<(Rect, Button, String)>,
-    tips: Vec<(Rect, String)>,
-    pub focus: Option<Button>,
+    /// Where the window can be dragged.
+    pub grips: Vec<Rect>,
+    buttons: Vec<(Rect, Control)>,
+    tips: Vec<(Rect, Control, String)>,
+    pub focus: Option<Control>,
     pub paint: Vec<Paint>,
 }
 
-pub(super) fn stage(size: Point, settings: &Value) -> Rect {
-    let locked = settings["locked"] == true;
-    let compact = locked && settings["compact"] == true;
-    Rect::new(
-        0.,
-        if locked { 0. } else { 30. },
-        size.x,
-        size.y - if compact { 0. } else { 20. },
-    )
+/// What a control does, where it is and which one it is.
+pub(super) type Tip<'a> = (&'a str, Rect, Control);
+
+/// An icon on a grid of 24 units, drawn with one kind of line.
+fn icon(paint: &mut Vec<Paint>, control: Control, center: Point, size: f64, color: u32) {
+    let unit = size / 24.;
+    let at = |x: f64, y: f64| center.offset((x - 12.) * unit, (y - 12.) * unit);
+    let stroke = Stroke::round(color, 2.1 * unit);
+    let points = |list: &[(f64, f64)]| list.iter().map(|p| at(p.0, p.1)).collect::<Vec<_>>();
+    let line = |list: &[(f64, f64)]| Paint::line(points(list), stroke);
+    let circle = |r: f64, filled: bool| Paint::Circle {
+        center,
+        radius: r * unit,
+        fill: filled.then_some(color),
+        stroke: (!filled).then_some(stroke),
+    };
+    match control {
+        Control::Quests => {
+            for y in [5., 12., 19.] {
+                paint.push(line(&[(13., y), (21., y)]));
+            }
+            for y in [7., 17.] {
+                paint.push(line(&[(3., y), (5., y + 2.), (9., y - 2.)]));
+            }
+        }
+        Control::Settings => {
+            let teeth = (0..36)
+                .map(|i| {
+                    let turn = f64::from(i) * std::f64::consts::TAU / 36.;
+                    let r = 8.9 + 1.1 * (6. * turn).cos();
+                    at(12. + r * turn.sin(), 12. - r * turn.cos())
+                })
+                .collect();
+            paint.push(Paint::polygon(teeth, None, Some(stroke)));
+            paint.push(circle(3., false));
+        }
+        Control::Follow => {
+            paint.push(circle(7., false));
+            paint.push(circle(2.6, true));
+            for (dx, dy) in [(0., 1.), (1., 0.), (0., -1.), (-1., 0.)] {
+                paint.push(line(&[
+                    (12. + 7. * dx, 12. + 7. * dy),
+                    (12. + 10. * dx, 12. + 10. * dy),
+                ]));
+            }
+        }
+        Control::Rotate => paint.push(Paint::polygon(
+            points(&[(12., 2.), (19., 21.), (12., 17.), (5., 21.)]),
+            None,
+            Some(stroke),
+        )),
+        Control::Lock => {
+            paint.push(Paint::Rect {
+                rect: Rect::at(at(12., 16.), 16. * unit, 10. * unit),
+                radius: 2. * unit,
+                fill: None,
+                stroke: Some(stroke),
+            });
+            let mut bow = vec![(8., 11.)];
+            bow.extend((0..=8).map(|i| {
+                let (sin, cos) = (f64::from(i) * std::f64::consts::PI / 8.).sin_cos();
+                (12. - 4. * cos, 7. - 4. * sin)
+            }));
+            bow.push((16., 11.));
+            paint.push(line(&bow));
+        }
+        Control::Hide => paint.push(line(&[(5., 17.), (19., 17.)])),
+        Control::Close => {
+            paint.push(line(&[(6., 6.), (18., 18.)]));
+            paint.push(line(&[(18., 6.), (6., 18.)]));
+        }
+        Control::Floor => {
+            paint.push(Paint::polygon(
+                points(&[(12., 3.), (21., 7.5), (12., 12.), (3., 7.5)]),
+                None,
+                Some(stroke),
+            ));
+            for y in [12.2, 16.7] {
+                paint.push(line(&[(3., y), (12., y + 4.5), (21., y)]));
+            }
+        }
+        // The arrow of a list.
+        Control::Map | Control::Side => paint.push(line(&[(6., 9.), (12., 15.), (18., 9.)])),
+        Control::Clock | Control::Handle | Control::Friends | Control::Age => {}
+    }
+}
+
+impl Chrome {
+    pub fn tab(&mut self, back: bool) {
+        let n = self.buttons.len();
+        if n == 0 {
+            self.focus = None;
+            return;
+        }
+        let current = self.buttons.iter().position(|b| self.focus == Some(b.1));
+        let index = match (current, back) {
+            (None, true) => n - 1,
+            (None, false) => 0,
+            (Some(i), true) => (i + n - 1) % n,
+            (Some(i), false) => (i + 1) % n,
+        };
+        self.focus = Some(self.buttons[index].1);
+    }
+
+    pub fn hit(&self, p: Point) -> Option<Control> {
+        self.buttons.iter().find(|e| e.0.contains(p)).map(|e| e.1)
+    }
+
+    pub fn render(
+        &mut self,
+        ui: &Value,
+        hud: &Hud,
+        hover: Option<Point>,
+        mut measure: impl FnMut(&str, Font) -> f64,
+    ) {
+        self.paint.clear();
+        self.buttons.clear();
+        self.tips.clear();
+        self.grips.clear();
+        let Controls {
+            sizes,
+            groups,
+            parts,
+        } = &hud.controls;
+        let s = &ui["settings"];
+        let locked = s["locked"] == true;
+        for &group in groups {
+            let rect = group.expand(-0.5);
+            self.paint.push(Paint::Rect {
+                rect,
+                radius: full_corner(rect.width().min(rect.height())),
+                fill: Some(GLASS),
+                stroke: Some(Stroke::new(EDGE, 1.)),
+            });
+        }
+        for part in parts {
+            let (control, r) = (part.control, part.rect);
+            let corner = full_corner(r.height());
+            let middle = r.center().y;
+            let active = match control {
+                Control::Follow => s["follow"] == true,
+                Control::Rotate => s["rotate"] == true,
+                _ => false,
+            };
+            // The whole map has nothing to follow or to turn.
+            let idle = hud.overview && matches!(control, Control::Follow | Control::Rotate);
+            let button = !locked
+                && !idle
+                && match control {
+                    Control::Clock | Control::Handle | Control::Friends | Control::Age => false,
+                    Control::Side => hud.side_choice,
+                    _ => true,
+                };
+            let over = button && hover.is_some_and(|p| r.contains(p));
+            let status = matches!(
+                control,
+                Control::Floor | Control::Side | Control::Friends | Control::Age
+            );
+            if active && !idle {
+                self.paint.push(Paint::block(r, corner, ON));
+            } else if over {
+                let color = if control == Control::Close {
+                    0xffb3382c
+                } else {
+                    RAISE
+                };
+                let inside = if status { r.expand(-2.) } else { r };
+                let corner = full_corner(inside.height());
+                self.paint.push(Paint::block(inside, corner, color));
+            }
+            let ink = if idle {
+                0xff5d6163
+            } else if active {
+                INK
+            } else if over {
+                TEXT
+            } else {
+                MUTED
+            };
+            let mut text = |x: f64, font: Font, color: u32, paint: &mut Vec<Paint>| {
+                let rect = Rect::new(x, r.y0, x + measure(&part.text, font), r.y1);
+                paint.push(Paint::label(rect, &part.text, font, color, false));
+            };
+            let small = sizes.tight();
+            let paint = &mut self.paint;
+            let first = groups
+                .iter()
+                .any(|g| (g.x0 - r.x0).abs() < 1. && g.y1 == r.y1);
+            if status && !first {
+                let x = r.x0.round();
+                let split = Rect::new(x, r.y0 + 7., x + 1., r.y1 - 7.);
+                paint.push(Paint::block(split, 0., 0x3dffffff));
+            }
+            match control {
+                Control::Map => {
+                    text(
+                        r.x0 + if small { 7. } else { 10. },
+                        sizes.title(),
+                        TEXT,
+                        paint,
+                    );
+                    let x = r.x1 - if small { 11. } else { 14. };
+                    icon(paint, control, Point::new(x, middle), 14., ink);
+                }
+                Control::Clock => text(r.x0 + 4., sizes.title(), hud.clock_color, paint),
+                Control::Handle => {
+                    if let Some(bar) = hud.controls.bar() {
+                        paint.push(Paint::block(bar, 5., GLASS));
+                        paint.push(Paint::block(bar.expand(-3.5), 1.5, MUTED));
+                    }
+                }
+                Control::Quests => {
+                    let pad = if small { 4. } else { 7. };
+                    let x = if part.text.is_empty() {
+                        r.center().x
+                    } else {
+                        r.x0 + pad + sizes.icon / 2.
+                    };
+                    icon(paint, control, Point::new(x, middle), sizes.icon, ink);
+                    let x = r.x0 + pad + sizes.icon + 4.;
+                    text(x, sizes.title(), 0xffffd23f, paint);
+                }
+                Control::Settings => {
+                    icon(paint, control, r.center(), sizes.icon, ink);
+                }
+                Control::Floor => {
+                    let at = Point::new(r.x0 + 9. + sizes.icon / 2., middle);
+                    icon(paint, control, at, sizes.icon, ink);
+                    text(r.x0 + 15. + sizes.icon, sizes.status(), TEXT, paint);
+                }
+                Control::Side => {
+                    let color = if hud.likely { 0xfff0a35e } else { TEXT };
+                    text(r.x0 + 9., sizes.status(), color, paint);
+                    if button {
+                        icon(paint, control, Point::new(r.x1 - 14., middle), 13., ink);
+                    }
+                }
+                Control::Friends => text(r.x0 + 9., sizes.status(), TEXT, paint),
+                Control::Age => {
+                    paint.push(Paint::Circle {
+                        center: Point::new(r.x0 + 12., middle),
+                        radius: 3.,
+                        fill: Some(hud.age_color),
+                        stroke: None,
+                    });
+                    text(r.x0 + 20., sizes.status(), hud.age_color, paint);
+                }
+                _ => icon(paint, control, r.center(), sizes.icon, ink),
+            }
+            if button {
+                self.buttons.push((r, control));
+            } else if !locked && !idle {
+                self.grips.push(r);
+            }
+            let tip = self.describe(ui, hud, control);
+            if !tip.is_empty() && !idle {
+                self.tips.push((r, control, tip));
+            }
+        }
+        if let Some(area) = self
+            .focus
+            .and_then(|f| self.buttons.iter().find(|b| b.1 == f))
+            .map(|b| b.0)
+        {
+            self.paint.push(Paint::Rect {
+                rect: area.expand(-0.5),
+                radius: full_corner(area.height() - 1.),
+                fill: None,
+                stroke: Some(Stroke::new(ON, 1.5)),
+            });
+        } else {
+            self.focus = None;
+        }
+    }
+
+    fn describe(&self, ui: &Value, hud: &Hud, control: Control) -> String {
+        let key = |action: &str| {
+            ui["settings"]["hotkeys"][action]
+                .as_str()
+                .filter(|_| ui["status"]["hotkeys"][action] == "ok")
+        };
+        match control {
+            Control::Map => "Choose map".into(),
+            Control::Quests => "Quests".into(),
+            Control::Settings => "Settings".into(),
+            Control::Follow => "Keep the map centred on me".into(),
+            Control::Rotate => "Turn the map so the way I face is up".into(),
+            Control::Lock => match key("lock") {
+                Some(k) => format!("Lock for click-through ({k} unlocks)"),
+                None => "Lock for click-through".into(),
+            },
+            Control::Hide => match key("toggle") {
+                Some(k) => format!("Hide the minimap ({k} shows it again)"),
+                None => "Hide the minimap (use the tray icon to show it again)".into(),
+            },
+            Control::Close => "Quit Tarkov Minimap".into(),
+            Control::Handle => "Drag to move the window".into(),
+            Control::Clock => String::new(),
+            Control::Floor => hud.floor_tip.into(),
+            Control::Side if hud.exits_tip.is_empty() => hud.mode.clone(),
+            Control::Side => format!("{}\n{}", hud.mode, hud.exits_tip),
+            Control::Friends => hud.friends_tip.clone(),
+            Control::Age => hud.status_tip.clone(),
+        }
+    }
+
+    pub fn tooltip(&self, point: Point) -> Option<Tip<'_>> {
+        self.tips
+            .iter()
+            .find(|e| e.0.contains(point))
+            .map(|e| (e.2.as_str(), e.0, e.1))
+    }
 }
 
 fn clip(measure: &mut impl FnMut(&str, Font) -> f64, s: &str, font: Font, width: f64) -> String {
@@ -56,348 +345,19 @@ fn clip(measure: &mut impl FnMut(&str, Font) -> f64, s: &str, font: Font, width:
     out
 }
 
-fn icon(paint: &mut Vec<Paint>, button: Button, at: Point, c: u32) {
-    let pt = |x: f64, y: f64| at.offset(x - 8., y - 8.);
-    let line = |pts: &[(f64, f64)]| {
-        Paint::line(
-            pts.iter().map(|(x, y)| pt(*x, *y)).collect(),
-            Stroke::new(c, 1.55),
-        )
-    };
-    let circle = |x, y, r| Paint::Circle {
-        center: pt(x, y),
-        radius: r,
-        fill: None,
-        stroke: Some(Stroke::new(c, 1.5)),
-    };
-    match button {
-        Button::Quests => {
-            for y in [4.5, 9.5] {
-                paint.push(line(&[(2., y), (3.4, y + 1.3), (5.8, y - 1.3)]));
-                paint.push(line(&[(8., y), (14., y)]));
-            }
-            paint.push(line(&[(8., 13.), (14., 13.)]));
-        }
-        Button::Follow => {
-            paint.push(circle(8., 8., 4.));
-            for (dx, dy) in [(0., 1.), (1., 0.), (0., -1.), (-1., 0.)] {
-                paint.push(line(&[
-                    (8. + dx * 5., 8. + dy * 5.),
-                    (8. + dx * 7., 8. + dy * 7.),
-                ]));
-            }
-            paint.push(Paint::Circle {
-                center: at,
-                radius: 1.,
-                fill: Some(c),
-                stroke: None,
-            });
-        }
-        Button::Rotate => paint.push(Paint::polygon(
-            vec![pt(8., 2.), pt(13., 14.), pt(8., 11.), pt(3., 14.)],
-            None,
-            Some(Stroke::new(c, 1.5)),
-        )),
-        Button::Lock => {
-            paint.push(Paint::Rect {
-                rect: Rect::at(at.offset(0., 2.7), 9.2, 6.6),
-                radius: 1.3,
-                fill: None,
-                stroke: Some(Stroke::new(c, 1.5)),
-            });
-            paint.push(line(&[
-                (5.5, 7.),
-                (5.5, 4.),
-                (6.5, 2.4),
-                (9.5, 2.4),
-                (10.5, 4.),
-                (10.5, 7.),
-            ]));
-        }
-        Button::Settings => {
-            for (y, x) in [(4.5, 10.), (11.5, 6.)] {
-                paint.push(line(&[(2., y), (x - 2., y)]));
-                paint.push(line(&[(x + 2., y), (14., y)]));
-                paint.push(circle(x, y, 1.8));
-            }
-        }
-        Button::Hide => paint.push(line(&[(3., 11.5), (13., 11.5)])),
-        Button::Close => {
-            paint.push(line(&[(3.7, 3.7), (12.3, 12.3)]));
-            paint.push(line(&[(3.7, 12.3), (12.3, 3.7)]));
-        }
-        _ => {}
-    }
-}
+const NOTICE: Font = Font::new(11.5, 600);
 
-impl Chrome {
-    pub fn area(&self, button: Button) -> Option<Rect> {
-        self.buttons.iter().find(|e| e.1 == button).map(|e| e.0)
-    }
-
-    pub fn tab(&mut self, back: bool) {
-        let n = self.buttons.len();
-        if n == 0 {
-            self.focus = None;
-            return;
-        }
-        let current = self.buttons.iter().position(|b| self.focus == Some(b.1));
-        let index = match (current, back) {
-            (None, true) => n - 1,
-            (None, false) => 0,
-            (Some(i), true) => (i + n - 1) % n,
-            (Some(i), false) => (i + 1) % n,
-        };
-        self.focus = Some(self.buttons[index].1);
-    }
-
-    pub fn finish(&mut self, floor: Option<Rect>, panel: bool) {
-        if panel {
-            return;
-        }
-        if let Some(area) = floor {
-            // The map draws the floor tooltip with the current selection mode.
-            self.buttons.push((area, Button::Floor, String::new()));
-        }
-        if let Some(area) = self.focus.and_then(|b| self.area(b)) {
-            self.paint.push(Paint::Rect {
-                rect: area.expand(-0.5),
-                radius: 4.,
-                fill: None,
-                stroke: Some(Stroke::new(ACTIVE, 1.5)),
-            });
-        } else {
-            self.focus = None;
-        }
-    }
-
-    pub fn hit(&self, p: Point) -> Option<Button> {
-        self.buttons.iter().find(|e| e.0.contains(p)).map(|e| e.1)
-    }
-
-    pub fn render(
-        &mut self,
-        ui: &Value,
-        hud: &Hud,
-        size: Point,
-        hover: Option<Point>,
-        mut measure: impl FnMut(&str, Font) -> f64,
-    ) {
-        self.paint.clear();
-        self.buttons.clear();
-        self.tips.clear();
-        self.grip = Rect::default();
-        let s = &ui["settings"];
-        let stage = stage(size, s);
-        let width = size.x;
-        if stage.y0 > 0. {
-            self.paint
-                .push(Paint::block(Rect::new(0., 0., width, 30.), 0., BAR));
-            self.paint
-                .push(Paint::block(Rect::new(0., 29., width, 30.), 0., 0x18ffffff));
-            let btn_w = if width < 280. { 22. } else { 25. };
-            let start = width - 5. - 7. * btn_w;
-            let name = ui["bundle"]["name"].as_str().unwrap_or("Loading");
-            let font = Font::new(12., 600);
-            let pill = (measure(name, font) + 29.)
-                .min((start - 21.).min(170.))
-                .max(28.);
-            let area = Rect::new(6., 4., 6. + pill, 26.);
-            self.paint.push(Paint::Rect {
-                rect: area,
-                radius: 5.,
-                fill: Some(0xff17262a),
-                stroke: Some(Stroke::new(0x20ffffff, 1.)),
-            });
-            let display = clip(&mut measure, name, font, pill - 23.);
-            self.paint.push(Paint::label(
-                Rect::new(area.x0 + 4., 4., area.x1 - 14., 26.),
-                display,
-                font,
-                TEXT,
-                false,
-            ));
-            self.paint.push(Paint::line(
-                vec![
-                    Point::new(area.x1 - 13., 14.),
-                    Point::new(area.x1 - 10., 17.),
-                    Point::new(area.x1 - 7., 14.),
-                ],
-                Stroke::new(MUTED, 1.4),
-            ));
-            self.buttons.push((area, Button::Map, "Choose map".into()));
-            self.grip = Rect::new(area.x1, 0., start, 30.);
-            for (i, (button, tooltip)) in [
-                (Button::Quests, "Quests"),
-                (Button::Follow, "Keep the map centred on me"),
-                (Button::Rotate, "Turn the map so the way I face is up"),
-                (Button::Lock, "Lock for click-through"),
-                (Button::Settings, "Settings"),
-                (Button::Hide, "Hide the minimap"),
-                (Button::Close, "Quit Tarkov Minimap"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let at = Point::new(start + (i as f64 + 0.5) * btn_w, 15.);
-                let area = Rect::at(at, btn_w, 24.);
-                if hud.overview && matches!(button, Button::Follow | Button::Rotate) {
-                    icon(&mut self.paint, button, at, 0x60889c9e);
-                    continue;
-                }
-                let active = match button {
-                    Button::Follow => s["follow"] == true,
-                    Button::Rotate => s["rotate"] == true,
-                    _ => false,
-                };
-                let over = hover.is_some_and(|p| area.contains(p));
-                if over || active {
-                    self.paint.push(Paint::block(
-                        area,
-                        5.,
-                        if button == Button::Close {
-                            0xffb3382c
-                        } else if active {
-                            0x2346d3c8
-                        } else {
-                            0x18ffffff
-                        },
-                    ));
-                }
-                icon(
-                    &mut self.paint,
-                    button,
-                    at,
-                    if active {
-                        ACTIVE
-                    } else if over {
-                        TEXT
-                    } else {
-                        MUTED
-                    },
-                );
-                if button == Button::Quests && hud.quest_count > 0 {
-                    let text = hud.quest_count.min(99).to_string();
-                    let badge = Rect::at(
-                        at.offset(6., -7.),
-                        if text.len() == 1 { 12. } else { 15. },
-                        12.,
-                    );
-                    self.paint.push(Paint::block(badge, 6., 0xffffd23f));
-                    self.paint.push(Paint::label(
-                        badge,
-                        text,
-                        Font::new(9., 700),
-                        0xff221b00,
-                        false,
-                    ));
-                }
-                let action = match button {
-                    Button::Lock => "lock",
-                    Button::Hide => "toggle",
-                    _ => "",
-                };
-                let key = s["hotkeys"][action]
-                    .as_str()
-                    .filter(|_| ui["status"]["hotkeys"][action] == "ok");
-                let title = match (button, key) {
-                    (Button::Lock, Some(k)) => format!("{tooltip} ({k} unlocks)"),
-                    (Button::Hide, Some(k)) => format!("{tooltip} ({k} shows it again)"),
-                    (Button::Hide, None) => {
-                        format!("{tooltip} (use the tray icon to show it again)")
-                    }
-                    _ => tooltip.to_string(),
-                };
-                self.buttons.push((area, button, title));
-            }
-        }
-        if stage.y1 < size.y {
-            let y = stage.y1;
-            let font = Font::new(10.5, 500);
-            self.paint
-                .push(Paint::block(Rect::new(0., y, width, size.y), 0., BAR));
-            self.paint.push(Paint::block(
-                Rect::new(0., y, width, y + 1.),
-                0.,
-                0x18ffffff,
-            ));
-            let mut end = width - 7.;
-            for (s, color, tip) in [
-                (&hud.age, hud.age_color, &hud.status_tip),
-                (&hud.friends, ACTIVE, &hud.friends_tip),
-            ] {
-                if s.is_empty() {
-                    continue;
-                }
-                let display = clip(&mut measure, s, font, (end - 100.).max(20.));
-                let w = measure(&display, font);
-                self.tips
-                    .push((Rect::new(end - w, y, end, size.y), tip.clone()));
-                self.paint.push(Paint::label(
-                    Rect::new(end - w, y, end, size.y),
-                    display,
-                    font,
-                    color,
-                    false,
-                ));
-                end -= w + 8.;
-            }
-            let w = measure(&hud.mode, font).min((end - 12.).max(0.));
-            let mode = clip(&mut measure, &hud.mode, font, w);
-            self.paint.push(Paint::label(
-                Rect::new(7., y, 7. + w, size.y),
-                mode,
-                font,
-                MUTED,
-                false,
-            ));
-            if end > w + 19. {
-                let left = 15. + w;
-                let label = clip(&mut measure, &hud.exits, font, end - left);
-                let r = Rect::new(left, y, left + measure(&label, font), size.y);
-                self.paint.push(Paint::label(
-                    r,
-                    label,
-                    font,
-                    if hud.likely { 0xfff0a35e } else { TEXT },
-                    false,
-                ));
-                if hud.side_choice {
-                    self.buttons.push((r, Button::Side, hud.exits_tip.clone()));
-                } else {
-                    self.tips.push((r, hud.exits_tip.clone()));
-                }
-            }
-        }
-    }
-
-    pub fn tooltip(&self, point: Point) -> Option<&str> {
-        self.buttons
-            .iter()
-            .find(|e| e.0.contains(point))
-            .map(|e| e.2.as_str())
-            .or_else(|| {
-                self.tips
-                    .iter()
-                    .find(|e| e.0.contains(point))
-                    .map(|e| e.1.as_str())
-            })
-            .filter(|s| !s.is_empty())
-    }
-}
-
-pub(super) fn notice(
-    area: Rect,
+fn wrap(
     text: &str,
-    top: bool,
-    mut measure: impl FnMut(&str, Font) -> f64,
-) -> Vec<Paint> {
-    let font = Font::new(11.5, 600);
+    width: f64,
+    height: f64,
+    measure: &mut impl FnMut(&str, Font) -> f64,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for part in text.lines() {
         let mut line = String::new();
         for word in part.split_whitespace() {
-            if !line.is_empty() && measure(&format!("{line} {word}"), font) > area.width() - 42. {
+            if !line.is_empty() && measure(&format!("{line} {word}"), NOTICE) > width {
                 lines.push(std::mem::take(&mut line));
             }
             if !line.is_empty() {
@@ -409,24 +369,32 @@ pub(super) fn notice(
             lines.push(line);
         }
     }
-    lines.truncate(((area.height() - 36.) / 16.).max(1.) as usize);
-    let w =
-        (lines.iter().map(|s| measure(s, font)).fold(0., f64::max) + 22.).min(area.width() - 16.);
+    lines.truncate((height / 16.).max(1.) as usize);
+    lines
+}
+
+fn bubble(
+    lines: &[String],
+    place: impl FnOnce(f64, f64) -> Point,
+    widest: f64,
+    measure: &mut impl FnMut(&str, Font) -> f64,
+) -> Vec<Paint> {
+    let w = (lines.iter().map(|s| measure(s, NOTICE)).fold(0., f64::max) + 22.).min(widest);
     let h = lines.len() as f64 * 16. + 12.;
-    let y = if top { area.y0 + 6. } else { area.y1 - h - 10. };
-    let x = area.center().x;
+    let at = place(w, h);
     let mut list = vec![Paint::Rect {
-        rect: Rect::at(Point::new(x, y + h / 2.), w, h),
-        radius: 7.,
-        fill: Some(0xf8101b1e),
-        stroke: Some(Stroke::new(0x526ba49d, 1.)),
+        rect: Rect::new(at.x, at.y, at.x + w, at.y + h),
+        radius: 9.,
+        fill: Some(BASE),
+        stroke: Some(Stroke::new(EDGE, 1.)),
     }];
     for (i, line) in lines.iter().enumerate() {
-        let s = clip(&mut measure, line, font, w - 16.);
+        let s = clip(measure, line, NOTICE, w - 16.);
+        let y = at.y + 6. + i as f64 * 16.;
         list.push(Paint::label(
-            Rect::at(Point::new(x, y + 14. + i as f64 * 16.), w, 16.),
+            Rect::new(at.x, y, at.x + w, y + 16.),
             s,
-            font,
+            NOTICE,
             TEXT,
             false,
         ));
@@ -434,29 +402,156 @@ pub(super) fn notice(
     list
 }
 
+/// A message above the status at the bottom.
+pub(super) fn notice(
+    size: Point,
+    text: &str,
+    mut measure: impl FnMut(&str, Font) -> f64,
+) -> Vec<Paint> {
+    let bottom = size.y - Sizes::of(size).bottom() - 4.;
+    let lines = wrap(text, size.x - 42., bottom - 20., &mut measure);
+    bubble(
+        &lines,
+        |w, h| Point::new((size.x - w) / 2., bottom - h),
+        size.x - 16.,
+        &mut measure,
+    )
+}
+
+/// The description of a control beside it, so that both stay visible.
+pub(super) fn tooltip(
+    size: Point,
+    (text, anchor, control): Tip<'_>,
+    mut measure: impl FnMut(&str, Font) -> f64,
+) -> Vec<Paint> {
+    const GAP: f64 = 8.;
+    let left = matches!(
+        control,
+        Control::Quests | Control::Settings | Control::Rotate | Control::Follow
+    );
+    let widest = if left {
+        anchor.x0 - GAP - 4.
+    } else {
+        size.x - 12.
+    }
+    .min(300.);
+    let below = anchor.center().y < size.y / 2.;
+    let room = if left {
+        size.y - 20.
+    } else if below {
+        size.y - anchor.y1 - GAP - 16.
+    } else {
+        anchor.y0 - GAP - 16.
+    };
+    let lines = wrap(text, widest - 22., room, &mut measure);
+    bubble(
+        &lines,
+        |w, h| {
+            if left {
+                let y = (anchor.center().y - h / 2.).clamp(4., (size.y - h - 4.).max(4.));
+                return Point::new(anchor.x0 - GAP - w, y);
+            }
+            let x = (anchor.center().x - w / 2.).clamp(6., (size.x - w - 6.).max(6.));
+            let y = if below {
+                anchor.y1 + GAP
+            } else {
+                anchor.y0 - GAP - h
+            };
+            Point::new(x, y)
+        },
+        widest,
+        &mut measure,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::MapView;
+    use serde_json::json;
+
+    fn measure(s: &str, font: Font) -> f64 {
+        s.chars().count() as f64 * font.size / 2.
+    }
+
+    fn unlocked(size: Point) -> (Value, Hud) {
+        let ui = json!({
+            "settings":{"follow":true,"zoomOnStart":true,"raidView":120},
+            "map":{"key":"city","detectedKey":"city"},
+            "bundle":{"name":"City","key":"city","def":{"bounds":[[-100,-100],[100,100]],
+                "layers":[{"name":"Roof","extents":[{"height":[5,9]}]}]}},
+            "raid":{"key":"city","side":"pmc","zone":"West","zones":2,"startT":900},
+            "status":{"mode":"Regular"},
+            "player":{"x":0,"z":0,"t":1000}
+        });
+        let mut view = MapView::default();
+        view.resize(size.x, size.y);
+        view.sync(&ui, 2000);
+        let hud = view.frame(2000, false, None, measure).hud;
+        (ui, hud)
+    }
 
     #[test]
-    fn tab_wraps_in_both_directions_and_skips_a_covered_floor_picker() {
+    fn tab_visits_every_button_and_wraps_in_both_directions() {
+        let (ui, hud) = unlocked(Point::new(340., 372.));
         let mut chrome = Chrome::default();
-        let floor = Rect::new(4., 40., 65., 65.);
-        chrome
-            .buttons
-            .push((Rect::default(), Button::Map, "Map".into()));
-        chrome.finish(Some(floor), true);
-        assert!(chrome.hit(floor.center()).is_none());
-        chrome.finish(Some(floor), false);
+        chrome.render(&ui, &hud, None, measure);
+        let all: Vec<_> = chrome.buttons.iter().map(|b| b.1).collect();
+        for control in [Control::Map, Control::Settings, Control::Floor] {
+            assert!(all.contains(&control));
+        }
+        for expected in all.iter().chain([&all[0]]) {
+            chrome.tab(false);
+            assert_eq!(chrome.focus, Some(*expected));
+        }
         chrome.tab(true);
-        assert_eq!(chrome.focus, Some(Button::Floor));
-        assert_eq!(chrome.tooltip(floor.center()), None);
-        chrome.tab(false);
-        assert_eq!(chrome.focus, Some(Button::Map));
-        chrome.tab(true);
-        assert_eq!(chrome.focus, Some(Button::Floor));
-        chrome.buttons.clear();
-        chrome.finish(None, false);
+        assert_eq!(chrome.focus, all.last().copied());
+        chrome.render(&ui, &Hud::default(), None, measure);
         assert_eq!(chrome.focus, None);
+        chrome.tab(false);
+        assert_eq!(chrome.focus, None);
+    }
+
+    #[test]
+    fn the_window_moves_by_what_is_no_button() {
+        for size in [Point::new(240., 240.), Point::new(340., 372.)] {
+            let (ui, hud) = unlocked(size);
+            let mut chrome = Chrome::default();
+            chrome.render(&ui, &hud, None, measure);
+            assert!(chrome.grips.iter().any(|r| r.width() >= 27.9 && r.y0 == 0.));
+            for grip in &chrome.grips {
+                assert!(!chrome.buttons.iter().any(|b| b.0.overlaps(*grip)));
+            }
+            let mut locked = ui.clone();
+            locked["settings"]["locked"] = json!(true);
+            chrome.render(&locked, &hud, None, measure);
+            assert!(chrome.grips.is_empty() && chrome.buttons.is_empty());
+        }
+    }
+
+    #[test]
+    fn descriptions_stay_in_the_window_and_off_their_button() {
+        for size in [Point::new(240., 240.), Point::new(340., 372.)] {
+            let (ui, mut hud) = unlocked(size);
+            hud.exits_tip = "A long explanation of the side. ".repeat(8);
+            let mut chrome = Chrome::default();
+            chrome.render(&ui, &hud, None, measure);
+            for (rect, control, _) in &chrome.tips {
+                let tip = chrome.tooltip(rect.center()).unwrap();
+                assert_eq!(tip.2, *control);
+                let paint = tooltip(size, tip, measure);
+                let Paint::Rect { rect: bubble, .. } = &paint[0] else {
+                    unreachable!()
+                };
+                assert!(!bubble.overlaps(*rect), "{control:?} at {size:?}");
+                assert!(
+                    bubble.x0 >= 0.
+                        && bubble.y0 >= 0.
+                        && bubble.x1 <= size.x
+                        && bubble.y1 <= size.y,
+                    "{control:?} {bubble:?} at {size:?}"
+                );
+            }
+        }
     }
 }
