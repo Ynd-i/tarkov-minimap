@@ -312,8 +312,8 @@ room shows its number. A hollow arrow means you need something, such as money
 or a flare. Without exit numbers, a thin strip at the bottom shows each exit's arrow, short
 name and distance, with usable exits first. A dashed line points to your current destination.
 Open Quests to read the objective details. Place names appear one zoom step closer
-than the raid view. The clock in the top right corner shows the time left in the raid.
-It turns yellow below ten minutes and red below five.
+than the raid view. The clock shows the time left in the raid. It stands in the top right corner while the
+map is locked and beside its name otherwise. It turns yellow below ten minutes and red below five.
 
 On the locked compact map, **Fix** shows how long ago the minimap last received your
 position. It appears after 45 seconds or when the dashed ring reaches a radius of 10 m.
@@ -327,10 +327,11 @@ Zooming in restores their usual size. Names and route numbers shrink less to sta
 Yellow diamonds are quest places, green dots your exits as a PMC, orange Scav exits, blue co-op
 exits, violet squares transits; a hollow dot is an exit that needs something. Arrows on the window edge point to quest places outside the view, with the
 distance in metres. A small triangle next to a marker means it is on a floor above or below you.
-The bottom line shows your character and spawn side, "Scav · Possible exits" for an unconfirmed
+The bottom left corner shows the floor, your character and spawn side, "Scav · Possible exits" for an unconfirmed
 Scav list, or "Exits read from game" once the list has been read this raid.
 
-Open **Settings** with the sliders icon. Expand a heading to change its options.
+Open **Settings** with the gear icon. Expand a heading to change its options. A **?** beside it explains them.
+In a large window, Settings and Quests open beside the map.
 
 | Tab | Options |
 | --- | --- |

@@ -91,7 +91,7 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | --- | --- |
 | Show or hide the minimap | `Ctrl+Alt+M`, or the tray icon |
 | Lock it so clicks go to the game | `Ctrl+Alt+L` |
-| Move or resize it | Unlock it, then drag the top bar or the edges |
+| Move or resize it | Unlock it, then drag the handle at the top or the edges |
 | Zoom | Mouse wheel, or `Ctrl+Alt+Up` and `Ctrl+Alt+Down` |
 | See exit names instead of EX numbers | Set **Settings > UI > Labels > Show exits by** to **Name** |
 | Follow yourself up close outside | Turn on **Settings > Preferences > Raid zoom > Zoom in at raid start** |
@@ -102,7 +102,7 @@ running. [More about walls](https://github.com/Ynd-i/tarkov-minimap/blob/main/do
 | Plan a raid | **Quests > Route** ranks the maps by what your quests pay and lists what to bring |
 | Level one trader first | Pick them at the top of **Quests > Route** |
 | Correct your character | **Quests > Exits > Character this raid** |
-| Change your spawn side | `Ctrl+Alt+E`, or click it in the bottom line |
+| Change your spawn side | `Ctrl+Alt+E`, or click it at the bottom left |
 | Find your backpack | Drop it as usual and follow the orange mark. Right-click the mark to remove it. |
 | Correct the narrow beam of your marker if it shows without aiming, or is missing while you aim | `Ctrl+Alt+A` |
 | Fix a marker that runs ahead or falls behind | **Settings > Preferences > Movement speed** |
