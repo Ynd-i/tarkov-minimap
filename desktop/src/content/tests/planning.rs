@@ -507,3 +507,169 @@ fn a_quest_counts_the_whole_chain_behind_it_once() {
     assert_eq!(index[0]["unlocks"], 5);
     assert!(array(&index)[1..].iter().all(|q| q["unlocks"].is_null()));
 }
+
+#[test]
+fn the_route_goes_on_after_the_player_has_been_there() {
+    let at = |x: i32| json!({"map":"mC","x":x,"y":0,"z":0});
+    let data = tasks_data(json!([task(
+        "a",
+        "T",
+        0.75,
+        3000,
+        json!([
+            {"id":"stash","type":"plantItem","count":2,"zones":[at(100)]},
+            {"id":"both","type":"plantItem","count":2,"zones":[at(300), at(400)]},
+            {"id":"either","type":"plantItem","count":1,"zones":[at(600), at(700)]},
+            {"id":"item","type":"findQuestItem","locs":[{"map":"mC","pts":[[900,0,0],[1000,0,0]]}]}
+        ]),
+    )]));
+    let mut q = Quests::default();
+    let mut user = json!({});
+    q.edit(
+        &data,
+        &mut user,
+        "Regular",
+        "quest-active",
+        "a",
+        &json!(true),
+        1,
+    );
+    let mut raid = json!({"from":{"x":0,"z":0,"secs":3}});
+    let info = json!({"key":"customs","side":"pmc"});
+    let player = json!({"x":100,"z":0});
+    let mut ctx = RouteContext {
+        raid: &mut raid,
+        info: &info,
+        player: &player,
+        exits: &Value::Null,
+    };
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(
+        (array(&route["stops"]).len(), &route["next"]),
+        (4, &json!(1))
+    );
+    for (id, keys, passed, next) in [
+        ("stash", json!(["100:0"]), true, 2),
+        ("both", json!(["300:0"]), false, 2),
+        ("both", json!(["300:0", "400:0"]), true, 3),
+        ("either", json!(["700:0"]), true, 4),
+        ("item", json!(["900:0"]), false, 4),
+        ("item", json!(["900:0", "1000:0"]), true, 0),
+    ] {
+        user["checked"]["Regular"][id] = json!({"keys":keys,"t":5});
+        let p = q.payload(&data, &mut user, "Regular", "customs");
+        assert_eq!(array(&p["passed"]).iter().any(|p| p == id), passed);
+        let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+        assert_eq!(route["next"], next, "{id} {keys}");
+        assert!(array(&route["stops"]).iter().all(|s| s["done"] == false));
+        assert_eq!(array(&route["quests"])[0]["done"], false);
+    }
+    // The plan for the next raid has every stop again.
+    ctx.raid["endT"] = 99.into();
+    let plan = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!((&plan["live"], &plan["next"]), (&json!(false), &json!(1)));
+    assert!(array(&plan["stops"]).iter().all(|s| s["passed"].is_null()));
+    ctx.raid["endT"] = Value::Null;
+    // A new choice of quests plans the rest from the player, as after a tick.
+    q.edit(
+        &data,
+        &mut user,
+        "Regular",
+        "route-pick",
+        "a",
+        &json!("in"),
+        30,
+    );
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(route["from"]["here"], true);
+}
+
+#[test]
+fn a_place_crossed_off_does_not_skip_the_others() {
+    let at = |x: i32| json!({"map":"mC","x":x,"y":0,"z":0});
+    let data = tasks_data(json!([task(
+        "a",
+        "T",
+        0.75,
+        3000,
+        json!([
+            {"id":"any","type":"plantItem","count":1,"zones":[at(100), at(200), at(300)]},
+            {"id":"all","type":"plantItem","count":3,"zones":[at(900), at(1000), at(1100)]},
+            {"id":"near","type":"visit","zones":[at(110)]}
+        ]),
+    )]));
+    let mut q = Quests::default();
+    let mut user = json!({});
+    let on = json!(true);
+    q.edit(&data, &mut user, "Regular", "quest-active", "a", &on, 1);
+    let passed = |user: &mut Value, id: &str, keys: Value, own: Value| {
+        user["checked"]["Regular"] = json!({id:{"keys":keys,"own":own,"t":5}});
+        let p = q.payload(&data, user, "Regular", "customs");
+        assert!(p["passed"].is_null() || p["passed"] == json!([id]));
+        !p["passed"].is_null()
+    };
+    for (id, keys, own, expected) in [
+        ("any", json!(["200:0"]), json!(["200:0"]), false),
+        ("any", json!(["200:0", "300:0"]), json!(["200:0"]), true),
+        (
+            "any",
+            json!(["100:0", "200:0", "300:0"]),
+            json!(["100:0", "200:0", "300:0"]),
+            true,
+        ),
+        ("all", json!(["900:0", "1000:0"]), json!(["900:0"]), false),
+        (
+            "all",
+            json!(["900:0", "1000:0", "1100:0"]),
+            json!(["900:0"]),
+            true,
+        ),
+    ] {
+        assert_eq!(
+            passed(&mut user, id, keys.clone(), own),
+            expected,
+            "{id} {keys}"
+        );
+    }
+    // A stop that two steps share is passed once one is ticked and the other passed.
+    user["checked"] = json!({"Regular":{"any":{"keys":["100:0"],"t":5}}});
+    let mut raid = json!({"from":{"x":0,"z":0,"secs":3}});
+    let info = json!({"key":"customs","side":"pmc"});
+    let mut ctx = RouteContext {
+        raid: &mut raid,
+        info: &info,
+        player: &Value::Null,
+        exits: &Value::Null,
+    };
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(
+        (array(&route["stops"][0]["objs"]).len(), &route["next"]),
+        (2, &json!(1))
+    );
+    q.edit(
+        &data,
+        &mut user,
+        "Regular",
+        "objective-done",
+        "near",
+        &on,
+        10,
+    );
+    let route = q.route(&data, &mut user, "Regular", "customs", &mut ctx);
+    assert_eq!(route["next"], 2);
+    // One part was missing after all, so its stop has to come back.
+    user["checked"] = json!({"Regular":{"all":{"keys":["900:0","1000:0","1100:0"],"t":5}}});
+    for (n, skipped) in [(3, true), (2, false)] {
+        q.edit(
+            &data,
+            &mut user,
+            "Regular",
+            "objective-count",
+            "all",
+            &json!(n),
+            20,
+        );
+        let p = q.payload(&data, &mut user, "Regular", "customs");
+        assert_eq!(array(&p["passed"]).iter().any(|p| p == "all"), skipped);
+    }
+}

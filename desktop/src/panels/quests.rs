@@ -295,8 +295,6 @@ impl Ui<'_> {
     fn objective(&mut self, obj: &Value, done: bool, player: Option<Point>) {
         let id = text(&obj["id"]);
         let how = text(&self.state["quests"]["auto"][id]);
-        let [checked, own] = ["checked", "own"].map(|k| array(&self.state["quests"][k][id]));
-        let maybe = !done && checked.iter().any(|place| !own.contains(place));
         let points = array(&obj["points"]);
         let maps = array(&obj["maps"]);
         let mut meta = if !maps.is_empty() {
@@ -340,13 +338,7 @@ impl Ui<'_> {
         let w = self.width() - 36.;
         let font = if pinned { BOLD } else { NORMAL };
         let lines = self.wrap(&title, w, font);
-        let tag = if !how.is_empty() {
-            "auto"
-        } else if maybe {
-            "probably"
-        } else {
-            ""
-        };
+        let tag = if how.is_empty() { "" } else { "auto" };
         let tag_w = if tag.is_empty() {
             0.
         } else {
@@ -370,8 +362,6 @@ impl Ui<'_> {
             MUTED
         } else if pinned || self.hovered(label) {
             QUEST
-        } else if maybe {
-            0xffb9c2be
         } else {
             TEXT
         };
@@ -389,24 +379,14 @@ impl Ui<'_> {
             self.block(badge, 8., 0xff1a3636);
             self.center(badge, tag, META, ACCENT);
             let reason = match how {
-                "" => format!(
-                    "You were at {}, but that does not prove it. Tick it if it is done.",
-                    if points.len() > 1 {
-                        "one of its places"
-                    } else {
-                        "its place"
-                    }
-                ),
-                why => format!(
-                    "Ticked by the minimap because {}. Untick to bring it back.",
-                    match why {
-                        "visited" => "you were there",
-                        "planted" => "you stood there for the whole time it takes",
-                        other => other,
-                    }
-                ),
+                "visited" => "you were there",
+                "planted" => "you stood there for the whole time it takes",
+                other => other,
             };
-            self.tip(badge, reason);
+            self.tip(
+                badge,
+                format!("Ticked by the minimap because {reason}. Untick to bring it back."),
+            );
         }
         if edit {
             let field = box_at(label.x0 + tag_w, y, 48., 23.);
@@ -427,7 +407,7 @@ impl Ui<'_> {
             );
             self.tip(
                 field,
-                "How many seconds it takes to stash this item (1–600). Then it says probably, and you tick it.",
+                "How many seconds it takes to stash this item (1–600). Then the route goes on to the next stop.",
             );
         }
         let m = if wrap_meta {
@@ -487,7 +467,7 @@ impl Ui<'_> {
     /// One chip for each place, to cross off those already searched.
     fn places(&mut self, id: &str, title: &str, points: &[Value], player: Option<Point>) {
         const SHOWN: usize = 12;
-        let [checked, own] = ["checked", "own"].map(|k| ids(&self.state["quests"][k][id]));
+        let own = ids(&self.state["quests"]["own"][id]);
         let mut x = self.x;
         let mut line = self.row(24.);
         for (i, point) in points.iter().take(SHOWN).enumerate() {
@@ -495,14 +475,13 @@ impl Ui<'_> {
                 continue;
             };
             let on = own.contains(key.as_str());
-            let maybe = !on && checked.contains(key.as_str());
             let mut name = if player.is_some() {
                 meters(distance(std::slice::from_ref(point), player))
             } else {
                 format!("#{}", i + 1)
             };
-            if on || maybe {
-                name.insert_str(0, if on { "✓ " } else { "? " });
+            if on {
+                name.insert_str(0, "✓ ");
             }
             let w = (self.measure(&name, META) + 16.).min(self.width());
             if x + w > self.right && x > self.x {
@@ -519,8 +498,6 @@ impl Ui<'_> {
                 r,
                 if on {
                     "Already checked. Click to bring this place back."
-                } else if maybe {
-                    "You were here, but that does not prove it. Click to cross off this place."
                 } else {
                     "Nothing here or already done? Click to cross off this place only."
                 },

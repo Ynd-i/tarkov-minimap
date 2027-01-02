@@ -328,7 +328,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
                 cmd.push(Paint::Circle {
                     center: p,
                     radius: 9. * size,
-                    fill: Some(tint(QUEST)),
+                    fill: Some(tint(if it.faded { 0xff9aa39f } else { QUEST })),
                     stroke: Some(stroke),
                 });
             } else {
@@ -354,10 +354,10 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
                 ));
             }
             if !it.glyph.is_empty() {
-                let ink = if stop {
-                    0xff221b00
-                } else if it.faded {
+                let ink = if it.faded {
                     0xff10201c
+                } else if stop {
+                    0xff221b00
                 } else {
                     0xff241d00
                 };
@@ -522,7 +522,7 @@ fn marker(cmd: &mut Vec<Paint>, m: &mut Marker, it: &Item, level: &str, scale: M
     if let Some(rect) = m.label {
         font.size *= scale.label;
         cmd.push(Paint::label(rect, &m.text, font, label_color, true));
-        if it.faded {
+        if it.crossed {
             let y = rect.center().y;
             cmd.push(Paint::line(
                 vec![Point::new(rect.x0 + 5., y), Point::new(rect.x1 - 5., y)],

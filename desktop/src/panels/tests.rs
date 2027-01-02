@@ -235,9 +235,7 @@ fn map_tasks_use_nearest_unfinished_point_then_name_and_keep_optional_actions() 
     let body = labels(&frame(&mut m, &s, ROOM));
     assert!(body.find("Start here").unwrap() < body.find("Another quest").unwrap());
     assert!(body.find("Another quest").unwrap() < body.find("Any mission").unwrap());
-    for word in [
-        "+0.02", "probably", "auto", "5 m", "1.3 km", "Optional", "unmapped",
-    ] {
+    for word in ["+0.02", "auto", "5 m", "1.3 km", "Optional", "unmapped"] {
         assert!(body.contains(word), "{body}");
     }
     assert_eq!(
@@ -1805,8 +1803,9 @@ fn every_step_can_be_ticked_counted_and_reopened_from_the_lists() {
     s["quests"]["elsewhere"] =
         json!({"near":[{"id":"hand","text":"Hand it over","count":1,"maps":["Village"]}]});
     let mut m = panel(Panel::Quests);
-    // A guess is confirmed with one click, and a place crossed off comes back.
-    assert!(labels(&frame(&mut m, &s, ROOM)).contains("? 5 m"));
+    // Only the player crosses off a place, and one click brings it back.
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(!body.contains("✓ 5 m") && !body.contains('?') && !body.contains("probably"));
     assert_eq!(
         click(&mut m, &s, "Place 1 · Plant the marker"),
         command(
@@ -1814,10 +1813,8 @@ fn every_step_can_be_ticked_counted_and_reopened_from_the_lists() {
             json!(["near-leg", {"place":"3:4","on":true}])
         )
     );
-    assert!(labels(&frame(&mut m, &s, ROOM)).contains("probably"));
     s["quests"]["own"] = json!({"near-leg":["3:4"]});
     let body = labels(&frame(&mut m, &s, ROOM));
-    assert!(!body.contains("probably"));
     for word in ["1 / 3", "✓ 5 m", "50 m", "Hand it over", "Village"] {
         assert!(body.contains(word), "{word} missing from {body}");
     }

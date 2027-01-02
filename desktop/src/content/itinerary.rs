@@ -7,7 +7,7 @@ use super::{
     dataset::item_ids,
     entries, fields,
     maps::labels,
-    quests::{done_ids, route_trader, tally},
+    quests::{done_ids, passed, route_trader, tally},
     route::{bring_list, open, plan_route, set_exit},
     route_here, text, DataStore, Quests, RouteContext, Xz,
 };
@@ -149,11 +149,13 @@ impl Selection<'_> {
         if same {
             set_exit(&mut ctx.raid["route"], ctx.exits);
         } else {
+            let passed = passed(self.user, self.mode, tasks);
             let begun = same_map
                 && array(&known["stops"])
                     .iter()
                     .flat_map(|s| array(&s["objs"]))
-                    .any(|o| self.done.contains(text(&o["id"])));
+                    .map(|o| text(&o["id"]))
+                    .any(|id| self.done.contains(id) || passed.contains(id));
             if begun {
                 route_here(ctx.raid, ctx.player);
             }
@@ -221,20 +223,29 @@ impl Selection<'_> {
             .filter(|t| going.contains(text(&t["id"])))
             .collect();
         let selected: HashSet<_> = tasks.iter().map(|t| text(&t["id"])).collect();
+        let passed = if live {
+            passed(self.user, self.mode, &all)
+        } else {
+            IndexSet::new()
+        };
         let mut stops = route["stops"].take();
         for stop in stops.as_array_mut().into_iter().flatten() {
-            let mut complete = true;
+            let [mut complete, mut been] = [true; 2];
             for obj in stop["objs"].as_array_mut().into_iter().flatten() {
                 let done =
                     self.done.contains(text(&obj["id"])) || !selected.contains(text(&obj["task"]));
                 obj["done"] = done.into();
                 complete &= done;
+                been &= done || passed.contains(text(&obj["id"]));
             }
             stop["done"] = complete.into();
+            if been {
+                stop["passed"] = true.into();
+            }
         }
         let next = array(&stops)
             .iter()
-            .find(|s| s["done"] != true)
+            .find(|s| s["passed"] != true)
             .and_then(|s| s["n"].as_u64())
             .unwrap_or_default();
         let bring = bring_list(&tasks, &self.done, array(&stops));

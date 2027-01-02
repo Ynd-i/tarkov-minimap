@@ -497,7 +497,7 @@ pub(super) fn controls(
         }
         hud.raid_info = Some(Rect::new(right, 0., w, 16.));
     }
-    if hud.near && !panels_open {
+    if view.contents.near_active && !panels_open {
         frame.hits.extend(arrival(view, hud, cmd, measure));
     }
     if let Some(camera) = frame.camera {
@@ -632,8 +632,18 @@ fn arrival(
     let what = &q.task;
     let width = (w - 12.).min(310.);
     let inner = width - 36.;
-    let mut place = distance(player.pos.distance(it.pos()));
-    match it.level(player.height, true, true) {
+    // Name the next place to look, if the player has been at the nearest one.
+    let far = |it: &&Item| player.pos.distance(it.pos());
+    let spot = view
+        .contents
+        .items
+        .iter()
+        .filter(|o| what.any && it.faded && !o.faded)
+        .filter(|o| o.quest.as_ref().is_some_and(|o| o.objective == q.objective))
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .unwrap_or(it);
+    let mut place = distance(far(&spot));
+    match spot.level(player.height, true, true) {
         "▲" => place.push_str(" · above"),
         "▼" => place.push_str(" · below"),
         _ => {}
