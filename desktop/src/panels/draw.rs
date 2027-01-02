@@ -2,7 +2,7 @@
 //! the same DirectWrite callback used to paint it, including fallback fonts.
 use super::*;
 pub(super) use crate::layout::theme::{BASE, CARD, HOVER, INK, LINE, MUTED, ON, RAISE, TEXT};
-use crate::layout::{Color, Stroke};
+use crate::layout::{full_corner, squircle, Color, Stroke};
 
 pub(super) const QUEST: Color = 0xffffd23f;
 pub(super) const GOOD: Color = 0xff5fe08a;
@@ -17,6 +17,29 @@ pub(super) const TITLE: Font = Font::new(13., 700);
 pub(super) const LINE_H: f64 = 17.;
 /// Of buttons, fields and rows.
 pub(super) const CORNER: f64 = 7.;
+/// The row with the tabs at the top.
+const HEAD: f64 = 39.;
+
+/// One of several pages that share a strip.
+pub(super) struct Segmented {
+    pub title: &'static str,
+    pub label: String,
+    pub count: String,
+    pub on: bool,
+    pub op: Op,
+}
+
+impl Segmented {
+    pub fn new(title: &'static str, on: bool, op: Op) -> Self {
+        Self {
+            title,
+            label: title.into(),
+            count: String::new(),
+            on,
+            op,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Control {
@@ -207,6 +230,12 @@ impl<'a> Ui<'a> {
     fn finish_body(&mut self) {
         self.y += 7.;
         self.finish_scroll();
+        // Nothing separates the page from its header until it slides under it.
+        let bar = self.page.scrollbar;
+        if bar.offset > 0.5 {
+            let top = bar.viewport;
+            self.block(box_at(top.x0, top.y0, top.width(), 1.), 0., LINE);
+        }
     }
 
     fn finish_scroll(&mut self) {
@@ -322,6 +351,17 @@ impl<'a> Ui<'a> {
                 radius,
                 fill: Some(color),
                 stroke: None,
+            });
+        }
+    }
+
+    fn circle(&mut self, center: Point, radius: f64, color: Color) {
+        if self.fits(Rect::at(center, radius * 2., radius * 2.)) {
+            self.paint().push(Paint::Circle {
+                center,
+                radius,
+                fill: None,
+                stroke: Some(Stroke::new(color, 1.4)),
             });
         }
     }
@@ -462,7 +502,8 @@ impl<'a> Ui<'a> {
         };
         let mut width = self.measure(s, font);
         let short;
-        let label = if width > r.width() {
+        // Places made to measure can be a hair too narrow after rounding.
+        let label = if width > r.width() + 0.01 {
             let suffix = self.measure("…", font);
             if suffix > r.width() {
                 return;
@@ -528,9 +569,90 @@ impl<'a> Ui<'a> {
     }
 
     pub fn section(&mut self, label: &str) {
-        self.y += 9.;
-        let r = self.row(23.);
-        self.left(r, &label.to_uppercase(), META, MUTED);
+        self.section_of(label, "");
+    }
+
+    /// A heading, and how many follow.
+    pub fn section_of(&mut self, label: &str, count: &str) {
+        if !self.at_top() {
+            self.y += 5.;
+        }
+        let r = self.row(25.);
+        let w = self.measure(count, SMALL);
+        self.left(
+            Rect::new(r.x0 + 2., r.y0, r.x1 - w - 8., r.y1),
+            label,
+            TITLE,
+            TEXT,
+        );
+        self.left(
+            Rect::new(r.x1 - w - 2., r.y0, r.x1 - 2., r.y1),
+            count,
+            SMALL,
+            MUTED,
+        );
+    }
+
+    /// Put a card under everything drawn since `start`. Only now is its height
+    /// known. An outline marks the chosen one, whose buttons stay visible.
+    pub fn card(&mut self, start: usize, rect: Rect, fill: Color, chosen: bool) {
+        self.panel(rect, 9., fill, if chosen { 0xff6b7073 } else { fill });
+        let paint = &mut self.page.frame.paint;
+        if paint.len() > start
+            && intersect(rect, self.clip).is_some_and(|r| r.height() > 1. && r.width() > 1.)
+        {
+            paint[start..].rotate_right(1);
+        }
+    }
+
+    /// The button for what most people do next.
+    pub fn primary(&mut self, r: Rect, label: &str) {
+        let fill = if self.hovered(r) { 0xfffbf9f3 } else { ON };
+        self.block(r, CORNER, fill);
+        self.center(r.expand(-4.), label, BOLD, INK);
+    }
+
+    /// A question mark that shows or hides an explanation.
+    pub fn question(&mut self, r: Rect, name: &'static str) -> bool {
+        let shown = self.model.explained.contains(name);
+        let ink = if shown {
+            self.marker(r.center(), 8., ON);
+            INK
+        } else {
+            let color = if self.hovered(r) { TEXT } else { MUTED };
+            self.panel(Rect::at(r.center(), 17., 17.), 8.5, BASE, color);
+            color
+        };
+        self.center(r, "?", META, ink);
+        self.hit(r, &format!("Explain {name}"), Op::Help(name));
+        self.tip(
+            r,
+            if shown {
+                "Hide the explanation"
+            } else {
+                "What does this do?"
+            },
+        );
+        shown
+    }
+
+    /// Cut the corners of a picture that is drawn after the page.
+    pub fn round_picture(&mut self, r: Rect) {
+        if !self.fits(r) {
+            return;
+        }
+        let Some(outline) = squircle(r, 9.) else {
+            return;
+        };
+        let corners = [(r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1), (r.x0, r.y0)];
+        for (arc, (x, y)) in outline.chunks(outline.len() / 4).zip(corners) {
+            let mut points = vec![Point::new(x, y)];
+            points.extend_from_slice(arc);
+            self.page
+                .frame
+                .overlay
+                .push(Paint::polygon(points, Some(BASE), None));
+        }
     }
 
     pub fn rule(&mut self) {
@@ -576,14 +698,14 @@ impl<'a> Ui<'a> {
     }
 
     pub fn chip(&mut self, r: Rect, label: &str, active: bool, op: Op) {
-        let (bg, edge, fg) = if active {
-            (ON, ON, INK)
+        let (fill, fg) = if active {
+            (ON, INK)
         } else if self.hovered(r) {
-            (RAISE, MUTED, TEXT)
+            (HOVER, TEXT)
         } else {
-            (BASE, LINE, MUTED)
+            (RAISE, MUTED)
         };
-        self.panel(r, r.height() / 2., bg, edge);
+        self.block(r, CORNER.min(full_corner(r.height())), fill);
         self.center(r.expand(-4.), label, META, fg);
         self.hit(r, label, op);
     }
@@ -623,11 +745,13 @@ impl<'a> Ui<'a> {
     }
 
     pub fn select(&mut self, r: Rect, title: &str, choices: Vec<Choice>) {
-        let s = choices
-            .iter()
-            .find(|c| c.on)
-            .or_else(|| choices.first())
-            .map_or("", |c| c.label.as_str());
+        let current = choices.iter().find(|c| c.on).or(choices.first());
+        let shown = current.map_or_else(String::new, |c| c.label.clone());
+        self.select_as(r, title, &shown, choices);
+    }
+
+    /// A list whose closed field needs fewer words than its entries.
+    pub fn select_as(&mut self, r: Rect, title: &str, s: &str, choices: Vec<Choice>) {
         self.block(r, CORNER, if self.hovered(r) { HOVER } else { RAISE });
         self.left(
             box_at(r.x0 + 7., r.y0, r.width() - 25., r.height()),
@@ -689,7 +813,13 @@ impl<'a> Ui<'a> {
             LINE
         };
         self.panel(r, CORNER, RAISE, stroke);
-        let line = r.expand(-6.);
+        let mut line = r.expand(-6.);
+        if field == Field::Search {
+            let at = Point::new(r.x0 + 13., r.center().y - 1.);
+            self.circle(at, 3.8, MUTED);
+            self.path(vec![at.offset(2.8, 2.8), at.offset(5.6, 5.6)], MUTED, 1.4);
+            line.x0 += 17.;
+        }
         let mut carets = vec![];
         if r.overlaps(self.clip) {
             let caret = edit.map_or(0, |e| e.caret);
@@ -750,116 +880,128 @@ impl<'a> Ui<'a> {
         self.page.controls.last_mut().unwrap().carets = carets;
     }
 
-    fn settings_tabs(&mut self) {
-        let w = self.stage.width();
-        let (font, padding) = if w <= 300. { (META, 9.) } else { (BOLD, 16.) };
-        let mut x = 5.;
-        for tab in SettingsTab::ALL {
-            let label = tab.label();
-            let width = (self.measure(label, font) + padding).min(w - 38.);
-            if x + width > w - 33. {
-                self.y += 29.;
-                x = 5.;
+    /// One strip with a raised part for the chosen page. Every level of tabs
+    /// uses it. It takes the width it needs, or all of it to fill the page.
+    pub fn segments(&mut self, area: Rect, fill: bool, items: &[Segmented]) -> Rect {
+        const PAD: f64 = 18.;
+        let gap = self.measure(" ", META);
+        let mut widths: Vec<f64> = items
+            .iter()
+            .map(|t| {
+                let count = self.measure(&t.count, SMALL);
+                let gap = if count > 0. { gap } else { 0. };
+                self.measure(&t.label, BOLD) + count + gap + PAD
+            })
+            .collect();
+        let room = area.width() - 4.;
+        let wanted = widths.iter().sum::<f64>();
+        let scale = room / wanted.max(1.);
+        // Smaller letters before any of them is cut off.
+        let font = if scale < 1. { META } else { BOLD };
+        if scale < 1. || fill {
+            widths.iter_mut().for_each(|w| *w *= scale);
+        }
+        let strip = box_at(
+            area.x0,
+            area.y0,
+            widths.iter().sum::<f64>() + 4.,
+            area.height(),
+        );
+        self.block(strip, full_corner(strip.height()), 0xff0d0f10);
+        let mut x = strip.x0 + 2.;
+        for (tab, width) in items.iter().zip(widths) {
+            let r = box_at(x, strip.y0 + 2., width, strip.height() - 4.);
+            x = r.x1;
+            if tab.on {
+                self.block(r, full_corner(r.height()), RAISE);
             }
-            let r = box_at(x, self.y + 5., width, 27.);
-            let selected = self.model.settings_tab == tab;
-            let color = if selected {
-                self.block(r, CORNER, RAISE);
-                TEXT
-            } else if self.hovered(r) {
-                TEXT
+            let lit = tab.on || self.hovered(r);
+            let name = self.measure(&tab.label, font);
+            let count = self.measure(&tab.count, SMALL);
+            let both = name + gap + count;
+            if count > 0. && both <= width - 4. {
+                let left = r.center().x - both / 2.;
+                let color = if lit { TEXT } else { MUTED };
+                self.left(
+                    box_at(left, r.y0, name, r.height()),
+                    &tab.label,
+                    font,
+                    color,
+                );
+                let count = box_at(left + name + gap, r.y0, count, r.height());
+                self.left(count, &tab.count, SMALL, MUTED);
             } else {
-                MUTED
-            };
-            self.center(r.expand(-2.), label, font, color);
-            self.hit(r, label, Op::SettingsTab(tab));
-            x = r.x1 + 2.;
+                let color = if lit { TEXT } else { MUTED };
+                self.center(r.expand(-2.), &tab.label, font, color);
+            }
+            self.hit(r, tab.title, tab.op.clone());
+            if count > 0. {
+                self.tip(r, format!("{} {}", tab.title, tab.count));
+            }
         }
-        self.grip(x);
-    }
-
-    /// What is left between the tabs and the cross moves the window.
-    fn grip(&mut self, left: f64) {
-        let area = Rect::new(left, 0., self.stage.width() - 33., 36.);
-        if self.y == 0. && area.width() > 0. && !self.overlay {
-            self.page.frame.grip = Some(area);
-        }
+        strip
     }
 
     fn header(&mut self) {
         let w = self.stage.width();
-        let close = box_at(w - 32., 5., 27., 27.);
-        if self.model.open == Some(Panel::Settings) {
-            self.settings_tabs();
+        let close = box_at(w - 32., 6., 27., 27.);
+        let tabs: Vec<_> = if self.model.open == Some(Panel::Settings) {
+            SettingsTab::ALL
+                .into_iter()
+                .map(|tab| {
+                    let on = self.model.settings_tab == tab;
+                    Segmented::new(tab.label(), on, Op::SettingsTab(tab))
+                })
+                .collect()
         } else {
-            let count = quests::active_count(self.state);
-            let names = if w >= 315. {
-                [
-                    if count == 0 {
-                        "This map".into()
-                    } else {
-                        format!("This map  {count}")
-                    },
-                    "All quests".into(),
-                    "Route".into(),
-                    "Exits".into(),
-                ]
-            } else {
-                [
-                    if count == 0 {
-                        "Map".into()
-                    } else {
-                        format!("Map {count}")
-                    },
-                    "All".into(),
-                    "Route".into(),
-                    "Exits".into(),
-                ]
+            let count = match quests::active_count(self.state) {
+                0 => String::new(),
+                n => n.to_string(),
             };
-            let widths = names.each_ref().map(|s| self.measure(s, BOLD) + 18.);
-            let scale = ((w - 45.) / widths.iter().sum::<f64>()).min(1.);
-            let mut x = 5.;
-            for (i, tab) in Tab::ALL.into_iter().enumerate() {
-                let r = box_at(x, 5., widths[i] * scale, 27.);
-                let selected = self.model.tab == tab;
-                if selected {
-                    self.block(r, CORNER, RAISE);
-                }
-                let font = if scale < 0.8 { META } else { BOLD };
-                self.center(
-                    r.expand(-2.),
-                    &names[i],
-                    font,
-                    if selected || self.hovered(r) {
-                        TEXT
-                    } else {
-                        MUTED
-                    },
-                );
-                self.hit(
-                    r,
-                    ["This map", "All quests", "Route", "Exits"][i],
-                    Op::Tab(tab),
-                );
-                x = r.x1 + 2.;
-            }
-            self.grip(x);
+            Tab::ALL
+                .into_iter()
+                .zip([
+                    ("This map", "Map"),
+                    ("All quests", "All"),
+                    ("Route", "Route"),
+                    ("Exits", "Exits"),
+                ])
+                .map(|(tab, (title, short))| {
+                    let mut item = Segmented::new(title, self.model.tab == tab, Op::Tab(tab));
+                    if w < 315. {
+                        item.label = short.into();
+                    }
+                    if tab == Tab::Map {
+                        item.count.clone_from(&count);
+                    }
+                    item
+                })
+                .collect()
+        };
+        let strip = self.segments(box_at(6., 5., w - 44., 29.), false, &tabs);
+        // What is left beside them moves the window.
+        let free = Rect::new(strip.x1, 0., close.x0 - 1., HEAD);
+        if free.width() >= 24. {
+            let bar = Rect::at(free.center(), (free.width() - 10.).min(22.), 3.);
+            self.block(bar, 1.5, 0xff565b5e);
+            self.page.frame.grip = Some(free);
         }
         if self.hovered(close) {
             self.block(close, CORNER, RAISE);
         }
-        let p = close.center();
+        self.cross(close.center(), 4., MUTED);
+        self.hit(close, "Close", Op::Close);
+        self.y = HEAD;
+    }
+
+    pub fn cross(&mut self, p: Point, size: f64, color: Color) {
         for sign in [1., -1.] {
             self.path(
-                vec![p.offset(-4., -4. * sign), p.offset(4., 4. * sign)],
-                MUTED,
+                vec![p.offset(-size, -size * sign), p.offset(size, size * sign)],
+                color,
                 1.5,
             );
         }
-        self.hit(close, "Close", Op::Close);
-        self.y += 37.;
-        self.block(box_at(0., self.y, w, 1.), 0., LINE);
-        self.y += 1.;
     }
 
     /// The map that the game loads, by name.

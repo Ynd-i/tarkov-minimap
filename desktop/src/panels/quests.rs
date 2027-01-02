@@ -132,42 +132,12 @@ impl Ui<'_> {
                 .fold(f64::INFINITY, f64::min);
             mine.push((task, nearest));
         }
-        let follow = format!("Follow the game ({})", self.detected_map());
-        let maps = self.map_choices(follow);
-        let r = self.row(26.);
-        self.select(r, "Map", maps);
-        self.y += 7.;
         traders.sort_by(|a, b| compare_name(a, b));
         traders.dedup();
-        if traders.len() > 1 || !trader.is_empty() || loyalty {
-            if !trader.is_empty() && !traders.contains(&trader) {
-                traders.push(trader);
-            }
-            let choices = std::iter::once("")
-                .chain(traders)
-                .map(|name| {
-                    Choice::new(
-                        if name.is_empty() { "All traders" } else { name },
-                        trader == name,
-                        Action::Set("questFilter.trader".into(), json!(name)),
-                    )
-                })
-                .collect();
-            let r = self.row(25.);
-            let chip = box_at(r.x1 - 84., r.y0, 84., 25.);
-            self.select(Rect::new(r.x0, r.y0, chip.x0 - 6., r.y1), "Trader", choices);
-            self.chip(
-                chip,
-                "Pays loyalty",
-                loyalty,
-                Op::set("questFilter.loyalty", !loyalty),
-            );
-            self.tip(
-                chip,
-                "Only quests that raise your standing with their trader",
-            );
-            self.y += 7.;
+        if !trader.is_empty() && !traders.contains(&trader) {
+            traders.push(trader);
         }
+        self.map_filters(&traders, trader, loyalty);
         mine.sort_by(|(a, da), (b, db)| {
             da.total_cmp(db)
                 .then_with(|| compare_name(text(&a["name"]), text(&b["name"])))
@@ -182,11 +152,24 @@ impl Ui<'_> {
                 .iter()
                 .chain(away)
                 .all(|o| o["optional"] == true || done.contains(text(&o["id"])));
+            let start = self.page.frame.paint.len();
+            let top = self.y;
+            self.y += 3.;
+            self.x += 3.;
+            self.right -= 3.;
             self.quest_head(task, whole);
             for obj in array(&task["objectives"]).iter().chain(away) {
-                self.rule();
                 self.objective(obj, done.contains(text(&obj["id"])), player);
             }
+            self.x -= 3.;
+            self.right += 3.;
+            self.y += 5.;
+            self.card(
+                start,
+                Rect::new(self.x, top, self.right, self.y),
+                CARD,
+                false,
+            );
             self.y += 7.;
         }
         if !others.is_empty() {
@@ -220,17 +203,67 @@ impl Ui<'_> {
         }
     }
 
+    /// Which map and which of its quests, in one row if there is room.
+    fn map_filters(&mut self, traders: &[&str], trader: &str, loyalty: bool) {
+        const H: f64 = 26.;
+        let follow = format!("Follow the game ({})", self.detected_map());
+        let maps = self.map_choices(follow);
+        let state = self.state;
+        let name = state["bundle"]["name"].as_str().unwrap_or("Choose map");
+        let filters = traders.len() > 1 || !trader.is_empty() || loyalty;
+        let wide = self.width() >= 290.;
+        let r = self.row(H);
+        let map = if filters && wide {
+            Rect::new(r.x0, r.y0, r.x0 + (r.width() - 76.) / 2., r.y1)
+        } else {
+            r
+        };
+        self.select_as(map, "Map", name, maps);
+        if !filters {
+            self.y += 8.;
+            return;
+        }
+        let r = if wide {
+            Rect::new(map.x1 + 6., r.y0, r.x1, r.y1)
+        } else {
+            self.y += 6.;
+            self.row(H)
+        };
+        let choices = std::iter::once("")
+            .chain(traders.iter().copied())
+            .map(|name| {
+                Choice::new(
+                    if name.is_empty() { "All traders" } else { name },
+                    trader == name,
+                    Action::Set("questFilter.trader".into(), json!(name)),
+                )
+            })
+            .collect();
+        let chip = box_at(r.x1 - 64., r.y0, 64., H);
+        self.select(Rect::new(r.x0, r.y0, chip.x0 - 6., r.y1), "Trader", choices);
+        self.chip(
+            chip,
+            "Loyalty",
+            loyalty,
+            Op::set("questFilter.loyalty", !loyalty),
+        );
+        self.tip(
+            chip,
+            "Only quests that raise your standing with their trader",
+        );
+        self.y += 8.;
+    }
+
     fn quest_head(&mut self, task: &Value, whole: bool) {
         let name = text(&task["name"]);
         let trader = text(&task["trader"]);
         let rep = num(&task["repOwn"]);
         let wiki = text(&task["wiki"]);
-        let w = self.width() - if wiki.is_empty() { 61. } else { 98. };
+        let w = self.width() - if wiki.is_empty() { 53. } else { 77. };
         let lines = self.wrap(&starred(task), w, BOLD);
         let r = self.row(25. + (lines.len() as f64 * LINE_H).max(17.));
-        self.block(r, CORNER, RAISE);
-        let all = box_at(r.x0 + 1., r.y0 + 2., 24., 24.);
-        self.checkbox(all.center(), whole, QUEST);
+        let all = box_at(r.x0, r.y0 + 2., 24., 24.);
+        self.checkbox(all.center(), whole, ON);
         self.hit(
             all,
             &format!("Whole quest done · {name}"),
@@ -244,51 +277,45 @@ impl Ui<'_> {
                 "Tick the whole quest"
             },
         );
-        self.lines(r.x0 + 28., r.y0 + 4., w, &lines, BOLD, QUEST);
+        self.lines(r.x0 + 27., r.y0 + 5., w, &lines, BOLD, TEXT);
         let unlocks = num(&task["unlocks"]);
         if unlocks > 0. {
-            let title = box_at(r.x0 + 28., r.y0 + 4., w, lines.len() as f64 * LINE_H);
+            let title = box_at(r.x0 + 27., r.y0 + 5., w, lines.len() as f64 * LINE_H);
             self.tip(title, format!("Leads to {unlocks} more quests"));
         }
-        let meta = box_at(r.x0 + 28., r.y1 - 20., w, LINE_H);
+        let meta = box_at(r.x0 + 27., r.y1 - 20., w, LINE_H);
         if rep > 0. {
-            let tag = standing(rep);
-            let tag_w = self.measure(&tag, META) + 10.;
-            let x = meta.x0 + self.measure(trader, SMALL).min((w - tag_w - 6.).max(0.)) + 6.;
-            self.left(
-                Rect::new(meta.x0, meta.y0, x - 6., meta.y1),
-                trader,
-                SMALL,
-                MUTED,
-            );
-            let badge = box_at(x, meta.y0, tag_w, LINE_H);
-            self.block(badge, 8., 0xff3d351d);
-            self.center(badge, &tag, META, QUEST);
+            self.left(meta, &format!("{trader} · {}", standing(rep)), SMALL, MUTED);
             self.tip(
-                badge,
+                meta,
                 format!("Standing with {trader} for finishing this quest"),
             );
         } else {
             self.left(meta, trader, SMALL, MUTED);
         }
+        let close = box_at(r.x1 - 25., r.y0 + 2., 24., 24.);
         if !wiki.is_empty() {
-            let link = box_at(r.x1 - 65., r.y0 + 4., 35., 24.);
-            self.center(
-                link,
-                "wiki",
-                META,
-                if self.hovered(link) { TEXT } else { MUTED },
+            let link = box_at(close.x0 - 24., r.y0 + 2., 24., 24.);
+            let color = if self.hovered(link) { TEXT } else { MUTED };
+            let p = link.center();
+            let shape = |points: &[(f64, f64)]| {
+                points
+                    .iter()
+                    .map(|(x, y)| p.offset(*x, *y))
+                    .collect::<Vec<_>>()
+            };
+            self.path(shape(&[(1., -5.), (5., -5.), (5., -1.)]), color, 1.4);
+            self.path(shape(&[(5., -5.), (-0.5, 0.5)]), color, 1.4);
+            self.path(
+                shape(&[(-1.5, -4.), (-5., -4.), (-5., 5.), (4., 5.), (4., 1.5)]),
+                color,
+                1.4,
             );
             self.hit(link, "Open wiki", Op::command("open", json!([wiki])));
             self.tip(link, "Open the wiki page in your browser");
         }
-        let close = box_at(r.x1 - 27., r.y0 + 4., 24., 24.);
-        self.center(
-            close,
-            "×",
-            Font::new(16., 500),
-            if self.hovered(close) { TEXT } else { MUTED },
-        );
+        let color = if self.hovered(close) { TEXT } else { MUTED };
+        self.cross(close.center(), 3.6, color);
         self.hit(
             close,
             "Stop showing this quest",
@@ -340,9 +367,6 @@ impl Ui<'_> {
             },
             text(&obj["text"])
         );
-        let w = self.width() - 36.;
-        let font = if pinned { BOLD } else { NORMAL };
-        let lines = self.wrap(&title, w, font);
         let tag = if how.is_empty() { "" } else { "auto" };
         let tag_w = if tag.is_empty() {
             0.
@@ -350,26 +374,45 @@ impl Ui<'_> {
             self.measure(tag, META) + 14.
         };
         let extra = tag_w + if edit { 53. } else { 0. };
-        let wrap_meta = extra + self.measure(&meta, SMALL) > w;
+        // A short distance stands beside the step, anything longer below it.
+        let meta_w = self.measure(&meta, SMALL);
+        let beside = extra == 0. && meta_w <= (self.width() * 0.3).min(90.);
+        let w = self.width() - 32. - if beside { meta_w + 10. } else { 0. };
+        let font = if pinned { BOLD } else { NORMAL };
+        let lines = self.wrap(&title, w, font);
+        let wrap_meta = extra + meta_w > w;
         let height = lines.len().max(1) as f64 * LINE_H;
-        let r =
-            self.row(height + if edit { 34. } else { 27. } + if wrap_meta { LINE_H } else { 0. });
-        self.block(r, 2., CARD);
-        let check = box_at(r.x0 + 1., r.y0 + 2., 24., 24.);
-        self.checkbox(check.center(), done, QUEST);
+        let below = if beside {
+            9.
+        } else if edit {
+            34.
+        } else {
+            27.
+        };
+        let r = self.row(height + below + if wrap_meta && !beside { LINE_H } else { 0. });
+        let check = box_at(r.x0, r.y0 + 1., 24., 24.);
+        self.checkbox(check.center(), done, ON);
         self.hit(
             check,
             &format!("Done · {title}"),
             Op::command("objectiveDone", json!([id, !done])),
         );
-        let label = box_at(r.x0 + 28., r.y0 + 5., w, height);
+        let label = box_at(r.x0 + 27., r.y0 + 4., w, height);
+        // The destination is yellow here as it is on the map.
         let color = if done || points.is_empty() {
             MUTED
-        } else if pinned || self.hovered(label) {
+        } else if pinned {
             QUEST
         } else {
             TEXT
         };
+        if !points.is_empty() && self.hovered(label) {
+            self.block(
+                Rect::new(label.x0 - 3., label.y0 - 3., label.x1 + 1., label.y1 + 3.),
+                CORNER,
+                HOVER,
+            );
+        }
         self.lines(label.x0, label.y0, w, &lines, font, color);
         if done {
             self.strike(label, &lines, font);
@@ -415,7 +458,9 @@ impl Ui<'_> {
                 "How many seconds it takes to stash this item (1–600). Then the route goes on to the next stop.",
             );
         }
-        let m = if wrap_meta {
+        let m = if beside {
+            box_at(r.x1 - meta_w - 5., label.y0, meta_w, LINE_H)
+        } else if wrap_meta {
             box_at(label.x0, y + if edit { 23. } else { LINE_H }, w, LINE_H)
         } else {
             box_at(
@@ -465,7 +510,7 @@ impl Ui<'_> {
             box_at(r.x0 + 26., r.y0 + 1., w, 23.),
             &value,
             BOLD,
-            if got > 0. { QUEST } else { MUTED },
+            if got > 0. { TEXT } else { MUTED },
         );
     }
 
@@ -526,7 +571,7 @@ impl Ui<'_> {
             if self.hovered(r) {
                 self.block(r, CORNER, RAISE);
             }
-            self.checkbox(Point::new(r.x0 + 11., r.center().y), active, QUEST);
+            self.checkbox(Point::new(r.x0 + 11., r.center().y), active, ON);
             let maps = array(&q["maps"]);
             let meta = match maps {
                 _ if self.model.tab == Tab::Map => &format!("Lv {}", num(&q["level"]).max(1.)),
@@ -556,13 +601,7 @@ impl Ui<'_> {
                 left,
                 &starred(q),
                 if active { BOLD } else { NORMAL },
-                if active {
-                    QUEST
-                } else if completed {
-                    MUTED
-                } else {
-                    TEXT
-                },
+                if completed { MUTED } else { TEXT },
             );
             self.left(right, &meta, SMALL, MUTED);
         }
@@ -574,7 +613,7 @@ impl Ui<'_> {
     }
 
     fn all_quests(&mut self) {
-        self.y += 5.;
+        self.y += 4.;
         let tight = self.width() < 235.;
         let r = self.row(25.);
         let search = if tight {
@@ -607,8 +646,7 @@ impl Ui<'_> {
             self.model.only_map,
             Op::MapOnly,
         );
-        self.y += 5.;
-        self.rule();
+        self.y += 2.;
         self.start_body();
         if !self.state["index"].is_array() {
             self.note("Loading quests…", MUTED);
@@ -653,8 +691,14 @@ impl Ui<'_> {
         if rows.iter().all(Vec::is_empty) {
             self.note("No quests match.", MUTED);
         }
-        for (rank, q) in rows.into_iter().flatten() {
-            self.quest_row(q, rank == 0, rank == 2);
+        for (title, list) in ["Active", "Others", "Completed"].into_iter().zip(rows) {
+            if list.is_empty() {
+                continue;
+            }
+            self.section_of(title, &list.len().to_string());
+            for (rank, q) in list {
+                self.quest_row(q, rank == 0, rank == 2);
+            }
         }
     }
 
@@ -708,39 +752,35 @@ impl Ui<'_> {
         let transit = raid["transit"] == true;
         let zone = text(&raid["zone"]);
         let numbers = &raid["numbers"];
-        if listed {
-            self.note("Read from the game this raid. EX1 means EXFIL01.", GOOD);
+        let editable = side == "pmc" && !listed && !transit;
+        let mut help: Vec<String> = Vec::new();
+        let heading = if listed {
+            help.push("EX1 means EXFIL01.".into());
+            "Read from the game this raid".to_owned()
+        } else if side.is_empty() {
+            "Exits".to_owned()
+        } else if side == "scav" {
+            help.push("The game assigns a different set each raid.".into());
+            "Possible Scav exits".to_owned()
+        } else if transit {
+            help.push("You came from another map, so all spawn sides are shown.".into());
+            "Transit arrival".to_owned()
+        } else if num(&raid["zones"]) <= 1. {
+            "PMC exits".to_owned()
+        } else if zone.is_empty() {
+            "All spawn sides".to_owned()
+        } else if raid["by"] == "near" {
+            format!("{zone} spawn (likely)")
         } else {
-            let mut status = if side.is_empty() {
-                "Waiting for the game to identify your character.".into()
-            } else if side == "scav" {
-                "Possible Scav exits. The game assigns a different set each raid.".into()
-            } else if transit {
-                "Transit arrival. All spawn sides are shown.".into()
-            } else if num(&raid["zones"]) <= 1. {
-                "PMC exits for this map.".into()
-            } else if zone.is_empty() {
-                "Showing all spawn sides.".into()
-            } else {
-                format!(
-                    "{zone} spawn{}.",
-                    if raid["by"] == "near" {
-                        " (likely)"
-                    } else {
-                        ""
-                    }
-                )
-            };
+            format!("{zone} spawn")
+        };
+        let er = &self.state["status"]["exitRead"];
+        if !listed {
             if numbers.as_object().is_some_and(|m| !m.is_empty()) {
-                status.push_str(" EX numbers use the saved order.");
+                help.push("EX numbers use the saved order.".into());
             }
-            self.note(&status, MUTED);
-            let er = &self.state["status"]["exitRead"];
             if er["on"] != true {
-                self.note(
-                    "Reading screenshots is off under Settings › Map › Exits.",
-                    MUTED,
-                );
+                help.push("Reading screenshots is off under Settings › Map › Exits.".into());
             } else {
                 let key = text(&er["key"]);
                 let key_name = if key.is_empty() {
@@ -753,11 +793,27 @@ impl Ui<'_> {
                 } else {
                     " and take a screenshot while the list is visible."
                 };
-                self.note(
-                    &format!("To check this raid’s list, press {key_name}{how}"),
-                    MUTED,
-                );
+                help.push(format!("To check this raid’s list, press {key_name}{how}"));
             }
+        }
+        if editable {
+            let scope = if zone.is_empty() {
+                "all sides"
+            } else {
+                "this spawn side"
+            };
+            help.push(format!("Match the EXFIL numbers by hand for {scope}. Once numbered, only those exits appear by default."));
+        }
+        self.y += 2.;
+        let r = self.row(30.);
+        let head = Rect::new(r.x0 + 2., r.y0, r.x1 - 32., r.y1);
+        self.left(head, &heading, TITLE, TEXT);
+        if self.question(box_at(r.x1 - 28., r.y0 + 2., 26., 26.), "exits") {
+            for paragraph in &help {
+                self.note(paragraph, MUTED);
+            }
+        }
+        if !listed {
             let last = &er["last"];
             if started
                 && last["state"] != "read"
@@ -767,6 +823,7 @@ impl Ui<'_> {
                 self.note(text(&last["text"]), MUTED);
             }
             if side.is_empty() {
+                self.note("Waiting for the game to identify your character.", MUTED);
                 return;
             }
         }
@@ -784,15 +841,6 @@ impl Ui<'_> {
                 .cmp(&rank(b))
                 .then_with(|| compare_name(text(&a["name"]), text(&b["name"])))
         });
-        let editable = side == "pmc" && !listed && !transit;
-        if editable {
-            let scope = if zone.is_empty() {
-                "all sides"
-            } else {
-                "this spawn side"
-            };
-            self.note(&format!("Match the EXFIL numbers by hand for {scope}. Once numbered, only those exits appear by default."), MUTED);
-        }
         let max = numbers
             .as_object()
             .into_iter()
@@ -809,12 +857,26 @@ impl Ui<'_> {
             };
             let name = exit_label(text(&e["name"]), needs);
             let n = number(e);
+            // The same colours as on the map.
+            let color = match text(&e["faction"]) {
+                "scav" => AMBER,
+                "shared" => 0xff6fbcff,
+                _ => GOOD,
+            };
+            let field = if editable { 92. } else { 44. };
+            let w = self.width() - field - 26.;
+            let lines = self.wrap(&name, w, NORMAL);
+            let h = lines.len() as f64 * LINE_H;
+            let r = self.row((h + 8.).max(31.));
+            self.marker(Point::new(r.x0 + 7., r.center().y), 4., color);
+            self.lines(r.x0 + 19., r.center().y - h / 2., w, &lines, NORMAL, TEXT);
+            let field = box_at(r.x1 - field, r.center().y - 13., field, 26.);
             if editable {
                 let options = (0..=max)
                     .map(|i| {
                         Choice::new(
                             if i == 0 {
-                                "–".to_owned()
+                                "No number".to_owned()
                             } else {
                                 format!("EXFIL{i:02}")
                             },
@@ -823,22 +885,14 @@ impl Ui<'_> {
                         )
                     })
                     .collect();
-                self.select_row(&name, options);
-            } else {
-                self.rule();
-                self.y += 4.;
-                let lines = self.wrap(&name, self.width() - 42., NORMAL);
-                let r = self.row(lines.len() as f64 * LINE_H);
-                self.lines(r.x0, r.y0, r.width() - 42., &lines, NORMAL, TEXT);
-                if n != 0 {
-                    self.center(
-                        box_at(r.x1 - 39., r.y0, 39., r.height()),
-                        &format!("EX{n}"),
-                        BOLD,
-                        GOOD,
-                    );
-                }
-                self.y += 4.;
+                let shown = if n == 0 {
+                    "Number".to_owned()
+                } else {
+                    format!("EXFIL{n:02}")
+                };
+                self.select_as(field, &name, &shown, options);
+            } else if n != 0 {
+                self.center(field, &format!("EX{n}"), BOLD, color);
             }
         }
     }

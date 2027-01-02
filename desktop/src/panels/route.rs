@@ -119,16 +119,13 @@ impl Ui<'_> {
         }
         let list = array(&route["quests"]);
         let chosen = list.iter().filter(|q| q["in"] == true).count();
-        let todo = list
-            .iter()
-            .filter(|q| q["in"] == true && q["done"] != true)
-            .count();
         let stops = array(&route["stops"]);
-        let summary = format!(
-            "{}, {}",
-            plural(todo, "quest", "quests"),
-            plural(stops.len(), "stop", "stops")
-        );
+        let few = plural(stops.len(), "stop", "stops");
+        let full = if num(&route["total"]) > 0. {
+            format!("{few}, {}", meters(&route["total"]))
+        } else {
+            few.clone()
+        };
         let packed = array(&route["packed"]);
         let n = supplies(route).count();
         let count = supplies(route)
@@ -136,50 +133,43 @@ impl Ui<'_> {
             .count();
         let name = text(&route["name"]);
         let compact = self.stage.height() < 225.;
-        let full = self.width() >= 330.;
         if !compact {
-            let r = self.row(if full { 30. } else { 42. });
-            self.back_button(box_at(r.x0, r.y0 + 2., 25., 25.));
-            if full {
-                let w = self.measure(&summary, SMALL).min(r.width() * 0.6);
-                self.left(
-                    box_at(r.x0 + 30., r.y0, r.width() - 38. - w, r.height()),
-                    name,
-                    TITLE,
-                    TEXT,
-                );
-                self.left(
-                    box_at(r.x1 - w, r.y0, w, r.height()),
-                    &summary,
-                    SMALL,
-                    MUTED,
-                );
-            } else {
-                self.left(
-                    box_at(r.x0 + 30., r.y0 + 3., r.width() - 30., 19.),
-                    name,
-                    TITLE,
-                    TEXT,
-                );
-                self.left(
-                    box_at(r.x0 + 30., r.y0 + 23., r.width() - 30., 17.),
-                    &summary,
-                    SMALL,
-                    MUTED,
-                );
-            }
+            let r = self.row(28.);
+            self.back_button(box_at(r.x0 - 1., r.y0, 26., 26.));
+            let left = r.x0 + 30.;
+            // A long name needs the room more than the length of the route.
+            let room = r.x1 - left - self.measure(name, TITLE) - 12.;
+            let summary = [full.as_str(), few.as_str()]
+                .into_iter()
+                .find(|s| self.measure(s, SMALL) <= room)
+                .unwrap_or("");
+            let w = self.measure(summary, SMALL);
+            self.left(
+                Rect::new(left, r.y0, r.x1 - w - 12., r.y0 + 26.),
+                name,
+                TITLE,
+                TEXT,
+            );
+            self.left(
+                Rect::new(r.x1 - w - 4., r.y0, r.x1 - 4., r.y0 + 26.),
+                summary,
+                SMALL,
+                MUTED,
+            );
+            self.y += 2.;
         }
-        let tabs = self.row(30.);
-        if compact {
-            self.back_button(box_at(tabs.x0, tabs.y0 + 2., 21., 25.));
-        }
-        let left = tabs.x0 + if compact { 22. } else { 0. };
-        let w = (tabs.x1 - left) / 3.;
+        let tabs = self.row(29.);
+        let left = if compact {
+            self.back_button(box_at(tabs.x0 - 1., tabs.y0 + 1., 24., 26.));
+            tabs.x0 + 26.
+        } else {
+            tabs.x0
+        };
         let segments = [
             (
                 Segment::Quests,
                 "Quests",
-                format!("{chosen} of {}", list.len()),
+                format!("{chosen}/{}", list.len()),
             ),
             (
                 Segment::Pack,
@@ -187,61 +177,34 @@ impl Ui<'_> {
                 if n == 0 {
                     String::new()
                 } else {
-                    format!("{count} of {n}")
+                    format!("{count}/{n}")
                 },
             ),
-            (
-                Segment::Steps,
-                "Stops",
-                if num(&route["total"]) == 0. {
-                    String::new()
-                } else {
-                    meters(&route["total"])
-                },
-            ),
-        ];
-        for (i, (segment, label, info)) in segments.into_iter().enumerate() {
-            let r = box_at(left + w * i as f64, tabs.y0, w, tabs.height());
-            let full_label = format!("{label} {info}");
-            let short = if w < 56. {
-                ["Quests", "Bring", "Stops"][i]
-            } else {
-                label
-            };
-            let shown = if self.measure(&full_label, META) + 5. <= w {
-                &full_label
-            } else {
-                short
-            };
-            let active = plan.segment == segment;
-            self.center(
-                r.expand(-1.),
-                shown,
-                META,
-                if active || self.hovered(r) {
-                    TEXT
-                } else {
-                    MUTED
-                },
-            );
-            if active {
-                self.block(box_at(r.x0 + 1., r.y1 - 2., w - 2., 2.), 1., QUEST);
-            }
-            self.hit(r, label, Op::Segment(segment));
-            self.tip(r, full_label);
-        }
-        self.rule();
-        let preview = plan.segment != Segment::Pack;
+            (Segment::Steps, "Stops", stops.len().to_string()),
+        ]
+        .map(|(segment, title, count)| {
+            let mut item = Segmented::new(title, plan.segment == segment, Op::Segment(segment));
+            item.count = count;
+            item
+        });
+        self.segments(Rect::new(left, tabs.y0, tabs.x1, tabs.y1), true, &segments);
+        self.y += 8.;
+        // While choosing quests, the map only shows where the clicked one leads.
+        let preview = match plan.segment {
+            Segment::Quests => plan.selected.is_some(),
+            Segment::Pack => false,
+            Segment::Steps => true,
+        };
         if preview && !compact {
-            let h = (self.stage.height() * 0.34)
-                .clamp(72., 260.)
+            let h = (self.stage.height() * 0.25)
+                .clamp(72., 220.)
                 .min(self.stage.height() - self.y - 63.);
             self.route_preview(route, h);
         }
         self.start_body();
         if compact {
             self.paragraph(name, TITLE, TEXT);
-            self.note(&summary, MUTED);
+            self.note(&full, MUTED);
             if preview {
                 self.route_preview(route, (self.stage.height() * 0.47).max(64.));
             }
@@ -277,19 +240,21 @@ impl Ui<'_> {
                 key: text(&route["key"]).into(),
                 selected: self.model.plan.selected.clone(),
             });
+            self.round_picture(r);
         }
-        self.y += 3.;
+        self.y += 6.;
     }
 
     fn tier(&mut self, r: Rect, tier: &str) {
-        let color = match tier {
-            "S" => 0xffff7f7f,
-            "A" => 0xffffbf7f,
-            "B" => 0xffffdf7f,
-            _ => 0xffbfe07f,
+        // The best stand out most. Colours would look like something on the map.
+        let (fill, ink) = match tier {
+            "S" => (ON, INK),
+            "A" => (0xffb6b4ab, INK),
+            "B" => (0xff44494c, TEXT),
+            _ => (HOVER, MUTED),
         };
-        self.block(r, 6., color);
-        self.center(r, tier, TITLE, INK);
+        self.block(r, 6., fill);
+        self.center(r, tier, TITLE, ink);
     }
 
     fn item_icon(&mut self, r: Rect, data: &Value, ids: &[Value]) {
@@ -314,23 +279,14 @@ impl Ui<'_> {
         }
     }
 
-    fn route_card(&mut self, start: usize, rect: Rect, fill: Color, edge: Color) {
-        // Variable-height cards can only know the enclosing box after
-        // measuring their text and child controls.
-        self.panel(rect, 9., fill, edge);
-        let paint = &mut self.page.frame.paint;
-        if paint.len() > start
-            && intersect(rect, self.clip).is_some_and(|r| r.height() > 1. && r.width() > 1.)
-        {
-            paint[start..].rotate_right(1);
-        }
-    }
-
     /// Work for one trader: their quests lead the ranking and the route.
-    fn trader_choice(&mut self) {
+    fn trader_choice(&mut self, help: &str) {
         let current = text(&self.state["route"]["trader"]);
         let traders = array(&self.state["traders"]);
         if traders.is_empty() && current.is_empty() {
+            if !help.is_empty() {
+                self.note(help, MUTED);
+            }
             return;
         }
         let choice = |label: String, name: &str| {
@@ -353,25 +309,42 @@ impl Ui<'_> {
         if choices.iter().all(|c| !c.on) {
             choices.push(choice(current.into(), current));
         }
-        self.left(
-            box_at(self.x, self.y, self.width(), LINE_H),
-            "Best route for",
-            SMALL,
-            MUTED,
-        );
-        self.y += LINE_H + 2.;
-        let r = self.row(26.);
+        let label = "Best route for";
+        let label_w = self.measure(label, NORMAL) + 10.;
+        let mut r = self.row(26.);
+        let asks = if help.is_empty() {
+            None
+        } else {
+            r.x1 -= 30.;
+            Some(box_at(r.x1 + 4., r.y0, 26., 26.))
+        };
+        // Without room for both, the list speaks for itself.
+        if r.width() - label_w >= 110. {
+            self.left(
+                box_at(r.x0 + 2., r.y0, label_w, r.height()),
+                label,
+                NORMAL,
+                MUTED,
+            );
+            r.x0 += label_w;
+        }
         self.select(r, "Trader for the route", choices);
         self.tip(
             r,
             "Choose a trader to raise their loyalty as soon as possible. Quests of other traders are only added when they are on the way.",
         );
-        self.y += 7.;
+        self.y += 6.;
+        if let Some(button) = asks {
+            if self.question(button, "the order") {
+                self.note(help, MUTED);
+            }
+        }
+        self.y += 2.;
     }
 
     fn plan_maps(&mut self) {
         let maps = array(&self.state["plan"]);
-        self.trader_choice();
+        self.trader_choice("");
         let trader = text(&self.state["route"]["trader"]);
         if maps.is_empty() && !trader.is_empty() {
             self.note(&format!("No active quests from {trader} with something to do on a map. Choose another trader or accept more of their quests."), MUTED);
@@ -382,11 +355,12 @@ impl Ui<'_> {
             return;
         }
         for (i, m) in maps.iter().enumerate() {
+            let best = i == 0;
             let start = self.page.frame.paint.len();
             let top = self.y;
             self.y += 7.;
-            self.x += 8.;
-            self.right -= 8.;
+            self.x += 9.;
+            self.right -= 9.;
             let head = self.row(24.);
             let name = text(&m["name"]);
             self.tier(box_at(head.x0, head.y0 + 1., 22., 22.), text(&m["tier"]));
@@ -395,14 +369,28 @@ impl Ui<'_> {
             } else {
                 String::new()
             };
-            let w = self.measure(&rep, META) + 4.;
+            let arrow = if best { 0. } else { 14. };
+            let w = self.measure(&rep, BOLD) + 2.;
             self.left(
-                box_at(head.x0 + 29., head.y0, head.width() - w - 33., 24.),
+                box_at(head.x0 + 30., head.y0, head.width() - w - arrow - 36., 24.),
                 name,
-                if i == 0 { Font::new(15., 700) } else { TITLE },
+                if best { Font::new(14., 700) } else { TITLE },
                 TEXT,
             );
-            self.center(box_at(head.x1 - w, head.y0, w, 24.), &rep, META, QUEST);
+            self.left(
+                box_at(head.x1 - w - arrow, head.y0, w, 24.),
+                &rep,
+                BOLD,
+                TEXT,
+            );
+            if !best {
+                let p = Point::new(head.x1 - 4., head.center().y);
+                self.path(
+                    vec![p.offset(-2., -4.), p.offset(2., 0.), p.offset(-2., 4.)],
+                    MUTED,
+                    1.5,
+                );
+            }
             let mut line = plural(array(&m["tasks"]).len(), "quest", "quests");
             let stops = num(&m["stops"]) as usize;
             if stops > 0 {
@@ -412,7 +400,12 @@ impl Ui<'_> {
             if off > 0 {
                 line.push_str(&format!(", {off} not on the route"));
             }
-            self.note(&line, MUTED);
+            line.push('.');
+            if best && trader.is_empty() {
+                line.push_str(" Gives you the most right now.");
+            } else if best {
+                line.push_str(&format!(" Gives you the most with {trader}."));
+            }
             let mut list: Vec<_> = supplies(m)
                 .map(|b| (array(&b["ids"]), num(&b["n"])))
                 .collect();
@@ -426,24 +419,24 @@ impl Ui<'_> {
                 }
             }
             if list.is_empty() {
-                self.note("Nothing to bring", MUTED);
-            } else {
-                let label_w = self.measure("Bring", SMALL) + 6.;
-                self.left(box_at(self.x, self.y, label_w, 26.), "Bring", SMALL, MUTED);
-                let mut x = self.x + label_w;
+                line.push_str(" Nothing to bring.");
+            }
+            self.note(&line, MUTED);
+            if !list.is_empty() {
+                let mut x = self.x;
                 for (j, (ids, count)) in list.iter().take(10).enumerate() {
                     let qty = if *count > 1. {
                         format!("×{count}")
                     } else {
                         String::new()
                     };
-                    let w = 32. + self.measure(&qty, META);
+                    let w = 32. + self.measure(&qty, META) + if qty.is_empty() { 0. } else { 5. };
                     if x + w > self.right {
                         self.y += 31.;
                         x = self.x;
                     }
                     self.item_icon(box_at(x, self.y, 26., 26.), m, ids);
-                    self.left(box_at(x + 28., self.y, w - 28., 26.), &qty, META, QUEST);
+                    self.left(box_at(x + 30., self.y, w - 30., 26.), &qty, META, TEXT);
                     x += w;
                     if j == 9 && list.len() > 10 {
                         if x + 36. > self.right {
@@ -458,30 +451,23 @@ impl Ui<'_> {
                         );
                     }
                 }
-                self.y += 31.;
+                self.y += 33.;
             }
-            if i == 0 {
-                if trader.is_empty() {
-                    self.note("This map gives you the most right now", MUTED);
-                } else {
-                    self.note(&format!("This map gives you the most with {trader}"), MUTED);
-                }
-                let r = self.row(25.);
-                self.block(r, CORNER, QUEST);
-                self.center(r, "Plan route", BOLD, INK);
+            if best {
+                let r = self.row(28.);
+                self.primary(r, "Plan route");
+                self.y += 2.;
             }
-            self.x -= 8.;
-            self.right += 8.;
+            self.x -= 9.;
+            self.right += 9.;
             self.y += 7.;
             let r = Rect::new(self.x, top, self.right, self.y);
-            let fill = if self.hovered(r) {
-                RAISE
-            } else if i == 0 {
-                0xff25231b
-            } else {
-                CARD
+            let fill = match (best, self.hovered(r)) {
+                (true, _) => RAISE,
+                (_, true) => RAISE,
+                _ => CARD,
             };
-            self.route_card(start, r, fill, if i == 0 { 0xff796d36 } else { LINE });
+            self.card(start, r, fill, false);
             self.hit(r, name, Op::PlanMap(text(&m["key"]).into()));
             self.y += 7.;
         }
@@ -489,17 +475,17 @@ impl Ui<'_> {
 
     fn route_choices(&mut self, d: &Value) {
         let list = array(&d["quests"]);
-        self.trader_choice();
         if list.is_empty() {
+            self.trader_choice("");
             self.note("Everything on this map is done.", MUTED);
             self.finished(d);
             return;
         }
         let trader = text(&d["trader"]);
         if trader.is_empty() {
-            self.note("Quests that give the most loyalty and experience come first. Low-tier quests are added when they are on the way. Click a quest to see what it needs.", MUTED);
+            self.trader_choice("Quests that give the most loyalty and experience come first. Low-tier quests are added when they are on the way. Click a quest to see where it leads and what it needs.");
         } else {
-            self.note(&format!("All quests that raise your standing with {trader} are on the route. Others are only added when they are on the way. Click a quest to see what it needs."), MUTED);
+            self.trader_choice(&format!("All quests that raise your standing with {trader} are on the route. Others are only added when they are on the way. Click a quest to see where it leads and what it needs."));
         }
         let mut others = false;
         for q in list {
@@ -513,9 +499,9 @@ impl Ui<'_> {
             let inside = q["in"] == true;
             let start = self.page.frame.paint.len();
             let top = self.y;
-            self.y += 5.;
-            self.x += 7.;
-            self.right -= 7.;
+            self.y += 7.;
+            self.x += 9.;
+            self.right -= 9.;
             let mut info = Vec::new();
             if !text(&q["trader"]).is_empty() {
                 info.push(text(&q["trader"]).to_owned());
@@ -529,16 +515,28 @@ impl Ui<'_> {
             if num(&q["unlocks"]) > 0. {
                 info.push(format!("leads to {} more quests", num(&q["unlocks"])));
             }
-            let w = self.width() - 70.;
+            let mut about = info.join(" · ");
+            if !inside {
+                let mut why = if q["pick"] == "out" {
+                    "Removed by you"
+                } else {
+                    "Left out for now"
+                }
+                .to_owned();
+                if !q["detour"].is_null() {
+                    why.push_str(&format!(", would add {}", meters(&q["detour"])));
+                }
+                about.push('\n');
+                about.push_str(&why);
+            }
+            let w = self.width() - 72.;
             let lines = self.wrap(&quests::starred(q), w, BOLD);
-            let meta = self.wrap(&info.join(", "), w, SMALL);
+            let meta = self.wrap(&about, w, SMALL);
             let r = self.row(((lines.len() + meta.len()) as f64 * LINE_H).max(34.));
             let label = Rect::new(r.x0, r.y0, r.x1 - 39., r.y1);
             let toggle = box_at(r.x1 - 36., r.y0, 36., 30.);
             self.tier(box_at(r.x0, r.y0 + 3., 22., 22.), text(&q["tier"]));
-            let color = if selected || self.hovered(label) {
-                QUEST
-            } else if inside {
+            let color = if inside || selected || self.hovered(label) {
                 TEXT
             } else {
                 MUTED
@@ -565,21 +563,6 @@ impl Ui<'_> {
                 Op::command("routePick", json!([id, if inside { "out" } else { "in" }])),
             );
             self.tip(toggle, prompt);
-            if !inside {
-                let mut why = if q["pick"] == "out" {
-                    "Removed by you"
-                } else {
-                    "Left out for now"
-                }
-                .to_owned();
-                if !q["detour"].is_null() {
-                    why.push_str(&format!(
-                        ", would add {} to the route",
-                        meters(&q["detour"])
-                    ));
-                }
-                self.note(&why, AMBER);
-            }
             if selected {
                 for o in array(&q["objs"]) {
                     self.route_action(d, o, true, o["done"] == true, text(&o["id"]));
@@ -598,11 +581,11 @@ impl Ui<'_> {
                     );
                 }
             }
-            self.x -= 7.;
-            self.right += 7.;
-            self.y += 5.;
+            self.x -= 9.;
+            self.right += 9.;
+            self.y += 7.;
             let rect = Rect::new(self.x, top, self.right, self.y);
-            self.route_card(start, rect, CARD, if selected { 0xff958038 } else { LINE });
+            self.card(start, rect, CARD, selected);
             self.y += 6.;
         }
         self.finished(d);
@@ -631,7 +614,7 @@ impl Ui<'_> {
         let tick = !id.is_empty();
         if tick {
             let check = box_at(self.x, self.y + 2., 24., 24.);
-            self.checkbox(check.center(), done, QUEST);
+            self.checkbox(check.center(), done, ON);
             self.hit(
                 check,
                 &format!("Done · {}", text(&o["text"])),
@@ -716,14 +699,14 @@ impl Ui<'_> {
                 needs.push(name);
             }
             if !needs.is_empty() {
-                self.paragraph(&format!("Needs {}", needs.join(", ")), SMALL, QUEST);
+                self.paragraph(&format!("Needs {}", needs.join(", ")), SMALL, TEXT);
             }
         }
         if !b["from"].is_null() {
             self.paragraph(
                 &format!("Between {}:00 and {}:00", num(&b["from"]), num(&b["to"])),
                 SMALL,
-                QUEST,
+                TEXT,
             );
         }
         if tick {
@@ -803,69 +786,8 @@ impl Ui<'_> {
                 continue;
             }
             self.section(title);
-            let columns = ((self.width() + 6.) / 90.).floor().max(1.) as usize;
-            let w = (self.width() + 6.) / columns as f64 - 6.;
-            for row in list.chunks(columns) {
-                let mut height: f64 = 0.;
-                for (i, b) in row.iter().enumerate() {
-                    let x = self.x + i as f64 * (w + 6.);
-                    let key = text(&b["key"]);
-                    let on = packed.contains(&b["key"]);
-                    let ids = array(&b["ids"]);
-                    let first = text(&b["ids"][0]);
-                    let mut name = item(d, first, key.starts_with("k:")).to_owned();
-                    if name == "Item" && key.starts_with("k:") {
-                        name = "Key".into();
-                    }
-                    if ids.len() > 1 {
-                        name.push_str(" or similar");
-                    }
-                    let mut lines = self.wrap(&name, w - 6., SMALL);
-                    if lines.len() > 2 {
-                        lines.truncate(2);
-                        lines[1].push('…');
-                    }
-                    let tile = box_at(x, self.y, w, 67. + lines.len() as f64 * LINE_H);
-                    let edge = if on {
-                        GOOD
-                    } else if self.hovered(tile) {
-                        QUEST
-                    } else {
-                        LINE
-                    };
-                    self.panel(tile, 9., if on { 0xff1c2b22 } else { CARD }, edge);
-                    self.checkbox(Point::new(x + w - 12., self.y + 13.), on, GOOD);
-                    self.item_icon(box_at(x + 5., self.y + 4., 39., 39.), d, ids);
-                    if num(&b["n"]) > 1. {
-                        self.left(
-                            box_at(x + 46., self.y + 23., w - 49., 20.),
-                            &format!("×{}", num(&b["n"])),
-                            BOLD,
-                            QUEST,
-                        );
-                    }
-                    for (n, stop) in array(&b["stops"]).iter().take(3).enumerate() {
-                        self.number_badge(
-                            Point::new(x + 14. + n as f64 * 20., self.y + 54.),
-                            num(stop) as usize,
-                            false,
-                        );
-                    }
-                    self.lines(
-                        x + 3.,
-                        self.y + 64.,
-                        w - 6.,
-                        &lines,
-                        SMALL,
-                        if on { MUTED } else { TEXT },
-                    );
-                    self.hit(tile, &name, Op::command("packed", json!([key, !on])));
-                    if self.hovered(tile) {
-                        self.tip(tile, item_tip(d, ids));
-                    }
-                    height = height.max(tile.height());
-                }
-                self.y += height + 6.;
+            for b in list {
+                self.supply(d, b, packed.contains(&b["key"]));
             }
         }
         if !gear.is_empty() {
@@ -910,14 +832,65 @@ impl Ui<'_> {
         } else {
             box_at(self.right - 110., footer.center().y - 13., 110., 26.)
         };
-        self.block(go, CORNER, QUEST);
-        self.center(go, "Show stops", BOLD, INK);
+        self.primary(go, "Show stops");
         self.hit(go, "Show stops", Op::Segment(Segment::Steps));
         if fixed {
             self.body = true;
             self.clip = body;
             self.y = body_y;
         }
+    }
+
+    /// One thing to pack, with the stops that need it.
+    fn supply(&mut self, d: &Value, b: &Value, on: bool) {
+        let ids = array(&b["ids"]);
+        let mut name = item(d, text(&b["ids"][0]), false).to_owned();
+        if name == "Item" && text(&b["key"]).starts_with("k:") {
+            name = "Key".into();
+        }
+        if ids.len() > 1 {
+            name.push_str(" or similar");
+        }
+        let qty = if num(&b["n"]) > 1. {
+            format!("×{}", num(&b["n"]))
+        } else {
+            String::new()
+        };
+        let stops = array(&b["stops"]);
+        let qty_w = self.measure(&qty, BOLD);
+        let room = self.width() - 66. - if qty.is_empty() { 0. } else { qty_w + 10. };
+        // The name comes first where it is narrow.
+        let shown = stops
+            .len()
+            .min(3)
+            .min(((room - 70.) / 20.).max(0.) as usize);
+        let badges = shown as f64 * 20.;
+        let w = (room - badges).max(20.);
+        let lines = self.wrap(&name, w, NORMAL);
+        let r = self.row((lines.len() as f64 * LINE_H + 12.).max(36.));
+        self.block(r, 9., if self.hovered(r) { RAISE } else { CARD });
+        let middle = r.center().y;
+        self.checkbox(Point::new(r.x0 + 15., middle), on, ON);
+        self.item_icon(box_at(r.x0 + 29., middle - 13., 26., 26.), d, ids);
+        let top = middle - lines.len() as f64 * LINE_H / 2.;
+        let color = if on { MUTED } else { TEXT };
+        self.lines(r.x0 + 62., top, w, &lines, NORMAL, color);
+        let mut x = r.x1 - badges - 2.;
+        self.left(
+            box_at(x - qty_w - 6., r.y0, qty_w, r.height()),
+            &qty,
+            BOLD,
+            color,
+        );
+        for stop in stops.iter().take(shown) {
+            self.number_badge(Point::new(x + 9., middle), num(stop) as usize, false);
+            x += 20.;
+        }
+        self.hit(r, &name, Op::command("packed", json!([b["key"], !on])));
+        if self.hovered(r) {
+            self.tip(r, item_tip(d, ids));
+        }
+        self.y += 5.;
     }
 
     fn number_badge(&mut self, p: Point, n: usize, done: bool) {
@@ -936,10 +909,12 @@ impl Ui<'_> {
             } else {
                 "Planned from your spawn"
             };
-            self.note(source, MUTED);
-            self.single_button("Plan again from here", Op::command("routeHere", json!([])));
-        } else {
-            self.note("This order may change. In the raid, your first screenshot marks your spawn, and the route and the exit are planned from there.", MUTED);
+            self.action_row(
+                source,
+                "Plan again from here",
+                Some(Op::command("routeHere", json!([]))),
+            );
+            self.y += 4.;
         }
         if self.state["map"]["key"] != d["key"] {
             self.single_button(
@@ -949,7 +924,11 @@ impl Ui<'_> {
         }
         let stops = array(&d["stops"]);
         for stop in stops {
-            self.y += 6.;
+            let start = self.page.frame.paint.len();
+            let top = self.y;
+            self.y += 7.;
+            self.x += 8.;
+            self.right -= 8.;
             let current = d["live"] == true && stop["n"] == d["next"];
             let done = stop["done"] == true;
             let color = if current {
@@ -972,17 +951,28 @@ impl Ui<'_> {
                     self.route_action(d, obj, false, complete, text(&o["id"]));
                 }
             }
-            self.y += 6.;
-            self.rule();
+            self.x -= 8.;
+            self.right += 8.;
+            self.y += 5.;
+            let rect = Rect::new(self.x, top, self.right, self.y);
+            self.card(start, rect, CARD, current);
+            self.y += 7.;
         }
         if !stops.is_empty() && d["exit"].is_object() {
-            self.y += 6.;
+            self.x += 8.;
+            self.right -= 8.;
             self.stop_name(
                 &format!("Exit · {}", text(&d["exit"]["name"])),
                 &d["exit"]["leg"],
                 None,
                 GOOD,
             );
+            self.x -= 8.;
+            self.right += 8.;
+        }
+        if d["live"] != true && !stops.is_empty() {
+            self.y += 6.;
+            self.note("This order may change. In the raid, your first screenshot marks your spawn, and the route and the exit are planned from there.", MUTED);
         }
         let loose = array(&d["loose"]);
         if !loose.is_empty() {

@@ -82,37 +82,14 @@ impl Ui<'_> {
             self.x += INDENT;
         }
         if asks {
-            let shown = self.model.explained.contains(name);
             let button = box_at(r.x1 - 28., r.center().y - 13., 26., 26.);
-            self.question(button, shown);
-            self.hit(button, &format!("Explain {name}"), Op::Help(name));
-            self.tip(
-                button,
-                if shown {
-                    "Hide the explanation"
-                } else {
-                    "What does this do?"
-                },
-            );
-            if shown {
+            if self.question(button, name) {
                 for paragraph in help {
                     self.note(paragraph, MUTED);
                 }
             }
         }
         open
-    }
-
-    fn question(&mut self, r: Rect, shown: bool) {
-        let ink = if shown {
-            self.marker(r.center(), 8., ON);
-            INK
-        } else {
-            let color = if self.hovered(r) { TEXT } else { MUTED };
-            self.panel(Rect::at(r.center(), 17., 17.), 8.5, BASE, color);
-            color
-        };
-        self.center(r, "?", META, ink);
     }
 
     fn preferences(&mut self) {
