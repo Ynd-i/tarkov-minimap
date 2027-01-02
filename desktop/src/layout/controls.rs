@@ -274,7 +274,8 @@ impl Controls {
             }
         };
         let side_w = wide(&side, arrow);
-        let least = side_w.min(40. + 2. * PAD + arrow);
+        // Enough for the character.
+        let least = side_w.min(30. + 2. * PAD + arrow);
         let age_w = wide(age, 11.);
         let friends_w = wide(&hud.friends, 0.);
         let bare = if floors { icon + 2. * PAD } else { 0. };
