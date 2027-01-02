@@ -10,7 +10,7 @@ const LOOK_AWAY_MS: i64 = 8_000;
 const ZOOM_MS: i64 = 450;
 const WHEEL_IDLE_MS: i64 = 30_000;
 /// Metres to show around a building, and the least a building view can span.
-const BUILDING_EDGE: f64 = 4.;
+pub const BUILDING_EDGE: f64 = 4.;
 const BUILDING_LEAST: f64 = 30.;
 /// Outlines that differ by less are the same building, such as two of its floors.
 const SAME_BUILDING: f64 = 5.;

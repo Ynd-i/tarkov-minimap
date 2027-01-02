@@ -524,6 +524,48 @@ mod tests {
     }
 
     #[test]
+    fn a_room_behind_a_wall_keeps_the_view_of_its_building() {
+        // One unit is a metre. A hall, a store room behind a wall of 30 cm and
+        // a shed across the yard.
+        let bundle = json!({
+            "key":"city",
+            "def":{"bounds":[[-128,-128],[128,128]], "svgLayer":"ground"},
+            "svg":r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <g id="ground" class="building"><path d="M108 108h40v40h-40z
+                M148.3 120h3v6h-3z M160 120h6v6h-6z"/></g></svg>"#
+        });
+        let mut view = MapView::default();
+        view.resize(320., 320.);
+        view.sync(
+            &json!({
+                "map":{"key":"city","detectedKey":"city"}, "bundle":bundle,
+                "settings":{"raidView":"auto","zoomOnStart":false,"follow":true},
+                "raid":{"key":"city","startT":1}, "player":{"x":0,"z":0,"t":2}
+            }),
+            2,
+        );
+        let loaded = Loaded::read(bundle["svg"].as_str().unwrap(), &bundle["def"]).unwrap();
+        let mut now = 0;
+        let mut walk = |x: f64| {
+            view.live_position(x, 5., 1.);
+            let mut moved = false;
+            for _ in 0..3 {
+                now += 500;
+                moved |= view.indoor_check(building(&view, Some(&loaded.indoors)), now);
+            }
+            now += 1000;
+            let span = view.frame(now, false, None, |_, _| 20.).hud.span;
+            (moved, span.round(), view.camera().unwrap().center)
+        };
+        let hall = walk(0.);
+        assert!(hall.0);
+        assert_eq!(walk(22.), (false, hall.1, hall.2), "the store room");
+        assert_eq!(walk(0.), (false, hall.1, hall.2), "back in the hall");
+        let shed = walk(35.);
+        assert_eq!((shed.0, shed.1), (true, 30.), "the shed");
+    }
+
+    #[test]
     fn idle_layers_can_change_at_the_first_tile_retry() {
         let mut scene = Scene::<(), ()>::new(&Value::Null, cache(), Arc::new(|| {}));
         assert!(!scene.retry_due(1000));
