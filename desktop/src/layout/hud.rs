@@ -625,6 +625,7 @@ pub(super) fn controls(
     }
     let controls = Controls::place(view, hud, corner, measure);
     hud.panels.extend(&controls.groups);
+    hud.panels.extend(controls.bar());
     hud.panels.extend(view.cover.filter(|r| r.x0 > 0.));
     hud.controls = controls;
     if hud.near {

@@ -218,9 +218,7 @@ impl Chrome {
                 }
                 Control::Clock => text(r.x0 + 4., sizes.title(), hud.clock_color, paint),
                 Control::Handle => {
-                    if r.width() >= 24. {
-                        let wide = (r.width() - 8.).min(30.);
-                        let bar = Rect::at(Point::new(r.center().x, 11.), wide, 10.);
+                    if let Some(bar) = hud.controls.bar() {
                         paint.push(Paint::block(bar, 5., GLASS));
                         paint.push(Paint::block(bar.expand(-3.5), 1.5, MUTED));
                     }

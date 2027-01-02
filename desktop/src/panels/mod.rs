@@ -272,6 +272,7 @@ impl Panels {
     pub fn toggle(&mut self, panel: Panel) -> Vec<Action> {
         let show = self.open != Some(panel);
         let actions = self.close();
+        self.keyboard = false;
         if show {
             self.open = Some(panel);
             if panel == Panel::Settings {

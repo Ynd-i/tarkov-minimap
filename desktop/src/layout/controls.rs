@@ -115,6 +115,14 @@ pub struct Controls {
 }
 
 impl Controls {
+    /// The bar that shows where to grab the window.
+    pub fn bar(&self) -> Option<Rect> {
+        let handle = self.parts.iter().find(|p| p.control == Control::Handle)?;
+        let width = (handle.rect.width() - 8.).min(30.);
+        let middle = handle.rect.center().x;
+        (width > 0.).then(|| Rect::at(Point::new(middle, MARGIN + 5.), width, 10.))
+    }
+
     /// Whether they keep the pointer from the map at this point.
     pub fn cover(&self, p: Point) -> bool {
         self.groups.iter().any(|g| g.contains(p))
