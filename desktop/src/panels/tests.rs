@@ -209,9 +209,12 @@ fn menus_track_main_camera_follow_and_manual_modes() {
 fn another_map_can_be_chosen_without_leaving_the_quests() {
     let mut s = data();
     let mut m = panel(Panel::Quests);
-    assert!(labels(&frame(&mut m, &s, ROOM)).contains("Follow the game (City)"));
+    // The closed list only names the map.
+    let body = labels(&frame(&mut m, &s, ROOM));
+    assert!(body.contains("City") && !body.contains("Follow the game"));
     click(&mut m, &s, "Map");
     let popup = frame(&mut m, &s, ROOM);
+    assert!(labels(&popup).contains("Follow the game (City)"));
     assert!(!popup.overlay.is_empty() && popup.grip.is_none());
     assert_eq!(
         click(&mut m, &s, "Village"),
@@ -299,7 +302,7 @@ fn map_tasks_use_nearest_unfinished_point_then_name_and_keep_optional_actions() 
         command("questActive", json!(["later", true]))
     );
     assert_eq!(
-        click(&mut m, &s, "Pays loyalty"),
+        click(&mut m, &s, "Loyalty"),
         vec![Action::Set("questFilter.loyalty".into(), json!(true))]
     );
     click(&mut m, &s, "Trader");
@@ -416,6 +419,8 @@ fn exits_respect_raid_character_and_authoritative_numbering() {
     let mut s = data();
     let mut m = panel(Panel::Quests);
     click(&mut m, &s, "Exits");
+    assert!(!labels(&frame(&mut m, &s, ROOM)).contains("O twice"));
+    click(&mut m, &s, "Explain exits");
     let body = labels(&frame(&mut m, &s, ROOM));
     for label in [
         "Auto (PMC)",
@@ -440,7 +445,7 @@ fn exits_respect_raid_character_and_authoritative_numbering() {
     );
     click(&mut m, &s, "Dock · co-op");
     assert_eq!(
-        click(&mut m, &s, "–"),
+        click(&mut m, &s, "No number"),
         command("exitNumber", json!(["s", 0]))
     );
     s["raid"]["side"] = json!("scav");
@@ -1388,7 +1393,7 @@ fn route_browser_keeps_preview_separate_from_map_and_handles_picks() {
     click(&mut m, &s, "Route");
     let f = frame(&mut m, &s, ROOM);
     let body = labels(&f);
-    for label in ["2 quests, 2 stops", "Bring", "Plan route"] {
+    for label in ["2 quests, 2 stops", "the most right now", "Plan route"] {
         assert!(body.contains(label), "{body}");
     }
     assert_eq!(
@@ -1404,10 +1409,10 @@ fn route_browser_keeps_preview_separate_from_map_and_handles_picks() {
     assert_eq!(mini.selected.as_deref(), Some("q"));
     let body = labels(&f);
     for phrase in [
-        "1 quest, 2 stops",
-        "Quests 1 of 2",
-        "+0.10, 4k experience",
-        "Removed by you, would add 1.2 km to the route",
+        "2 stops, 2.0 km",
+        "Quests 1/2",
+        "+0.10 · 4k experience",
+        "Removed by you, would add 1.2 km",
         "Needs Tower key, Test item or similar ×2",
         "Between 6:00 and 18:00",
         "Optional · Visit the point",
@@ -1427,6 +1432,9 @@ fn route_browser_keeps_preview_separate_from_map_and_handles_picks() {
         command("routePick", json!(["q", "out"]))
     );
     click(&mut m, &s, "First quest");
+    // The map only shows where a quest leads, and makes room for the list again.
+    assert!(frame(&mut m, &s, ROOM).mini.is_none());
+    click(&mut m, &s, "Stops");
     assert!(frame(&mut m, &s, ROOM).mini.unwrap().selected.is_none());
     click(&mut m, &s, "Back to maps");
     assert!(m.route_key().is_none());
@@ -1469,7 +1477,7 @@ fn pack_and_steps_handle_counts_costs_gear_and_live_recalculation() {
         assert!(body.contains(label), "{body}");
     }
     assert_eq!(
-        click(&mut m, &s, "Tower"),
+        click(&mut m, &s, "Tower key"),
         command("packed", json!(["k:key", true]))
     );
     s["planRoute"]["packed"] = json!(["k:key"]);
@@ -1491,7 +1499,7 @@ fn pack_and_steps_handle_counts_costs_gear_and_live_recalculation() {
         "Wooden house",
         "In one of 2 places",
         "Exit · Bridge",
-        "NO FIXED PLACE",
+        "No fixed place",
     ] {
         assert!(body.contains(label), "{body}");
     }
@@ -1775,7 +1783,7 @@ fn hover_descriptions_and_menu_hits_are_limited_to_the_stage() {
     let s = data();
     let mut m = panel(Panel::Quests);
     let f = frame(&mut m, &s, SMALL);
-    let p = hit(&f, "Pays loyalty");
+    let p = hit(&f, "Loyalty");
     let view = MapView::default();
     assert!(m
         .frame(&s, &view, SMALL, NOW, Some(p), measure)
@@ -1908,7 +1916,7 @@ fn every_step_can_be_ticked_counted_and_reopened_from_the_lists() {
     );
     click(&mut m, &s, "Stops");
     let body = labels(&frame(&mut m, &s, ROOM));
-    assert!(body.contains("ALREADY DONE") && body.contains("2 / 3"));
+    assert!(body.contains("Already done") && body.contains("2 / 3"));
     for (label, name, args) in [
         (
             "Done · Place the marker",
@@ -1956,8 +1964,9 @@ fn the_route_can_work_for_one_trader() {
     s["planRoute"]["trader"] = json!("Prapor");
     s["planRoute"]["quests"][1]["mine"] = json!(false);
     click(&mut m, &s, "Village");
+    click(&mut m, &s, "Explain the order");
     let body = labels(&frame(&mut m, &s, ROOM));
-    assert!(body.contains("standing with Prapor") && body.contains("FROM OTHER TRADERS"));
+    assert!(body.contains("standing with Prapor") && body.contains("From other traders"));
     click(&mut m, &s, "Back to maps");
     s["plan"] = json!([]);
     s["traders"] = json!([]);
@@ -2009,4 +2018,54 @@ fn explanations_wait_behind_a_question_mark_but_warnings_do_not() {
             "{group}"
         );
     }
+}
+
+#[test]
+fn every_level_of_tabs_shares_one_strip_and_leaves_a_handle() {
+    let s = data();
+    let strips = |f: &PanelFrame| {
+        let dark = |p: &&Paint| {
+            matches!(
+                p,
+                Paint::Rect {
+                    fill: Some(0xff0d0f10),
+                    ..
+                }
+            )
+        };
+        f.paint.iter().filter(dark).count()
+    };
+    for size in [Point::new(340., 372.), Point::new(350., 584.)] {
+        for p in [Panel::Settings, Panel::Quests] {
+            let mut m = panel(p);
+            let f = frame(&mut m, &s, size);
+            assert_eq!(strips(&f), 1);
+            assert!(f.grip.is_some_and(|r| r.width() >= 24.));
+        }
+        let mut m = panel(Panel::Quests);
+        m.tab = Tab::Plan;
+        m.plan.key = Some("b".into());
+        let f = frame(&mut m, &s, size);
+        assert_eq!(strips(&f), 2);
+        assert!(labels(&f).contains("Quests 1/2 To bring 0/2 Stops 2"));
+    }
+}
+
+#[test]
+fn a_planned_route_shows_its_list_in_the_upper_half() {
+    let s = data();
+    let size = Point::new(340., 372.);
+    let mut m = panel(Panel::Quests);
+    m.tab = Tab::Plan;
+    m.plan.key = Some("b".into());
+    let top = |m: &mut Panels, name: &str| {
+        let f = frame(m, &s, size);
+        let hit = f.hits.iter().find(|h| h.title == name);
+        (hit.map_or(f64::INFINITY, |h| h.rect.y0), f.mini.is_some())
+    };
+    assert!(matches!(top(&mut m, "First quest"), (y, false) if y < 186.));
+    m.plan.segment = Segment::Pack;
+    assert!(matches!(top(&mut m, "Test item or similar"), (y, false) if y < 186.));
+    m.plan.segment = Segment::Steps;
+    assert!(top(&mut m, "Open Village map").1);
 }
