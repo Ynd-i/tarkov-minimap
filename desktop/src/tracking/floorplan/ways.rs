@@ -1,0 +1,490 @@
+//! Every place one can walk to from open ground, and the shortest way between
+//! two of them. The places are the cells of the floor plan, once for each storey.
+use super::super::Xz;
+use super::grid::{Grid, SIDES};
+use super::levels::{self, Levels, ROOF};
+use super::walls::{simplify, Barriers};
+use std::collections::HashSet;
+use std::io::{self, Read, Write};
+
+/// A player needs this much room between two walls.
+const BODY: f64 = 0.5;
+/// How far a place can be from where one can walk.
+const REACH: f64 = 15.0;
+/// Climbing over something takes as long as walking this far.
+const CLIMB: f64 = 10.0;
+/// Each cell of a danger zone counts as this much of a detour.
+const DANGER: f64 = 60.0;
+/// The same for a door that the player has no key for.
+const LOCKED: f64 = 150.0;
+
+const NONE: u8 = u8::MAX;
+/// Set in a link that needs a jump or leads over something low.
+const OVER: u8 = 0x40;
+const NOWHERE: u32 = u32::MAX;
+/// A straight step and a diagonal one, in fifths of a cell.
+const STRAIGHT: u32 = 5;
+const ASLANT: u32 = 7;
+/// Keeps a way off the walls where there is room.
+const BESIDE: u32 = 2;
+
+/// The walls of a floor: those that hold everyone, and those one can climb.
+pub(super) struct Fences {
+    pub tall: Barriers,
+    pub low: Barriers,
+}
+
+/// What makes a way longer than it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Toll {
+    Danger = 1,
+    Locked = 2,
+}
+
+/// A position in the game. The height is that of the feet, the camera or the
+/// middle of a zone.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spot {
+    pub x: f64,
+    pub y: Option<f64>,
+    pub z: f64,
+}
+
+pub struct Ways {
+    grid: Grid,
+    /// The first place over each cell, and one more for the end.
+    first: Vec<u32>,
+    /// Centimetres.
+    height: Vec<i16>,
+    /// The place over the next cell on each side.
+    links: Vec<[u8; 4]>,
+    toll: Vec<u8>,
+}
+
+impl std::fmt::Debug for Ways {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Ways({} places)", self.height.len())
+    }
+}
+
+/// The shortest ways from one place.
+pub struct Search {
+    far: Vec<u32>,
+    from: Vec<u32>,
+}
+
+impl Ways {
+    /// Follow every surface from the open parts of the ground floor, as far as
+    /// walls and steps allow.
+    pub(super) fn build(
+        grid: &Grid,
+        levels: &Levels,
+        floors: &[Vec<f32>],
+        near: &[Vec<f32>],
+        fences: &[Fences],
+        start: &[bool],
+    ) -> Self {
+        let stands = |i: usize, k: usize| {
+            levels.free(i, k) || floors.iter().any(|floor| floor[i] == levels.height[k])
+        };
+        let narrow: Vec<Vec<bool>> = fences
+            .iter()
+            .map(|f| (0..grid.len()).map(|i| slit(grid, &f.tall, i)).collect())
+            .collect();
+        // The walls are cut above each floor. Between two of them the nearer counts.
+        let walls = |i: usize, y: f32, to: usize, next: f32| {
+            let far = |floor: &Vec<f32>| (floor[i] - y).abs().max((floor[to] - next).abs());
+            let all = near.iter().enumerate().map(|(n, floor)| (far(floor), n));
+            all.filter(|(far, _)| *far < ROOF)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, n)| n)
+        };
+        let step = |i: usize, k: usize, to: usize| -> Option<(usize, bool)> {
+            let y = levels.height[k];
+            let rise = |n: &usize| (levels.height[*n] - y).abs();
+            let n = levels
+                .of(to)
+                .filter(|&n| levels::climbs(y, levels.height[n]) && stands(to, n))
+                .min_by(|a, b| rise(a).total_cmp(&rise(b)))?;
+            let mut over = rise(&n) > levels::stride(grid);
+            if let Some(floor) = walls(i, y, to, levels.height[n]) {
+                let fences = &fences[floor];
+                if !fences.tall.wide(i, to) || narrow[floor][to] {
+                    return None;
+                }
+                over |= !fences.low.wide(i, to);
+            }
+            Some((n, over))
+        };
+        let mut seen = vec![false; levels.height.len()];
+        let mut queue: Vec<_> = (0..grid.len())
+            .filter(|&i| start[i])
+            .filter_map(|i| Some((i, levels.of(i).find(|&k| levels.height[k] == floors[0][i])?)))
+            .collect();
+        queue.iter().for_each(|&(_, k)| seen[k] = true);
+        while let Some((i, k)) = queue.pop() {
+            for to in grid.sides(i) {
+                if let Some((n, _)) = step(i, k, to).filter(|&(n, _)| !seen[n]) {
+                    seen[n] = true;
+                    queue.push((to, n));
+                }
+            }
+        }
+
+        let mut out = Self::empty(*grid);
+        let places = |i: usize| levels.of(i).filter(|&k| seen[k]).take(usize::from(OVER));
+        for i in 0..grid.len() {
+            out.first.push(out.height.len() as u32);
+            for k in places(i) {
+                let y = f64::from(levels.height[k]) * 100.0;
+                out.height.push(y.round() as i16);
+                // Only what leads back as well. Two surfaces can share a neighbour.
+                let link = |(x, z): (isize, isize)| {
+                    let to = grid.step(i, x, z)?;
+                    let (n, over) = step(i, k, to)?;
+                    step(to, n, i).filter(|back| back.0 == k)?;
+                    let at = places(to).position(|p| p == n)? as u8;
+                    Some(if over { at | OVER } else { at })
+                };
+                out.links.push(SIDES.map(|side| link(side).unwrap_or(NONE)));
+            }
+        }
+        out.first.push(out.height.len() as u32);
+        out.toll = vec![0; out.height.len()];
+        out
+    }
+
+    fn empty(grid: Grid) -> Self {
+        Self {
+            grid,
+            first: Vec::with_capacity(grid.len() + 1),
+            height: vec![],
+            links: vec![],
+            toll: vec![],
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.height.is_empty()
+    }
+
+    fn over(&self, cell: usize) -> std::ops::Range<usize> {
+        self.first[cell] as usize..self.first[cell + 1] as usize
+    }
+
+    fn cell(&self, place: usize) -> usize {
+        self.first.partition_point(|&first| first as usize <= place) - 1
+    }
+
+    fn at(&self, place: usize) -> Xz {
+        self.grid.center(self.cell(place))
+    }
+
+    /// The next place on a side, and whether one has to climb.
+    fn next(&self, cell: usize, place: usize, side: usize) -> Option<(usize, usize, bool)> {
+        let link = self.links[place][side];
+        if link == NONE {
+            return None;
+        }
+        let (x, z) = SIDES[side];
+        let to = self.grid.step(cell, x, z)?;
+        let place = self.first[to] as usize + usize::from(link & !OVER);
+        Some((to, place, link & OVER != 0))
+    }
+
+    /// The places next to this one with the length of the step. Across a corner
+    /// both ways around it have to be open.
+    fn steps(&self, cell: usize, place: usize, mut visit: impl FnMut(usize, usize, u32, bool)) {
+        let next = [0, 1, 2, 3].map(|side| self.next(cell, place, side));
+        for (side, to) in next.iter().enumerate() {
+            let Some((to, a, over)) = *to else { continue };
+            visit(to, a, STRAIGHT, over);
+            let turn = (side + 1) % 4;
+            let Some((other, b, false)) = next[turn].filter(|_| !over) else {
+                continue;
+            };
+            let corner = self.next(to, a, turn).filter(|n| !n.2);
+            let same = self.next(other, b, side).filter(|n| !n.2);
+            if let Some((to, across, _)) = corner.filter(|_| corner == same) {
+                visit(to, across, ASLANT, false);
+            }
+        }
+    }
+
+    /// Metres in fifths of a cell.
+    fn units(&self, metres: f64) -> u32 {
+        (metres / self.grid.cell * f64::from(STRAIGHT)).round() as u32
+    }
+
+    /// Give the places in an area a toll. The caller tells for a position and its
+    /// height whether it belongs to the area.
+    pub fn charge(&mut self, toll: Toll, area: [f64; 4], inside: impl Fn(f64, f64, f64) -> bool) {
+        let grid = self.grid;
+        let [left, right, back, front] = area;
+        let span = |low: f64, high: f64, start: f64, end: usize| {
+            let at = |v: f64| ((v - start) / grid.cell).clamp(0.0, end as f64) as usize;
+            at(low)..(at(high) + 1).min(end)
+        };
+        for z in span(back, front, grid.z, grid.h) {
+            for x in span(left, right, grid.x, grid.w) {
+                let cell = z * grid.w + x;
+                let p = grid.center(cell);
+                for place in self.over(cell) {
+                    if inside(p.x, f64::from(self.height[place]) * 0.01, p.z) {
+                        self.toll[place] = self.toll[place].max(toll as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The place to walk to for a position in the game.
+    pub fn near(&self, spot: Spot) -> Option<usize> {
+        let (grid, p) = (&self.grid, Xz::new(spot.x, spot.z));
+        let low = |v: f64, start: f64| (((v - REACH - start) / grid.cell).max(0.0)) as usize;
+        let wide = grid.cells(2.0 * REACH) + 1;
+        let (x0, z0) = (low(p.x, grid.x), low(p.z, grid.z));
+        let mut best = None;
+        for z in z0..(z0 + wide).min(grid.h) {
+            for x in x0..(x0 + wide).min(grid.w) {
+                let cell = z * grid.w + x;
+                let far = (grid.center(cell) - p).length();
+                if far > REACH {
+                    continue;
+                }
+                for place in self.over(cell) {
+                    // Another storey is farther than anything beside the spot.
+                    let above = spot.y.map(|y| y - f64::from(self.height[place]) * 0.01);
+                    let off = above.map_or(0.0, |y| ((y - 1.0).abs() - 1.5).max(0.0));
+                    let far = far + 4.0 * off;
+                    // Without a height, take the highest place.
+                    if best.is_none_or(|(least, _)| far <= least) {
+                        best = Some((far, place));
+                    }
+                }
+            }
+        }
+        best.map(|(_, place)| place)
+    }
+
+    /// Walk from a place in all directions until all of these are reached.
+    pub fn search(&self, from: usize, to: &[usize]) -> Search {
+        let climb = self.units(CLIMB);
+        let tolls = [0, self.units(DANGER), self.units(LOCKED)];
+        let mut rest: HashSet<_> = to.iter().copied().collect();
+        let mut far = vec![NOWHERE; self.height.len()];
+        let mut back = vec![NOWHERE; self.height.len()];
+        // The ways of one length after the other.
+        let most = ASLANT + climb + BESIDE + tolls[1].max(tolls[2]) + 1;
+        let mut queue: Vec<Vec<[u32; 2]>> = vec![vec![]; most as usize];
+        let (mut now, mut waiting) = (0, 1);
+        far[from] = 0;
+        queue[0].push([self.cell(from) as u32, from as u32]);
+        while waiting > 0 {
+            while let Some([cell, place]) = queue[(now % most) as usize].pop() {
+                waiting -= 1;
+                let place = place as usize;
+                if far[place] != now {
+                    continue;
+                }
+                if rest.remove(&place) && rest.is_empty() {
+                    return Search { far, from: back };
+                }
+                self.steps(cell as usize, place, |cell, to, length, over| {
+                    let mut next = now + length + tolls[usize::from(self.toll[to])];
+                    if over {
+                        next += climb;
+                    }
+                    if self.links[to].contains(&NONE) {
+                        next += BESIDE;
+                    }
+                    if next < far[to] {
+                        (far[to], back[to]) = (next, place as u32);
+                        queue[(next % most) as usize].push([cell as u32, to as u32]);
+                        waiting += 1;
+                    }
+                });
+            }
+            now += 1;
+        }
+        Search { far, from: back }
+    }
+
+    /// How far it is to a place, with what makes the way longer.
+    pub fn metres(&self, search: &Search, to: usize) -> Option<f64> {
+        let far = search.far[to];
+        (far != NOWHERE).then(|| f64::from(far) / f64::from(STRAIGHT) * self.grid.cell)
+    }
+
+    /// The way to a place as a line with as few corners as the walls allow.
+    pub fn line(&self, search: &Search, to: usize) -> Option<Vec<[f64; 2]>> {
+        if search.far[to] == NOWHERE {
+            return None;
+        }
+        let mut places = vec![to];
+        let mut at = to;
+        while search.from[at] != NOWHERE {
+            at = search.from[at] as usize;
+            places.push(at);
+        }
+        places.reverse();
+        let points: Vec<_> = places.iter().map(|&p| self.at(p)).collect();
+        // Corners first, as trying every pair of places takes long.
+        let mut next = places.iter().zip(&points);
+        let corners: Vec<_> = simplify(&points, 0.5 * self.grid.cell)
+            .into_iter()
+            .filter_map(|c| next.find(|(_, p)| **p == c).map(|(&place, &p)| (place, p)))
+            .collect();
+        let mut out = vec![corners[0].1.point()];
+        let mut n = 0;
+        while n + 1 < corners.len() {
+            let straight = |&to: &usize| self.clear(corners[n].0, corners[to].0);
+            n = (n + 2..corners.len()).rev().find(straight).unwrap_or(n + 1);
+            out.push(corners[n].1.point());
+        }
+        Some(out)
+    }
+
+    /// Whether one can walk from one place to another in a straight line.
+    fn clear(&self, from: usize, to: usize) -> bool {
+        let (mut cell, mut place) = (self.cell(from), from);
+        let end = self.cell(to);
+        let w = self.grid.w;
+        let delta = |a: usize, b: usize| b as i64 - a as i64;
+        let (dx, dz) = (delta(cell % w, end % w), delta(cell / w, end / w));
+        let (nx, nz) = (dx.abs(), dz.abs());
+        let sides = [if dx > 0 { 0 } else { 2 }, if dz > 0 { 1 } else { 3 }];
+        let (mut x, mut z) = (0, 0);
+        while x + z < nx + nz {
+            // The line leaves the cell on the side that it crosses first.
+            let along = (2 * x + 1) * nz < (2 * z + 1) * nx;
+            let Some((to, next, false)) = self.next(cell, place, sides[usize::from(!along)]) else {
+                return false;
+            };
+            if self.toll[next] != 0 {
+                return false;
+            }
+            (cell, place) = (to, next);
+            if along {
+                x += 1;
+            } else {
+                z += 1;
+            }
+        }
+        place == to
+    }
+
+    /// Level ground from (0, 0) on with a cell for each letter. None is on a `#`.
+    #[cfg(test)]
+    pub fn drawn(rows: &[&str], cell: f64) -> Self {
+        let (w, h) = (rows[0].len(), rows.len());
+        let grid = Grid {
+            x: 0.0,
+            z: 0.0,
+            cell,
+            w,
+            h,
+        };
+        let free = |i: usize| rows[i / w].as_bytes()[i % w] != b'#';
+        let mut out = Self::empty(grid);
+        for i in 0..grid.len() {
+            out.first.push(out.height.len() as u32);
+            if free(i) {
+                let open = |(x, z)| grid.step(i, x, z).is_some_and(free);
+                out.links
+                    .push(SIDES.map(|side| if open(side) { 0 } else { NONE }));
+                out.height.push(0);
+            }
+        }
+        out.first.push(out.height.len() as u32);
+        out.toll = vec![0; out.height.len()];
+        out
+    }
+
+    pub fn write(&self, out: impl Write) -> io::Result<()> {
+        // A way is searched in a raid. Reading it has to be quick, not small.
+        let mut out = flate2::write::DeflateEncoder::new(out, flate2::Compression::fast());
+        let g = &self.grid;
+        for v in [g.x, g.z, g.cell, g.w as f64, g.h as f64] {
+            out.write_all(&v.to_le_bytes())?;
+        }
+        let counts: Vec<_> = self.first.windows(2).map(|w| (w[1] - w[0]) as u8).collect();
+        out.write_all(&counts)?;
+        let mut last = 0i16;
+        let steps = self.height.iter().flat_map(|&y| {
+            let step = y.wrapping_sub(last);
+            last = y;
+            step.to_le_bytes()
+        });
+        out.write_all(&steps.collect::<Vec<_>>())?;
+        out.write_all(self.links.as_flattened())?;
+        out.finish()?.flush()
+    }
+
+    pub fn read(input: impl Read) -> io::Result<Self> {
+        let bad = || io::Error::new(io::ErrorKind::InvalidData, "Invalid walkable ways");
+        let mut input = flate2::read::DeflateDecoder::new(input);
+        let mut head = [0.0; 5];
+        for v in &mut head {
+            let mut bytes = [0; 8];
+            input.read_exact(&mut bytes)?;
+            *v = f64::from_le_bytes(bytes);
+        }
+        let [x, z, cell, w, h] = head;
+        let sound = head.iter().all(|v| v.is_finite()) && cell > 0.0;
+        if !sound || !(1.0..=1e7).contains(&(w * h)) || w < 1.0 || h < 1.0 {
+            return Err(bad());
+        }
+        let (w, h) = (w as usize, h as usize);
+        let mut out = Self::empty(Grid { x, z, cell, w, h });
+        let mut counts = vec![0; w * h];
+        input.read_exact(&mut counts)?;
+        let mut places = 0u32;
+        for &n in &counts {
+            out.first.push(places);
+            places += u32::from(n);
+        }
+        out.first.push(places);
+        let places = places as usize;
+        let mut steps = vec![0; 2 * places];
+        input.read_exact(&mut steps)?;
+        let mut last = 0i16;
+        out.height.extend(steps.chunks_exact(2).map(|b| {
+            last = last.wrapping_add(i16::from_le_bytes([b[0], b[1]]));
+            last
+        }));
+        out.links = vec![[NONE; 4]; places];
+        input.read_exact(out.links.as_flattened_mut())?;
+        out.toll = vec![0; places];
+        // A search follows the links without looking.
+        for cell in 0..w * h {
+            for place in out.over(cell) {
+                for (link, (x, z)) in out.links[place].into_iter().zip(SIDES) {
+                    let there = || out.grid.step(cell, x, z).map(|to| out.over(to).len());
+                    if link != NONE && there().is_none_or(|n| usize::from(link & !OVER) >= n) {
+                        return Err(bad());
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Whether the walls on two sides of a cell leave no room for a player.
+fn slit(grid: &Grid, walls: &Barriers, cell: usize) -> bool {
+    [(1, 0), (0, 1)].into_iter().any(|(x, z)| {
+        let [before, after] = [grid.step(cell, -x, -z), grid.step(cell, x, z)];
+        let (Some(before), Some(after)) = (before, after) else {
+            return false;
+        };
+        if !walls.wall(before, cell) || !walls.wall(cell, after) {
+            return false;
+        }
+        let before = walls.crossings(before, cell).iter().map(|c| c.at);
+        let after = walls.crossings(cell, after).iter().map(|c| c.at);
+        let room = before.reduce(f32::max).zip(after.reduce(f32::min));
+        room.is_some_and(|(a, b)| f64::from(1.0 - a + b) * grid.cell < BODY)
+    })
+}

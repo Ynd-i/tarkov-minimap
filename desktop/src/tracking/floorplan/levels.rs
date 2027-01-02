@@ -173,7 +173,7 @@ impl Floors {
 pub struct Levels {
     first: Vec<u32>,
     count: Vec<u8>,
-    height: Vec<f32>,
+    pub height: Vec<f32>,
     kind: Vec<Kind>,
     /// Whether it looks up. Nobody stands on the underside of a ceiling.
     floor: Vec<bool>,
@@ -287,7 +287,7 @@ impl Levels {
         Ok(levels)
     }
 
-    fn of(&self, cell: usize) -> std::ops::Range<usize> {
+    pub fn of(&self, cell: usize) -> std::ops::Range<usize> {
         let first = self.first[cell] as usize;
         first..first + self.count[cell] as usize
     }
@@ -299,7 +299,7 @@ impl Levels {
     }
 
     /// Whether one can stand here, below the next surface.
-    fn free(&self, cell: usize, k: usize) -> bool {
+    pub fn free(&self, cell: usize, k: usize) -> bool {
         self.floor[k] && self.room(cell, k) > ROOF
     }
 
@@ -847,7 +847,7 @@ pub fn reach(floor: usize) -> f64 {
 }
 
 /// The highest step between neighbouring cells without a jump, also on a slope.
-fn stride(grid: &Grid) -> f32 {
+pub fn stride(grid: &Grid) -> f32 {
     STEP.max(0.8 * grid.cell as f32)
 }
 

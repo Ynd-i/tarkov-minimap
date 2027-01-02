@@ -87,6 +87,7 @@ pub fn cut(
     }
 }
 
+#[derive(Clone, Copy)]
 struct Edge {
     a: u32,
     b: u32,
@@ -174,6 +175,15 @@ impl Walls {
             Owner::Rock => e.tall,
             Owner::Hidden => false,
         });
+    }
+
+    /// The tall ones or the low ones, without doors, as these may open.
+    pub fn part(&self, tall: bool) -> Self {
+        let keep = |e: &&Edge| e.tall == tall && e.owner != Owner::Door;
+        Self {
+            nodes: self.nodes.clone(),
+            edges: self.edges.iter().filter(keep).copied().collect(),
+        }
     }
 
     pub fn len(&self) -> usize {
